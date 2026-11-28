@@ -4,6 +4,20 @@
 
 ---
 
+## v2.8.1 (2026-11) - 流量同步日志降噪、PANEL_HOST 回环默认绑定与 freedom.domainStrategy 迁移
+
+- **流量同步 `RemoveUser` 重复 WARN 刷屏修复 (`internal/delivery/cron`, `internal/service`, `internal/adapter/xray`)**：
+  - 导出并复用 `service.IsXrayIgnorableRemoveError`，在 `TrafficSyncJob.removeInactiveUserFromXray` 中将已移除用户长连接排水期触发的 `not found` / `handler not found` 等幂等错误降级为 `slog.Debug`，仅真实 gRPC 故障保留 `slog.Warn`；
+  - `xray.Manager.RemoveUser` 对已禁用（`!inbound.Enabled`）与已删除（`domain.ErrNotFound`）本地入站直接短路返回 `nil`，保持底层 `GRPCClient.RemoveUser` 严格契约不变。
+- **Panel 默认回环监听与 `PANEL_HOST` / `-host` 绑定 (`internal/config`, `internal/delivery/http`, `main.go`, `deploy/`)**：
+  - 新增 `Config.ListenHost`（`-host` / `PANEL_HOST`，优先级 `Flag > ENV > Default`，**默认 `"127.0.0.1"`**）与 `ListenAddr()`（空白裁剪 + IPv6 `[::1]` 规范化 + `net.JoinHostPort`），消除反代部署下 `*:9000` 公网暴露（公网直连场景显式设置 `PANEL_HOST=0.0.0.0` 或 `::`）；
+  - 启动日志新增 `host` 与 `addr` 字段，同步更新 `deploy/panel.service`、`deploy/install.sh` 与 `README.md`。
+- **全网 `freedom` 出站域名解析策略迁移 (`internal/adapter/xray/compiler.go`, `web/src/views/outbounds/`)**：
+  - `XrayCompiler.compileOutbound` 针对 `freedom` 出站透明将旧 `settings.domainStrategy` 与顶层 `outbound.targetStrategy` 迁移至 `streamSettings.sockopt.domainStrategy`（保留 `settings` 其他字段如 `redirect`），自动自愈存量 Master `config.json` 与远端节点 `nodes.outbounds_json`，实测 Xray 26.x 0 条弃用/迁移 Warning 且兼容 CI `v25.1.30`；
+  - 前端出站表单、详情抽屉与演示 Mock 同步迁移至 `streamSettings.sockopt.domainStrategy`（兼容读取旧字段），非 `freedom` 的 `targetStrategy`、`routing.domainStrategy` 与 `dns.queryStrategy` 保持不变。
+
+---
+
 ## v2.8.0 (2026-11) - 双层订阅暴露控制、所见即所得命名引擎与节点配置收束
 
 - **双层正交订阅暴露开关 (`internal/domain`, `internal/adapter/repository`, `internal/service`)**：

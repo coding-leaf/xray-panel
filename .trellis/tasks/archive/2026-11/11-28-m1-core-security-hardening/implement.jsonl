@@ -1,0 +1,12 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend layering architecture and module boundaries"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "Package placement rules for internal/pkg/fileperm, service, repository, and delivery/http"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "SQLite WAL, SetMaxOpenConns(1), GORM AutoMigrate, and default admin initialization conventions"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Explicit error propagation (no swallowed bcrypt/DB errors) and HTTP error contract"}
+{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "No plaintext passwords/secrets in slog attributes (line 118 red line)"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Concurrency safety, lock order (ConfigService.mu -> NodeService.mu), and KISS guidelines"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend architecture, localStorage.token handling, and embedded web/dist workflow"}
+{"file": ".trellis/spec/frontend/api-and-dataflow.md", "reason": "Axios auth token flow, 401 redirect behavior, and SettingsView auth mutations"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer alignment across Go auth/JWT/CORS/fileperm, deploy scripts, and Vue UI"}
+{"file": ".trellis/tasks/11-28-security-hardening-and-ops-audit/research/01-auth-jwt-totp.md", "reason": "Verified evidence and test blast-radius analysis for Finding #1"}
+{"file": ".trellis/tasks/11-28-security-hardening-and-ops-audit/research/02-deploy-and-ci.md", "reason": "Verified evidence and safe panel.env upgrade design for Finding #3"}
+{"file": ".trellis/tasks/11-28-security-hardening-and-ops-audit/research/03-http-perms-cors.md", "reason": "Verified evidence, live vps-jp User=xray constraint, and remediation design for Findings #4 & #5"}

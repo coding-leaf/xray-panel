@@ -24,6 +24,7 @@ const (
 	defaultRemoteLogCacheTTL    = 30 * time.Second
 	defaultNodeCommandTTL       = 180 * time.Second
 	defaultNodeCommandResultTTL = 180 * time.Second
+	authCacheTTL                = 30 * time.Second
 )
 
 // NodeStateChangeCallback is invoked when a node automatically changes or recovers its desired state.
@@ -153,6 +154,13 @@ type NodeService struct {
 	commands       map[string]*nodeCommandRecord
 	activeCmdByKey map[string]string
 	logCache       map[string]*cachedRemoteLog
+
+	// Dedicated leaf lock for agent token snapshot cache (never nested with mu or ConfigService.mu).
+	authCacheMu    sync.RWMutex
+	authCache      map[string]domain.Node
+	authCacheAt    time.Time
+	authCacheDirty bool
+	authNowFn      func() time.Time
 }
 
 func NewNodeService(
@@ -196,6 +204,10 @@ func (s *NodeService) WithNowFunc(fn func() time.Time) *NodeService {
 		s.mu.Lock()
 		s.nowFn = fn
 		s.mu.Unlock()
+
+		s.authCacheMu.Lock()
+		s.authNowFn = fn
+		s.authCacheMu.Unlock()
 	}
 	return s
 }
@@ -417,6 +429,7 @@ func (s *NodeService) CreateNode(ctx context.Context, dto domain.CreateNodeDTO) 
 	if err := s.nodeRepo.Create(ctx, node); err != nil {
 		return nil, fmt.Errorf("create node failed: %w", err)
 	}
+	s.invalidateAuthCache()
 	node.RefreshComputed(now)
 	node.RefreshSyncStatus(s.resolveExpectedConfigHash(ctx, node.ID))
 
@@ -516,6 +529,7 @@ func (s *NodeService) UpdateNode(ctx context.Context, id uint, dto domain.Update
 	if err := s.nodeRepo.Update(ctx, node); err != nil {
 		return nil, fmt.Errorf("update node failed: %w", err)
 	}
+	s.invalidateAuthCache()
 	if !strings.EqualFold(strings.TrimSpace(prevHost), strings.TrimSpace(node.Host)) {
 		s.InvalidateNode(id)
 	}
@@ -633,6 +647,7 @@ func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
 	if err := s.nodeRepo.Delete(ctx, id); err != nil {
 		return err
 	}
+	s.invalidateAuthCache()
 	s.purgeNodeMemoryState(id)
 	return nil
 }
@@ -654,12 +669,26 @@ func (s *NodeService) RotateToken(ctx context.Context, id uint) (*domain.RotateT
 	if err := s.nodeRepo.Update(ctx, node); err != nil {
 		return nil, fmt.Errorf("rotate node token failed: %w", err)
 	}
+	s.invalidateAuthCache()
 
 	return &domain.RotateTokenResponse{
 		NodeID:      node.ID,
 		TokenPrefix: prefix,
 		Token:       plain,
 	}, nil
+}
+
+func (s *NodeService) authNowLocked() time.Time {
+	if s.authNowFn != nil {
+		return s.authNowFn()
+	}
+	return time.Now()
+}
+
+func (s *NodeService) invalidateAuthCache() {
+	s.authCacheMu.Lock()
+	s.authCacheDirty = true
+	s.authCacheMu.Unlock()
 }
 
 func (s *NodeService) AuthenticateAgent(ctx context.Context, plainToken string) (*domain.Node, error) {
@@ -669,17 +698,68 @@ func (s *NodeService) AuthenticateAgent(ctx context.Context, plainToken string) 
 	}
 
 	hash := HashNodeToken(token)
-	node, err := s.nodeRepo.GetByTokenHash(ctx, hash)
-	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
+
+	s.authCacheMu.RLock()
+	if !s.authCacheDirty && s.authCache != nil && s.authNowLocked().Sub(s.authCacheAt) < authCacheTTL {
+		node, ok := s.authCache[hash]
+		s.authCacheMu.RUnlock()
+		if !ok {
 			return nil, domain.ErrUnauthorized
 		}
+		if !node.Enabled {
+			return nil, domain.ErrForbidden
+		}
+		nodeCopy := node
+		return &nodeCopy, nil
+	}
+	s.authCacheMu.RUnlock()
+
+	s.authCacheMu.Lock()
+	if !s.authCacheDirty && s.authCache != nil && s.authNowLocked().Sub(s.authCacheAt) < authCacheTTL {
+		node, ok := s.authCache[hash]
+		s.authCacheMu.Unlock()
+		if !ok {
+			return nil, domain.ErrUnauthorized
+		}
+		if !node.Enabled {
+			return nil, domain.ErrForbidden
+		}
+		nodeCopy := node
+		return &nodeCopy, nil
+	}
+
+	if s.nodeRepo == nil {
+		s.authCacheMu.Unlock()
+		return nil, fmt.Errorf("node repository is not configured")
+	}
+
+	nodes, err := s.nodeRepo.ListAll(ctx)
+	if err != nil {
+		s.authCacheMu.Unlock()
 		return nil, err
+	}
+
+	fresh := make(map[string]domain.Node, len(nodes))
+	for _, n := range nodes {
+		if n.TokenHash == "" {
+			continue
+		}
+		fresh[n.TokenHash] = n
+	}
+	s.authCache = fresh
+	s.authCacheAt = s.authNowLocked()
+	s.authCacheDirty = false
+
+	node, ok := s.authCache[hash]
+	s.authCacheMu.Unlock()
+	if !ok {
+		return nil, domain.ErrUnauthorized
 	}
 	if !node.Enabled {
 		return nil, domain.ErrForbidden
 	}
-	return node, nil
+	nodeCopy := node
+	return &nodeCopy, nil
 }
 
 func sanitizeMasterURL(rawURL string) (string, error) {

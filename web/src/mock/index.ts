@@ -1084,10 +1084,16 @@ export async function handleMockRequest(url: string, method: string, data?: any)
   }
 
   if (cleanUrl.endsWith('/auth/change-password') && method === 'POST') {
-    return delay({ success: true })
+    return delay({
+      message: 'password updated successfully',
+      token: localStorage.getItem('token') || 'mock-jwt-token',
+    })
   }
 
   if (cleanUrl.endsWith('/auth/2fa/setup') && method === 'GET') {
+    if (state.settings?.totpEnabled) {
+      throw new Error('2fa is already enabled')
+    }
     return delay({
       secret: 'JBSWY3DPEHPK3PXP',
       otpauthUrl: 'otpauth://totp/XrayPanel:admin?secret=JBSWY3DPEHPK3PXP&issuer=XrayPanel',
@@ -1095,17 +1101,31 @@ export async function handleMockRequest(url: string, method: string, data?: any)
   }
 
   if (cleanUrl.endsWith('/auth/2fa/enable') && method === 'POST') {
+    if (state.settings?.totpEnabled) {
+      throw new Error('2fa is already enabled')
+    }
+    if (!data?.passcode) {
+      throw new Error('passcode is required')
+    }
     if (!state.settings) state.settings = {}
     state.settings.totpEnabled = true
     saveMockState(state)
-    return delay({ success: true })
+    return delay({
+      message: '2fa enabled successfully',
+      totpEnabled: true,
+      token: localStorage.getItem('token') || 'mock-jwt-token',
+    })
   }
 
   if (cleanUrl.endsWith('/auth/2fa/disable') && method === 'POST') {
     if (!state.settings) state.settings = {}
     state.settings.totpEnabled = false
     saveMockState(state)
-    return delay({ success: true })
+    return delay({
+      message: '2fa disabled successfully',
+      totpEnabled: false,
+      token: localStorage.getItem('token') || 'mock-jwt-token',
+    })
   }
 
   // 11. GeoData 规则库

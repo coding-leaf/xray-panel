@@ -1155,10 +1155,13 @@ const changePassword = async () => {
   }
   changingPwd.value = true
   try {
-    await api.post('/auth/change-password', {
+    const res: any = await api.post('/auth/change-password', {
       oldPassword: oldPassword.value,
       newPassword: newPassword.value,
     })
+    if (res?.token) {
+      localStorage.setItem('token', res.token)
+    }
     toast.success('管理员密码已修改，请牢记新密码')
     oldPassword.value = ''
     newPassword.value = ''
@@ -1194,9 +1197,11 @@ const confirmEnable2FA = async () => {
   enabling2FA.value = true
   try {
     const res: any = await api.post('/auth/2fa/enable', {
-      secret: totpSetupData.value.secret,
       passcode: setupPasscode.value,
     })
+    if (res?.token) {
+      localStorage.setItem('token', res.token)
+    }
     toast.success(res.message || '2FA 双因素认证已开启')
     totpEnabled.value = true
     showSetupModal.value = false
@@ -1222,6 +1227,9 @@ const confirmDisable2FA = async () => {
       password: disablePassword.value,
       passcode: disablePasscode.value,
     })
+    if (res?.token) {
+      localStorage.setItem('token', res.token)
+    }
     toast.success(res.message || '2FA 已关闭')
     totpEnabled.value = false
     showDisableModal.value = false

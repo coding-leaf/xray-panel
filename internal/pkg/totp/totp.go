@@ -105,31 +105,48 @@ func GenerateCode(secret string, t time.Time) (string, error) {
 
 // Validate validates a passcode against secret for current time with a +/- 1 step window.
 func Validate(passcode, secret string) bool {
+	_, ok := ValidateWithStep(passcode, secret)
+	return ok
+}
+
+// ValidateWithStep validates a passcode against secret for current time and returns the matched 30s time step.
+func ValidateWithStep(passcode, secret string) (int64, bool) {
+	return validateAtWithStep(passcode, secret, time.Now().Unix())
+}
+
+func validateAtWithStep(passcode, secret string, nowUnix int64) (int64, bool) {
+	if nowUnix < 0 {
+		return 0, false
+	}
+
 	cleanCode := strings.TrimSpace(passcode)
 	if len(cleanCode) != defaultDigits {
-		return false
+		return 0, false
 	}
 
 	key, err := decodeSecret(secret)
 	if err != nil {
-		return false
+		return 0, false
 	}
 
-	now := time.Now().Unix()
-	currentStep := uint64(now / defaultPeriod)
+	currentStep := uint64(nowUnix / defaultPeriod)
+	steps := make([]uint64, 0, 3)
+	if currentStep > 0 {
+		steps = append(steps, currentStep-1)
+	}
+	steps = append(steps, currentStep, currentStep+1)
 
-	// Check window: previous, current, next step
-	for _, step := range []uint64{currentStep - 1, currentStep, currentStep + 1} {
+	for _, step := range steps {
 		code, err := hotp(key, step, defaultDigits)
 		if err != nil {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(cleanCode), []byte(code)) == 1 {
-			return true
+			return int64(step), true
 		}
 	}
 
-	return false
+	return 0, false
 }
 
 // hotp implements RFC 4226 HMAC-based One-Time Password algorithm.

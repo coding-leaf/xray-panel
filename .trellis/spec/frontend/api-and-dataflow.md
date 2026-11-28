@@ -65,6 +65,9 @@ View  ──►  web/src/api/index.ts (axios 单例)  ──┬──►  /api/*
 - 用户可见提示统一走 `toast` 单例：`import { toast } from '../utils/toast'`，
   由 `ToastContainer.vue` 渲染 —— 不要在页面内自建弹窗提示。
 - 全局 `401` 已由拦截器强制跳登录，页面无需重复处理鉴权失效。
+- **凭据变更无感续签与服务端 2FA 托管（`SettingsView.vue`）**：
+  - 后端 `ChangePassword`、`Enable2FA`、`Disable2FA` 均会递增 `TokenVersion` 作废旧 JWT 并返回新的 `token` 字段；前端收到成功响应后若存在 `res?.token`，必须立即写入 `localStorage.setItem('token', res.token)`，避免 6 秒轮询触发误踢；
+  - `POST /api/auth/2fa/enable` 仅发送 `{ passcode }`，密钥由服务端 `Setup2FA` 托管（前端不依赖客户端回传 `secret` 持久化）。
 
 ---
 

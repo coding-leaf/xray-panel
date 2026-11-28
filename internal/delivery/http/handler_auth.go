@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -19,6 +20,14 @@ func NewAuthHandler(authSvc *service.AuthService) *AuthHandler {
 	}
 }
 
+// ValidateTokenVersion delegates JWT tokenVersion validation to AuthService, failing closed when uninitialized.
+func (h *AuthHandler) ValidateTokenVersion(ctx context.Context, username string, tokenVersion int64) error {
+	if h == nil || h.authSvc == nil {
+		return service.ErrTokenRevoked
+	}
+	return h.authSvc.ValidateTokenVersion(ctx, username, tokenVersion)
+}
+
 type LoginRequest struct {
 	Username string `json:"username" binding:"required"`
 	Password string `json:"password" binding:"required"`
@@ -34,7 +43,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 	res, err := h.authSvc.Login(c.Request.Context(), req.Username, req.Password, req.Passcode, c.ClientIP())
 	if err != nil {
-		if errors.Is(err, service.ErrRequire2FA) {
+		if errors.Is(err, service.ErrRequire2FA) || errors.Is(err, service.ErrInvalid2FACode) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid 2fa passcode", "require2fa": true})
 			return
 		}
@@ -62,7 +71,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	}
 
 	username, _ := c.Get("username")
-	err := h.authSvc.ChangePassword(c.Request.Context(), username.(string), req.OldPassword, req.NewPassword, c.ClientIP())
+	newToken, err := h.authSvc.ChangePassword(c.Request.Context(), username.(string), req.OldPassword, req.NewPassword, c.ClientIP())
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
@@ -76,7 +85,10 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "password updated successfully"})
+	c.JSON(http.StatusOK, gin.H{
+		"message": "password updated successfully",
+		"token":   newToken,
+	})
 }
 
 func (h *AuthHandler) GetAdminInfo(c *gin.Context) {
@@ -96,6 +108,14 @@ func (h *AuthHandler) Setup2FA(c *gin.Context) {
 	username, _ := c.Get("username")
 	secret, url, err := h.authSvc.Setup2FA(c.Request.Context(), username.(string))
 	if err != nil {
+		if errors.Is(err, service.ErrUserNotFound) {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
+			return
+		}
+		if errors.Is(err, service.Err2FAAlreadyEnabled) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate 2fa key"})
 		return
 	}
@@ -107,7 +127,7 @@ func (h *AuthHandler) Setup2FA(c *gin.Context) {
 }
 
 type Enable2FARequest struct {
-	Secret   string `json:"secret" binding:"required"`
+	Secret   string `json:"secret"`
 	Passcode string `json:"passcode" binding:"required"`
 }
 
@@ -119,10 +139,13 @@ func (h *AuthHandler) Enable2FA(c *gin.Context) {
 	}
 
 	username, _ := c.Get("username")
-	err := h.authSvc.Enable2FA(c.Request.Context(), username.(string), req.Secret, req.Passcode, c.ClientIP())
+	newToken, err := h.authSvc.Enable2FA(c.Request.Context(), username.(string), req.Secret, req.Passcode, c.ClientIP())
 	if err != nil {
-		if errors.Is(err, service.ErrInvalid2FACode) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid 2fa verification code"})
+		if errors.Is(err, service.ErrInvalid2FACode) ||
+			errors.Is(err, service.Err2FAAlreadyEnabled) ||
+			errors.Is(err, service.Err2FASetupExpired) ||
+			errors.Is(err, service.ErrInvalid2FASecret) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		if errors.Is(err, service.ErrUserNotFound) {
@@ -133,7 +156,11 @@ func (h *AuthHandler) Enable2FA(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "2fa enabled successfully", "totpEnabled": true})
+	c.JSON(http.StatusOK, gin.H{
+		"message":     "2fa enabled successfully",
+		"totpEnabled": true,
+		"token":       newToken,
+	})
 }
 
 type Disable2FARequest struct {
@@ -149,7 +176,7 @@ func (h *AuthHandler) Disable2FA(c *gin.Context) {
 	}
 
 	username, _ := c.Get("username")
-	err := h.authSvc.Disable2FA(c.Request.Context(), username.(string), req.Password, req.Passcode, c.ClientIP())
+	newToken, err := h.authSvc.Disable2FA(c.Request.Context(), username.(string), req.Password, req.Passcode, c.ClientIP())
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
@@ -171,5 +198,9 @@ func (h *AuthHandler) Disable2FA(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "2fa disabled successfully", "totpEnabled": false})
+	c.JSON(http.StatusOK, gin.H{
+		"message":     "2fa disabled successfully",
+		"totpEnabled": false,
+		"token":       newToken,
+	})
 }

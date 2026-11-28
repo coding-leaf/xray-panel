@@ -75,6 +75,7 @@ func main() {
 	// 3. 初始化适配器 Adapters
 	grpcClient := xray.NewGRPCClient(cfg.XrayGRPCAddr)
 	configMgr := xray.NewConfigManager(cfg.XrayConfigPath, cfg.XrayBinPath)
+	configMgr.SetServiceName(cfg.ServiceName)
 	supervisor := xray.NewSystemdSupervisor(cfg.ServiceName, cfg.XrayBinPath)
 	xrayManager := xray.NewManager(grpcClient, configMgr, supervisor, inboundRepo)
 	hostMonitor := monitor.NewGopsutilMonitor()
@@ -166,6 +167,7 @@ func main() {
 	ticketSvc := service.NewTicketService(ticketRepo, userRepo, subSvc, settingRepo)
 	auditLogSvc := service.NewAuditLogService(auditLogRepo)
 	authSvc := service.NewAuthService(adminRepo, cfg.JWTSecret, auditLogSvc)
+	authSvc.SetInitialPasswordFile(repository.InitialPasswordFilePath(cfg.DBPath))
 	settingSvc := service.NewSettingService(settingRepo, configMgr, supervisor, botAdapter, auditLogSvc).
 		WithLogLevelSetter(compiler).
 		WithRecompiler(configSvc)
@@ -189,8 +191,9 @@ func main() {
 		Ticket:    deliveryHTTP.NewTicketHandler(ticketSvc),
 		AuditLog:  deliveryHTTP.NewAuditLogHandler(auditLogSvc),
 		Node:      deliveryHTTP.NewNodeHandler(nodeSvc, auditLogSvc),
-		Agent:     deliveryHTTP.NewAgentHandler(nodeSvc),
-		AgentAuth: deliveryHTTP.AgentAuth(nodeSvc),
+		Agent:       deliveryHTTP.NewAgentHandler(nodeSvc),
+		AgentAuth:   deliveryHTTP.AgentAuth(nodeSvc),
+		CORSOrigins: cfg.CORSOrigins,
 	}
 
 	staticFS := getStaticFS()

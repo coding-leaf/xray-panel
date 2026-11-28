@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1681,5 +1683,163 @@ func TestNodeService_DualLayerSubExposure_SQLiteAndRelayIsolation(t *testing.T) 
 	}
 	if len(shareAfterToggle.Nodes) != 3 {
 		t.Fatalf("expected 3 share nodes after enabling DirectSubEnabled on relayNode, got %d: %+v", len(shareAfterToggle.Nodes), shareAfterToggle.Nodes)
+	}
+}
+
+type spyNodeRepository struct {
+	domain.NodeRepository
+	listAllCalls        atomic.Int64
+	getByTokenHashCalls atomic.Int64
+}
+
+func (s *spyNodeRepository) ListAll(ctx context.Context) ([]domain.Node, error) {
+	s.listAllCalls.Add(1)
+	return s.NodeRepository.ListAll(ctx)
+}
+
+func (s *spyNodeRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*domain.Node, error) {
+	s.getByTokenHashCalls.Add(1)
+	return s.NodeRepository.GetByTokenHash(ctx, tokenHash)
+}
+
+func TestNodeService_AuthenticateAgent_SnapshotCacheAndInvalidation(t *testing.T) {
+	_, _, _, baseNodeRepo, inboundRepo, userRepo := setupNodeServiceTestEnv(t)
+	spyRepo := &spyNodeRepository{NodeRepository: baseNodeRepo}
+	compiler := xray.NewXrayCompiler(8080)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	nodeSvc := service.NewNodeService(spyRepo, inboundRepo, userRepo, compiler).WithNowFunc(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	})
+	ctx := context.Background()
+
+	// Empty / whitespace tokens must fail closed with 0 DB calls even on cold cache.
+	if _, err := nodeSvc.AuthenticateAgent(ctx, "   "); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for empty token, got %v", err)
+	}
+	if spyRepo.listAllCalls.Load() != 0 || spyRepo.getByTokenHashCalls.Load() != 0 {
+		t.Fatalf("expected 0 DB calls on empty token, got listAll=%d getByTokenHash=%d", spyRepo.listAllCalls.Load(), spyRepo.getByTokenHashCalls.Load())
+	}
+
+	// Create initial node and reset counters.
+	created1, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{
+		Name: "Cache-Node-1",
+		Host: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateNode failed: %v", err)
+	}
+	spyRepo.listAllCalls.Store(0)
+	spyRepo.getByTokenHashCalls.Store(0)
+
+	// 1. First authentication loads snapshot once via ListAll (never GetByTokenHash).
+	authed, err := nodeSvc.AuthenticateAgent(ctx, created1.Token)
+	if err != nil || authed == nil || authed.ID != created1.ID {
+		t.Fatalf("expected AuthenticateAgent to succeed for node 1, got node=%+v err=%v", authed, err)
+	}
+	if spyRepo.listAllCalls.Load() != 1 || spyRepo.getByTokenHashCalls.Load() != 0 {
+		t.Fatalf("expected 1 ListAll and 0 GetByTokenHash after warmup, got listAll=%d getByTokenHash=%d", spyRepo.listAllCalls.Load(), spyRepo.getByTokenHashCalls.Load())
+	}
+
+	// 2. Flood 100 distinct forged random tokens + 40 valid calls concurrently -> 0 extra DB calls!
+	var wg sync.WaitGroup
+	errCh := make(chan error, 140)
+	for i := 0; i < 100; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := nodeSvc.AuthenticateAgent(ctx, fmt.Sprintf("forged-random-token-%04d", i)); !errors.Is(err, domain.ErrUnauthorized) {
+				errCh <- fmt.Errorf("forged token %d expected ErrUnauthorized, got %v", i, err)
+			}
+		}()
+	}
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n, err := nodeSvc.AuthenticateAgent(ctx, created1.Token)
+			if err != nil || n == nil || n.ID != created1.ID {
+				errCh <- fmt.Errorf("valid token expected node %d, got node=%+v err=%v", created1.ID, n, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatal(e)
+	}
+	if spyRepo.listAllCalls.Load() != 1 || spyRepo.getByTokenHashCalls.Load() != 0 {
+		t.Fatalf("expected 0 DB calls during forged token flood, got listAll=%d getByTokenHash=%d", spyRepo.listAllCalls.Load(), spyRepo.getByTokenHashCalls.Load())
+	}
+
+	// 3. CreateNode immediately invalidates cache.
+	created2, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{
+		Name: "Cache-Node-2",
+		Host: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateNode 2 failed: %v", err)
+	}
+	authed2, err := nodeSvc.AuthenticateAgent(ctx, created2.Token)
+	if err != nil || authed2 == nil || authed2.ID != created2.ID {
+		t.Fatalf("expected newly created node 2 to authenticate immediately, got node=%+v err=%v", authed2, err)
+	}
+	if spyRepo.listAllCalls.Load() != 2 {
+		t.Fatalf("expected ListAll count 2 after CreateNode invalidation, got %d", spyRepo.listAllCalls.Load())
+	}
+
+	// 4. UpdateNode (disable / enable) immediately invalidates cache.
+	disabled := false
+	if _, err := nodeSvc.UpdateNode(ctx, created1.ID, domain.UpdateNodeDTO{Enabled: &disabled}); err != nil {
+		t.Fatalf("UpdateNode disable failed: %v", err)
+	}
+	if _, err := nodeSvc.AuthenticateAgent(ctx, created1.Token); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden immediately after disabling node 1, got %v", err)
+	}
+	enabled := true
+	if _, err := nodeSvc.UpdateNode(ctx, created1.ID, domain.UpdateNodeDTO{Enabled: &enabled}); err != nil {
+		t.Fatalf("UpdateNode enable failed: %v", err)
+	}
+	if n, err := nodeSvc.AuthenticateAgent(ctx, created1.Token); err != nil || n == nil || n.ID != created1.ID {
+		t.Fatalf("expected node 1 re-enabled immediately, got node=%+v err=%v", n, err)
+	}
+
+	// 5. RotateToken immediately invalidates cache.
+	rotated, err := nodeSvc.RotateToken(ctx, created1.ID)
+	if err != nil {
+		t.Fatalf("RotateToken failed: %v", err)
+	}
+	if _, err := nodeSvc.AuthenticateAgent(ctx, created1.Token); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected old token rejected immediately after RotateToken, got %v", err)
+	}
+	if n, err := nodeSvc.AuthenticateAgent(ctx, rotated.Token); err != nil || n == nil || n.ID != created1.ID {
+		t.Fatalf("expected rotated token accepted immediately, got node=%+v err=%v", n, err)
+	}
+
+	// 6. DeleteNode immediately invalidates cache.
+	if err := nodeSvc.DeleteNode(ctx, created2.ID); err != nil {
+		t.Fatalf("DeleteNode failed: %v", err)
+	}
+	if _, err := nodeSvc.AuthenticateAgent(ctx, created2.Token); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected deleted node token rejected immediately, got %v", err)
+	}
+
+	// 7. TTL expiration refreshes cache after 30s.
+	beforeTTLCalls := spyRepo.listAllCalls.Load()
+	clockMu.Lock()
+	now = now.Add(31 * time.Second)
+	clockMu.Unlock()
+	if n, err := nodeSvc.AuthenticateAgent(ctx, rotated.Token); err != nil || n == nil || n.ID != created1.ID {
+		t.Fatalf("expected node 1 to authenticate after TTL refresh, got node=%+v err=%v", n, err)
+	}
+	if spyRepo.listAllCalls.Load() != beforeTTLCalls+1 {
+		t.Fatalf("expected 1 ListAll refresh after TTL expiry, got before=%d after=%d", beforeTTLCalls, spyRepo.listAllCalls.Load())
+	}
+	if spyRepo.getByTokenHashCalls.Load() != 0 {
+		t.Fatalf("expected 0 GetByTokenHash calls throughout test, got %d", spyRepo.getByTokenHashCalls.Load())
 	}
 }

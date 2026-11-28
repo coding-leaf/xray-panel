@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"panel/internal/pkg/fileperm"
 )
 
 // CommandRunner abstracts OS command execution for testability across Windows and Linux.
@@ -139,7 +141,7 @@ func (m *ConfigManager) validateAndWriteLocked(ctx context.Context, configJSON s
 	}
 
 	tmpPath := tempConfigPath(m.cfg.ConfigPath)
-	if err := writeFileAtomicSync(tmpPath, []byte(configJSON), 0o644); err != nil {
+	if err := writeFileAtomicSync(tmpPath, []byte(configJSON), 0o600); err != nil {
 		return "", false, fmt.Errorf("write temp config: %w", err)
 	}
 
@@ -160,6 +162,12 @@ func (m *ConfigManager) validateAndWriteLocked(ctx context.Context, configJSON s
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		_ = os.Remove(tmpPath)
 		return "", false, fmt.Errorf("read existing config for backup: %w", readErr)
+	}
+
+	target := fileperm.ResolveXrayConfigTarget(m.cfg.ConfigPath, m.cfg.ServiceName)
+	if err := fileperm.ApplyOwnership(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", false, fmt.Errorf("apply config permissions: %w", err)
 	}
 
 	if err := os.Rename(tmpPath, m.cfg.ConfigPath); err != nil {
@@ -336,8 +344,12 @@ func (m *ConfigManager) rollbackLocked(ctx context.Context, bakPath string) erro
 	if err != nil {
 		return fmt.Errorf("read backup %s: %w", bakPath, err)
 	}
-	if err := writeFileAtomicSync(m.cfg.ConfigPath, bakData, 0o644); err != nil {
+	target := fileperm.ResolveXrayConfigTarget(m.cfg.ConfigPath, m.cfg.ServiceName)
+	if err := writeFileAtomicSync(m.cfg.ConfigPath, bakData, 0o600); err != nil {
 		return fmt.Errorf("restore backup to %s: %w", m.cfg.ConfigPath, err)
+	}
+	if err := fileperm.ApplyOwnership(m.cfg.ConfigPath, target); err != nil {
+		return fmt.Errorf("apply restored config permissions: %w", err)
 	}
 	if err := m.reloadService(rbCtx); err != nil {
 		return fmt.Errorf("reload after restore: %w", err)

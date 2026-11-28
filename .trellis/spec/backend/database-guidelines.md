@@ -20,7 +20,7 @@
   ORM 层不打印 SQL，面板自身日志走 `log/slog`（见 logging-guidelines.md）。
 - **自动迁移**：`db.AutoMigrate(...)`（`sqlite_db.go:42-51`）集中列出全部领域模型，
   新增持久化模型必须在此登记。
-- **初始管理员**：库为空时自动创建 `admin / admin123`（`sqlite_db.go:56-68`）。
+- **初始管理员**：库为空时不再写死 `admin123`（`sqlite_db.go`）：优先使用环境变量 `PANEL_INIT_PASSWORD`；未设置时用 `crypto/rand` 生成 20 位 CSPRNG 随机密码写入 `0600` `<db_dir>/initial-password.txt`（`:memory:` 库跳过写盘，日志仅输出文件路径不打明文，且管理员首次 `ChangePassword` 后自动删除该文件）；数据库目录创建权限收紧为 `0700`，`bcrypt`/`db.Create` 错误必须显式传播。`AdminUser` 包含 `TokenVersion` 与 `LastTOTPStep`（均 `default:0` 零停机迁移）。
 
 ---
 

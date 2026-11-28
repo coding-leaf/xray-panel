@@ -61,6 +61,13 @@ func TestUserHandler_BatchDelete(t *testing.T) {
 	auditLogRepo := repository.NewGormAuditLogRepository(db)
 	adminRepo := repository.NewAdminRepository(db)
 	settingRepo := repository.NewSettingRepository(db)
+	if err := adminRepo.Create(context.Background(), &domain.AdminUser{
+		Username:     "admin",
+		PasswordHash: "test-hash",
+		TokenVersion: 0,
+	}); err != nil {
+		t.Fatalf("seed admin failed: %v", err)
+	}
 
 	userSvc := service.NewUserService(userRepo, nil, trafficLogRepo, nil, nil).
 		WithTicketRepo(ticketRepo)

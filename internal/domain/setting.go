@@ -14,6 +14,8 @@ type AdminUser struct {
 	PasswordHash string    `gorm:"type:varchar(255);not null" json:"-"`
 	TOTPSecret   string    `gorm:"type:varchar(64);default:''" json:"-"`
 	TOTPEnabled  bool      `gorm:"default:false" json:"totpEnabled"`
+	TokenVersion int64     `gorm:"not null;default:0" json:"-"`
+	LastTOTPStep int64     `gorm:"not null;default:0" json:"-"`
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
 }

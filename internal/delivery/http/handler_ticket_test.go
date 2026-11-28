@@ -60,6 +60,13 @@ func TestTicketHandler_CreateTicket(t *testing.T) {
 	inboundRepo := repository.NewInboundRepository(db)
 	settingRepo := repository.NewSettingRepository(db)
 	adminRepo := repository.NewAdminRepository(db)
+	if err := adminRepo.Create(context.Background(), &domain.AdminUser{
+		Username:     "admin",
+		PasswordHash: "test-hash",
+		TokenVersion: 0,
+	}); err != nil {
+		t.Fatalf("seed admin failed: %v", err)
+	}
 
 	subSvc := service.NewSubService(userRepo, inboundRepo, settingRepo)
 	ticketSvc := service.NewTicketService(ticketRepo, userRepo, subSvc, settingRepo)
@@ -150,6 +157,13 @@ func TestTicketHandler_ClaimTicket(t *testing.T) {
 	inboundRepo := repository.NewInboundRepository(db)
 	settingRepo := repository.NewSettingRepository(db)
 	adminRepo := repository.NewAdminRepository(db)
+	if err := adminRepo.Create(context.Background(), &domain.AdminUser{
+		Username:     "admin",
+		PasswordHash: "test-hash",
+		TokenVersion: 0,
+	}); err != nil {
+		t.Fatalf("seed admin failed: %v", err)
+	}
 
 	subSvc := service.NewSubService(userRepo, inboundRepo, settingRepo)
 	ticketSvc := service.NewTicketService(ticketRepo, userRepo, subSvc, settingRepo)

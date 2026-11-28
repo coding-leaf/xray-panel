@@ -62,7 +62,7 @@ cd xray-panel
 sudo bash deploy/install.sh
 ```
 
-脚本将自动配置 `/usr/local/xray-panel` 工作目录并注册为 `systemd` 系统守护进程（开机自启）。
+脚本将自动配置 `/usr/local/xray-panel` 工作目录、以 `0600` 权限生成 `/etc/xray-panel/panel.env` 存放高熵 `PANEL_JWT_SECRET`（升级旧部署时自动安全迁移内联密钥）并注册为 `systemd` 系统守护进程（开机自启）。首次空库初始化时可通过 `sudo cat /usr/local/xray-panel/data/initial-password.txt` 获取 `admin` 的随机初始密码（修改密码后自动删除）。
 
 ---
 
@@ -83,7 +83,9 @@ sudo bash deploy/install.sh
 | `-xray-config` | `XRAY_CONFIG_PATH` | 自动探测（Linux 优先 `/usr/local/etc/xray/config.json`） | Xray 配置文件路径 |
 | `-xray-bin` | `XRAY_BIN_PATH` | 自动探测（Linux 优先 `/usr/local/bin/xray`） | Xray 核心二进制路径 |
 | `-db` | `DB_PATH` | `data/panel.db` | SQLite 数据库存储路径 |
-| `-jwt-secret` | `PANEL_JWT_SECRET` | 首次运行自动生成高熵密钥 | 管理员登录 JWT 签名密钥 |
+| `-jwt-secret` | `PANEL_JWT_SECRET` | 首次运行自动生成高熵密钥 | 管理员登录 JWT 签名密钥（`deploy/install.sh` 以 `0600` 写入 `/etc/xray-panel/panel.env`） |
+| `-` | `PANEL_INIT_PASSWORD` | 空（自动生成 20 位随机强密码） | 仅在空库首次初始化 `admin` 账户时生效；未设置时自动写入 `0600` `<db_dir>/initial-password.txt`（不输出明文到日志），修改密码后自动删除 |
+| `-cors-origins` | `PANEL_CORS_ORIGINS` | 空（严格同源） | 允许跨域访问的精确 Origin 白名单（逗号分隔，自动忽略 `*`；默认不返回 `Access-Control-Allow-Origin`） |
 | `-log-level` | `LOG_LEVEL` | `info` | 日志输出级别（`debug`/`info`/`warn`/`error`） |
 | `-service` | `SERVICE_NAME` | `xray` | Xray 守护进程 systemd 服务名 |
 | `-public-url` | `PUBLIC_URL` | `http://127.0.0.1:9000` | 用于生成订阅链接的面板公网访问地址 |
@@ -194,7 +196,7 @@ go build -ldflags="-s -w" -o xray-agent ./cmd/agent
 ## 安全建议
 
 1. **默认本机回环监听与反向代理**：面板默认仅监听 `127.0.0.1:9000`，建议生产环境保持默认并通过 Nginx / Caddy 申请权威 TLS 证书反向代理访问（如确需公网直连，再显式设置 `PANEL_HOST=0.0.0.0` 或 `::` / `-host`）；
-2. **启用双因素认证**：初始管理员账户为 `admin` / `admin123`，登录后请立即进入系统设置修改密码并启用 TOTP (2FA)；
+2. **初始随机密码与双因素认证**：首次空库启动默认创建 `admin` 账户；若未提前通过 `PANEL_INIT_PASSWORD` 指定密码，系统会自动生成 20 位高熵随机密码并写入 `0600` 权限的 `<db_dir>/initial-password.txt`（生产部署默认为 `/usr/local/xray-panel/data/initial-password.txt`，严禁输出明文至日志）。请登录后立即进入系统设置修改密码（系统将自动清理该文件）并启用 TOTP (2FA)；同时请保持 `/etc/xray-panel/panel.env` 为 `0600` 权限；
 3. **隔离 gRPC API 端口**：Xray 的 gRPC API 监听端口务必限定为本机回环地址（`127.0.0.1:8080`），严禁映射至公网；
 4. **防火墙收敛**：仅对外开放必要的业务代理端口与 Web 端口。
 

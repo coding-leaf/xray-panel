@@ -25,9 +25,10 @@ type Handlers struct {
 	GeoData   *GeoDataHandler
 	Ticket    *TicketHandler
 	AuditLog  *AuditLogHandler
-	Node      *NodeHandler
-	Agent     *AgentHandler
-	AgentAuth gin.HandlerFunc
+	Node        *NodeHandler
+	Agent       *AgentHandler
+	AgentAuth   gin.HandlerFunc
+	CORSOrigins []string
 }
 
 func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engine {
@@ -39,16 +40,43 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 	r.Use(middleware.SlogLogger())
 	r.Use(middleware.Recovery())
 
-	// CORS 中间件
-	r.Use(func(c *gin.Context) {
-		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With, X-Request-ID")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
-
-		if c.Request.Method == "OPTIONS" {
-			c.AbortWithStatus(204)
-			return
+	// 严格同源默认 + 可选显式 Origin 白名单 CORS 中间件（永不放行通配符 *）
+	corsAllowlist := make(map[string]struct{})
+	if handlers != nil {
+		for _, raw := range handlers.CORSOrigins {
+			origin := strings.TrimRight(strings.TrimSpace(raw), "/")
+			if origin == "" || origin == "*" {
+				continue
+			}
+			corsAllowlist[origin] = struct{}{}
 		}
+	}
+	r.Use(func(c *gin.Context) {
+		if len(corsAllowlist) > 0 {
+			c.Writer.Header().Add("Vary", "Origin")
+		}
+
+		origin := strings.TrimSpace(c.GetHeader("Origin"))
+		if origin != "" {
+			if _, allowed := corsAllowlist[origin]; allowed {
+				c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
+				c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With, X-Request-ID")
+				c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
+
+				if c.Request.Method == http.MethodOptions {
+					c.AbortWithStatus(http.StatusNoContent)
+					return
+				}
+				c.Next()
+				return
+			}
+
+			if c.Request.Method == http.MethodOptions {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+		}
+
 		c.Next()
 	})
 
@@ -82,19 +110,24 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 			api.POST("/portal/claim", portalGlobalLimiter, portalIPLimiter, handlers.Ticket.ClaimTicket)
 		}
 
-		// 远端节点 Agent 独立鉴权同步路由 (严禁绕过或混用管理员 JWT 边界)
+		// 远端节点 Agent 独立鉴权同步路由 (单 IP 120 次/分钟防刷限流位于 AgentAuth 之前；严禁绕过或混用管理员 JWT 边界)
 		if handlers.Agent != nil && handlers.AgentAuth != nil {
+			agentLimiter := middleware.NewRateLimiter("120-M")
 			agentGroup := api.Group("/agent")
-			agentGroup.Use(handlers.AgentAuth)
+			agentGroup.Use(agentLimiter, handlers.AgentAuth)
 			{
 				agentGroup.POST("/sync", handlers.Agent.Sync)
 				agentGroup.POST("/commands/:id/result", handlers.Agent.ReportCommandResult)
 			}
 		}
 
-		// 管理受保护接口 (JWT 鉴权)
+		// 管理受保护接口 (JWT 鉴权 + TokenVersion 吊销校验)
 		authGroup := api.Group("")
-		authGroup.Use(middleware.JWTAuth(jwtSecret))
+		if handlers.Auth != nil {
+			authGroup.Use(middleware.JWTAuth(jwtSecret, handlers.Auth.ValidateTokenVersion))
+		} else {
+			authGroup.Use(middleware.JWTAuth(jwtSecret))
+		}
 		{
 			authGroup.GET("/auth/info", handlers.Auth.GetAdminInfo)
 			authGroup.POST("/auth/password", handlers.Auth.ChangePassword)

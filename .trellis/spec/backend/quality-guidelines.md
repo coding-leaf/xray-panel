@@ -527,3 +527,71 @@ addr := net.JoinHostPort(strings.Trim(strings.TrimSpace(host), "[]"), strings.Tr
 // 正确 2：freedom 策略迁移到 streamSettings.sockopt.domainStrategy 并清理旧字段
 settingsStr, streamSettings = normalizeFreedomDomainStrategy(settingsStr, ob.TargetStrategy, streamSettings)
 ```
+
+---
+
+## Scenario: M1 核心安全加固（JWT 吊销 / TOTP 防重放 / Agent 鉴权缓存 / Xray 配置权限 / 同源 CORS）
+
+### 1. Scope / Trigger
+- Trigger: 涉及跨层认证契约（`AdminUser.TokenVersion` / `LastTOTPStep`、`JWTAuth` 校验器、服务端 `pending2FA`）、`/api/agent/*` 限流与鉴权缓存、Linux 非 root `xray.service` 兼容的 `config.json` 权限模型以及 CORS 同源收敛。
+
+### 2. Signatures
+- `jwt.GenerateTokenWithVersion(username string, tokenVersion int64, secret string, expiry time.Duration) (string, error)` (`internal/pkg/jwt/jwt.go`)
+- `totp.ValidateWithStep(passcode, secret string) (int64, bool)` (`internal/pkg/totp/totp.go`)
+- `middleware.JWTAuth(secret string, validators ...TokenVersionValidator) gin.HandlerFunc` (`internal/delivery/http/middleware/jwt.go`)
+- `(*AuthService).ValidateTokenVersion(ctx context.Context, username string, tokenVersion int64) error` / `SetInitialPasswordFile(path string)` (`internal/service/auth_service.go`)
+- `repository.InitialPasswordFilePath(dbPath string) string` (`internal/adapter/repository/sqlite_db.go`)
+- `fileperm.ResolveXrayConfigTarget(configPath, serviceName string) TargetOwnership` / `fileperm.ApplyOwnership(path string, target TargetOwnership) error` (`internal/pkg/fileperm/`)
+- `Config.CORSOrigins []string` (`-cors-origins` / `PANEL_CORS_ORIGINS`, `internal/config/config.go`)
+
+### 3. Contracts
+- **JWT 吊销与 TOTP 防重放**：
+  - `ChangePassword` / `Enable2FA` / `Disable2FA` 均递增 `AdminUser.TokenVersion`（通过写穿缓存同步至 `AuthService.ValidateTokenVersion`，避免 6s 轮询打压 SQLite 单连接）并返回新 JWT；
+  - `Login` / `Disable2FA` 必须先验密再获取 `totpMu` 校验 `matchedStep > admin.LastTOTPStep` 并落库（`Disable2FA` 清零 `LastTOTPStep`）；
+  - `Setup2FA` / `Enable2FA` 在 `TOTPEnabled == true` 时一律返回 `400`（`Err2FAAlreadyEnabled`）；待绑定密钥仅由服务端 10 分钟 TTL 暂存，错误验证码重试不得删除 pending 密钥，客户端传入不匹配 `secret` 时拒绝。
+- **Agent 接口防护**：
+  - `router.go` 的 `agentGroup` 必须在 `handlers.AgentAuth` 之前挂载 `middleware.NewRateLimiter("120-M")`；
+  - `NodeService.AuthenticateAgent` 通过独立叶锁 `authCacheMu` 维护 30s TTL 的有效 Token 快照缓存（写操作 `CreateNode`/`UpdateNode`/`RotateToken`/`DeleteNode` 即时失效），伪造随机 Bearer 洪泛 0 次 SQLite 查询。
+- **Xray `config.json` 与 `.bak` 最小权限（兼容非 root `xray.service`）**：
+  - Agent（`config_manager.go`）与 Master（`config_parser.go`）的 `.bak` 备份文件及校验前临时文件恒为 `0600`；
+  - 正式 `config.json` 必须通过 `fileperm.ResolveXrayConfigTarget` + `ApplyOwnership` 落盘：Linux `root` 运行态通过 `systemctl show -p User -p Group` 显式 `Key=Value` 解析 `xray.service` 身份——非 root（如 `xray:xray`、`nobody`）写 `0640 root:<xray-gid>`，root 或非 Linux 写 `0600`，严禁盲目 `0600 root:root` 导致 `xray.service` 报 `permission denied`。
+- **同源 CORS 收敛与 `panel.env` 密钥隔离**：
+  - `SetupRouter` 默认不输出 `Access-Control-Allow-Origin`；仅匹配 `PANEL_CORS_ORIGINS`（剔除 `*`）时回显精确 `Origin` 与 `Vary: Origin`，非白名单 `OPTIONS` 返回 `403`；
+  - `deploy/install.sh` 以 fail-closed CSPRNG 生成 ≥64 hex 字符 `PANEL_JWT_SECRET` 写入 `0600 /etc/xray-panel/panel.env`，升级已有 `panel.service` 时安全迁移行内密钥并保留其余自定义 `Environment=`。
+
+### 4. Validation & Error Matrix
+- 旧版本 JWT 访问受保护路由 -> `401 Unauthorized`；
+- 90s 内重放同步/旧步 TOTP -> `401` / `ErrInvalid2FACode`；已开启 2FA 再调 `Setup2FA`/`Enable2FA` -> `400`；
+- `/api/agent/*` 超出 `120-M` -> `429 Too Many Requests`；
+- 非白名单跨源 `OPTIONS` -> `403 Forbidden`（无 `Access-Control-Allow-Origin`）。
+
+### 5. Good / Base / Bad Cases
+- **Good**: `vps-jp`（`User=xray / Group=xray`）升级后 `/usr/local/etc/xray/config.json` 自动收敛为 `0640 root:xray`、`.bak` 为 `0600 root:root`，`xray.service` 正常重载；改密后旧设备 JWT 立即 401 而当前窗口续签无感；`panel.service` 行内密钥自动无感迁入 `0600 panel.env`。
+- **Base**: 存量 `v2.8.1` JWT（`tokenVersion=0`）与 `AutoMigrate` 后 `TokenVersion=0` 兼容直至首次改密/改 2FA；同源 SPA 与 Vite 代理零配置工作。
+- **Bad**: 盲目对 `config.json` 设 `0600 root:root` 阻断 `User=xray`；在 `slog` 打印 `initial-password.txt` 明文密码；`Enable2FA` 信任客户端回传 `secret`；`install.sh` 使用 `date | md5sum` 弱随机回退。
+
+### 6. Tests Required
+- `internal/delivery/http/handler_auth_test.go`: `TestAuthRouter_TokenRevocationAndInitialPasswordCleanup`
+- `internal/service/auth_service_test.go`: TOTP 并发/同步重放、服务端 `Setup2FA` 托管、防覆盖 2FA、版本递增
+- `internal/adapter/repository/sqlite_db_test.go`: `PANEL_INIT_PASSWORD`、`0600 initial-password.txt` 与日志零明文断言
+- `internal/service/node_service_test.go` & `internal/delivery/http/router_protection_test.go`: Token 缓存 0-DB 抗洪泛、写失效、`120-M` 限流与 CORS 矩阵
+- `internal/pkg/fileperm/fileperm_test.go`, `internal/agent/config_manager_test.go`, `internal/adapter/xray/config_parser_test.go`: Linux 全部属主/属组分支与 `Key=Value` 解析
+
+### 7. Wrong vs Correct
+#### Wrong
+```go
+// 错误 1：盲目 0600 root:root 导致 User=xray / nobody 无法读取 config.json
+_ = os.Chmod(tmpPath, 0600)
+
+// 错误 2：位置依赖解析 systemctl show --value 输出
+lines := strings.Split(out, "\n") // 空 Group 或属性顺序变化会导致错位
+```
+#### Correct
+```go
+// 正确 1：按 xray.service 运行用户动态收敛至 0640 root:<xray-gid> 或 0600
+target := fileperm.ResolveXrayConfigTarget(configPath, serviceName)
+if err := fileperm.ApplyOwnership(tmpPath, target); err != nil { return err }
+
+// 正确 2：按显式 Key=Value 解析 systemctl show -p User -p Group
+user, group := parseSystemdUserGroupOutput(out)
+```

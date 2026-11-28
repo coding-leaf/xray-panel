@@ -12,11 +12,14 @@ ExecStart=/usr/local/xray-panel/panel
 Restart=on-failure
 RestartSec=5s
 LimitNOFILE=65535
+# 敏感密钥（如 PANEL_JWT_SECRET）统一存放在 0600 权限的环境文件中，切勿明文写入本单元文件
+EnvironmentFile=-/etc/xray-panel/panel.env
 
 # 默认遵循 Linux 官方标准目录，如需自定义可通过环境变量或命令行参数指定
 # 默认仅监听本机回环地址 127.0.0.1（推荐配合 Nginx/Caddy 反代）；如需公网直连请设为 0.0.0.0 或 ::
 # Environment="PANEL_HOST=127.0.0.1"
 # Environment="PANEL_PORT=9000"
+# Environment="PANEL_CORS_ORIGINS=https://panel.example.com"
 # Environment="XRAY_GRPC_ADDR=127.0.0.1:8080"
 # Environment="XRAY_CONFIG_PATH=/usr/local/etc/xray/config.json"
 # Environment="XRAY_BIN_PATH=/usr/local/bin/xray"

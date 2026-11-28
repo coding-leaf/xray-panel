@@ -108,3 +108,54 @@ func TestTOTP_GenerateErrors(t *testing.T) {
 		t.Fatal("expected error on empty account name")
 	}
 }
+
+func TestTOTP_ValidateWithStep(t *testing.T) {
+	secret := "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+	baseUnix := int64(1700000010) // step 56666667
+	baseStep := baseUnix / defaultPeriod
+
+	prevCode, err := GenerateCode(secret, time.Unix((baseStep-1)*defaultPeriod, 0))
+	if err != nil {
+		t.Fatalf("GenerateCode prev failed: %v", err)
+	}
+	curCode, err := GenerateCode(secret, time.Unix(baseStep*defaultPeriod, 0))
+	if err != nil {
+		t.Fatalf("GenerateCode cur failed: %v", err)
+	}
+	nextCode, err := GenerateCode(secret, time.Unix((baseStep+1)*defaultPeriod, 0))
+	if err != nil {
+		t.Fatalf("GenerateCode next failed: %v", err)
+	}
+
+	if step, ok := validateAtWithStep(prevCode, secret, baseUnix); !ok || step != baseStep-1 {
+		t.Fatalf("expected step %d, got step=%d ok=%v", baseStep-1, step, ok)
+	}
+	if step, ok := validateAtWithStep(curCode, secret, baseUnix); !ok || step != baseStep {
+		t.Fatalf("expected step %d, got step=%d ok=%v", baseStep, step, ok)
+	}
+	if step, ok := validateAtWithStep(nextCode, secret, baseUnix); !ok || step != baseStep+1 {
+		t.Fatalf("expected step %d, got step=%d ok=%v", baseStep+1, step, ok)
+	}
+
+	// Guard step == 0 (nowUnix < 30) against uint64 underflow (2^64-1)
+	step0Code, err := GenerateCode(secret, time.Unix(0, 0))
+	if err != nil {
+		t.Fatalf("GenerateCode step 0 failed: %v", err)
+	}
+	if step, ok := validateAtWithStep(step0Code, secret, 5); !ok || step != 0 {
+		t.Fatalf("expected step 0 at nowUnix=5, got step=%d ok=%v", step, ok)
+	}
+	if _, ok := validateAtWithStep(step0Code, secret, -1); ok {
+		t.Fatalf("expected negative unix timestamp to fail")
+	}
+
+	// Live ValidateWithStep works with current time
+	liveCode, err := GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatalf("GenerateCode live failed: %v", err)
+	}
+	if step, ok := ValidateWithStep(liveCode, secret); !ok || step <= 0 {
+		t.Fatalf("expected ValidateWithStep to succeed with positive step, got step=%d ok=%v", step, ok)
+	}
+}

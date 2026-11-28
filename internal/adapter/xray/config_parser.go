@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"panel/internal/domain"
+	"panel/internal/pkg/fileperm"
 	"panel/internal/pkg/jsonc"
 	"panel/internal/pkg/logger"
 )
@@ -19,6 +20,7 @@ import (
 type ConfigManager struct {
 	configPath      string
 	xrayBinPath     string
+	serviceName     string
 	mu              sync.RWMutex
 	cachedAccessLog string
 	cachedErrorLog  string
@@ -29,7 +31,19 @@ func NewConfigManager(configPath, xrayBinPath string) *ConfigManager {
 	return &ConfigManager{
 		configPath:  configPath,
 		xrayBinPath: xrayBinPath,
+		serviceName: "xray",
 	}
+}
+
+// SetServiceName configures the systemd service name used to resolve config.json ownership.
+func (c *ConfigManager) SetServiceName(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		c.serviceName = trimmed
+		return
+	}
+	c.serviceName = "xray"
 }
 
 func (c *ConfigManager) UpdateConfig(configPath, xrayBinPath string) {
@@ -137,7 +151,12 @@ func (c *ConfigManager) WriteConfig(ctx context.Context, rawJSON []byte) error {
 	// 备份现有旧配置
 	if oldRaw, err := os.ReadFile(c.configPath); err == nil && len(oldRaw) > 0 {
 		backupPath := c.configPath + ".bak"
-		_ = os.WriteFile(backupPath, oldRaw, 0644)
+		if err := os.WriteFile(backupPath, oldRaw, 0o600); err != nil {
+			return fmt.Errorf("write backup config failed: %w", err)
+		}
+		if err := os.Chmod(backupPath, 0o600); err != nil {
+			return fmt.Errorf("chmod backup config failed: %w", err)
+		}
 	}
 
 	// 采用同目录临时文件 + sync + POSIX atomic rename，保证并发读绝不读到 0 字节截断
@@ -160,7 +179,10 @@ func (c *ConfigManager) WriteConfig(ctx context.Context, rawJSON []byte) error {
 		return fmt.Errorf("close temp config failed: %w", err)
 	}
 
-	_ = os.Chmod(tmpPath, 0644)
+	target := fileperm.ResolveXrayConfigTarget(c.configPath, c.serviceName)
+	if err := fileperm.ApplyOwnership(tmpPath, target); err != nil {
+		return fmt.Errorf("apply config permissions failed: %w", err)
+	}
 	if err := os.Rename(tmpPath, c.configPath); err != nil {
 		return fmt.Errorf("atomic rename config failed: %w", err)
 	}

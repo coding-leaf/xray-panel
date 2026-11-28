@@ -3,6 +3,7 @@ package config
 import (
 	"flag"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ type Config struct {
 	LogJSON        bool
 	ServiceName    string
 	PublicURL      string
+	CORSOrigins    []string
 
 	// 面板版本元数据
 	PanelVersion string
@@ -63,12 +65,15 @@ func LoadWithFlagSet(fs *flag.FlagSet, args []string, version, commit, buildTime
 	fs.BoolVar(&cfg.LogJSON, "log-json", false, "Log in JSON format")
 	fs.StringVar(&cfg.ServiceName, "service", getEnv("SERVICE_NAME", "xray"), "Xray systemd service name")
 	fs.StringVar(&cfg.PublicURL, "public-url", getEnv("PUBLIC_URL", "http://127.0.0.1:9000"), "Public panel URL for subscription links")
+	var rawCORSOrigins string
+	fs.StringVar(&rawCORSOrigins, "cors-origins", getEnv("PANEL_CORS_ORIGINS", ""), "Comma-separated allowed CORS origins (default empty: strict same-origin; wildcard * is ignored)")
 	fs.StringVar(&cfg.PanelVersion, "panel-version", getEnv("PANEL_VERSION", version), "Panel version override")
 
 	_ = fs.Parse(args)
 
 	cfg.ListenHost = strings.TrimSpace(cfg.ListenHost)
 	cfg.ListenPort = strings.TrimSpace(cfg.ListenPort)
+	cfg.CORSOrigins = parseCORSOrigins(rawCORSOrigins)
 
 	if *showVersion || *showVersionLong {
 		fmt.Printf("Xray Decoupled Panel %s (Commit: %s, Built: %s)\n", cfg.PanelVersion, cfg.Commit, cfg.BuildTime)
@@ -131,4 +136,32 @@ func getEnv(key, defaultVal string) string {
 		return val
 	}
 	return defaultVal
+}
+
+func parseCORSOrigins(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]struct{}, len(parts))
+	origins := make([]string, 0, len(parts))
+	for _, part := range parts {
+		origin := strings.TrimRight(strings.TrimSpace(part), "/")
+		if origin == "" {
+			continue
+		}
+		if origin == "*" {
+			slog.Warn("Ignoring wildcard CORS origin; configure explicit origins instead", slog.String("origin", origin))
+			continue
+		}
+		if _, dup := seen[origin]; dup {
+			continue
+		}
+		seen[origin] = struct{}{}
+		origins = append(origins, origin)
+	}
+	if len(origins) == 0 {
+		return nil
+	}
+	return origins
 }

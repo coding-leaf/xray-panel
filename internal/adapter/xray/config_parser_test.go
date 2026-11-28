@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -103,4 +105,53 @@ func TestConfigManager_GetLogPaths_Concurrent(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func TestConfigManager_WriteConfig_LeastPrivilegePermissions(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	bakPath := cfgPath + ".bak"
+
+	// Seed both config.json and .bak with overly permissive 0644 to verify tightening on next write.
+	if err := os.WriteFile(cfgPath, []byte(`{"api":{"tag":"api"},"log":{"loglevel":"warning"}}`), 0o644); err != nil {
+		t.Fatalf("seed config failed: %v", err)
+	}
+	if err := os.WriteFile(bakPath, []byte(`{"old":"bak"}`), 0o644); err != nil {
+		t.Fatalf("seed backup failed: %v", err)
+	}
+
+	mgr := xray.NewConfigManager(cfgPath, "")
+	mgr.SetServiceName("xray")
+
+	if err := mgr.WriteConfig(context.Background(), []byte(`{"api":{"tag":"api"},"log":{"loglevel":"info"}}`)); err != nil {
+		t.Fatalf("WriteConfig failed: %v", err)
+	}
+
+	if runtime.GOOS != "windows" {
+		bakInfo, err := os.Stat(bakPath)
+		if err != nil {
+			t.Fatalf("stat backup failed: %v", err)
+		}
+		if bakInfo.Mode().Perm() != 0o600 {
+			t.Fatalf("expected backup mode 0600, got %#o", bakInfo.Mode().Perm())
+		}
+
+		cfgInfo, err := os.Stat(cfgPath)
+		if err != nil {
+			t.Fatalf("stat config failed: %v", err)
+		}
+		if cfgInfo.Mode().Perm()&0o007 != 0 {
+			t.Fatalf("expected config.json to have no world permissions, got %#o", cfgInfo.Mode().Perm())
+		}
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatalf("read dir failed: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".xray_config_") {
+			t.Fatalf("unexpected leftover temp file: %s", entry.Name())
+		}
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -368,4 +369,124 @@ func TestConfigManager_Persist_HashAndInspect(t *testing.T) {
 	if string(gotAfterFail) != cfgV1 {
 		t.Fatalf("expected config.json preserved on Persist failure, got %s", string(gotAfterFail))
 	}
+}
+
+func TestConfigManager_FilePermissions(t *testing.T) {
+	t.Run("Apply and Persist tighten tmp, bak, and config.json", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.json")
+		bakPath := cfgPath + ".bak"
+		if err := os.WriteFile(cfgPath, []byte(`{"old":true}`), 0o644); err != nil {
+			t.Fatalf("seed config: %v", err)
+		}
+		if err := os.WriteFile(bakPath, []byte(`{"older":true}`), 0o644); err != nil {
+			t.Fatalf("seed bak: %v", err)
+		}
+
+		var tmpChecked bool
+		var tmpMode os.FileMode
+		runner := &fakeCommandRunner{
+			fn: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if len(args) >= 4 && args[0] == "run" && args[1] == "-test" && args[2] == "-c" {
+					info, err := os.Stat(args[3])
+					if err != nil {
+						return nil, err
+					}
+					tmpChecked = true
+					tmpMode = info.Mode().Perm()
+				}
+				return []byte("ok"), nil
+			},
+		}
+
+		mgr, err := NewConfigManager(ConfigManagerConfig{
+			XrayBin:    "xray",
+			ConfigPath: cfgPath,
+		}, runner, &fakeHealthProber{})
+		if err != nil {
+			t.Fatalf("NewConfigManager: %v", err)
+		}
+
+		if err := mgr.Apply(context.Background(), `{"new":true}`); err != nil {
+			t.Fatalf("Apply failed: %v", err)
+		}
+		if !tmpChecked {
+			t.Fatal("expected xray run -test to inspect temp file")
+		}
+		if runtime.GOOS != "windows" {
+			if tmpMode != 0o600 {
+				t.Fatalf("expected pre-validation tmpPath mode 0600, got %#o", tmpMode)
+			}
+			bakInfo, err := os.Stat(bakPath)
+			if err != nil {
+				t.Fatalf("stat bak: %v", err)
+			}
+			if bakInfo.Mode().Perm() != 0o600 {
+				t.Fatalf("expected .bak mode 0600, got %#o", bakInfo.Mode().Perm())
+			}
+			cfgInfo, err := os.Stat(cfgPath)
+			if err != nil {
+				t.Fatalf("stat config: %v", err)
+			}
+			if cfgInfo.Mode().Perm()&0o007 != 0 {
+				t.Fatalf("expected config.json to have no world permissions, got %#o", cfgInfo.Mode().Perm())
+			}
+		}
+
+		// Persist path also writes 0600 tmpPath and least-privilege config.json.
+		tmpChecked = false
+		if err := mgr.Persist(context.Background(), `{"persisted":true}`); err != nil {
+			t.Fatalf("Persist failed: %v", err)
+		}
+		if !tmpChecked {
+			t.Fatal("expected xray run -test during Persist")
+		}
+		if runtime.GOOS != "windows" {
+			if tmpMode != 0o600 {
+				t.Fatalf("expected Persist tmpPath mode 0600, got %#o", tmpMode)
+			}
+			cfgInfo, err := os.Stat(cfgPath)
+			if err != nil {
+				t.Fatalf("stat config after Persist: %v", err)
+			}
+			if cfgInfo.Mode().Perm()&0o007 != 0 {
+				t.Fatalf("expected config.json after Persist to have no world permissions, got %#o", cfgInfo.Mode().Perm())
+			}
+		}
+	})
+
+	t.Run("rollbackLocked restores config.json with least-privilege permissions", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"good":true}`), 0o600); err != nil {
+			t.Fatalf("seed config: %v", err)
+		}
+
+		prober := &fakeHealthProber{
+			fn: func(context.Context, int) error {
+				return errors.New("probe failed")
+			},
+		}
+		mgr, err := NewConfigManager(ConfigManagerConfig{
+			ConfigPath:    cfgPath,
+			ProbeTimeout:  50 * time.Millisecond,
+			ProbeInterval: 10 * time.Millisecond,
+		}, &fakeCommandRunner{}, prober)
+		if err != nil {
+			t.Fatalf("NewConfigManager: %v", err)
+		}
+
+		if err := mgr.Apply(context.Background(), `{"bad":true}`); err == nil {
+			t.Fatal("expected Apply to fail probe and rollback")
+		}
+		if runtime.GOOS != "windows" {
+			cfgInfo, err := os.Stat(cfgPath)
+			if err != nil {
+				t.Fatalf("stat rolled-back config: %v", err)
+			}
+			if cfgInfo.Mode().Perm()&0o007 != 0 {
+				t.Fatalf("expected rolled-back config.json to have no world permissions, got %#o", cfgInfo.Mode().Perm())
+			}
+		}
+	})
 }

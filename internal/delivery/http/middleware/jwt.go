@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -12,11 +13,18 @@ import (
 
 type JWTClaims = paneljwt.Claims
 
+// TokenVersionValidator checks whether a parsed JWT's tokenVersion is still active for username.
+type TokenVersionValidator func(ctx context.Context, username string, tokenVersion int64) error
+
 func GenerateToken(username, secret string, expireDuration time.Duration) (string, error) {
 	return paneljwt.GenerateToken(username, secret, expireDuration)
 }
 
-func JWTAuth(secret string) gin.HandlerFunc {
+func GenerateTokenWithVersion(username string, tokenVersion int64, secret string, expireDuration time.Duration) (string, error) {
+	return paneljwt.GenerateTokenWithVersion(username, tokenVersion, secret, expireDuration)
+}
+
+func JWTAuth(secret string, validators ...TokenVersionValidator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
@@ -35,6 +43,16 @@ func JWTAuth(secret string) gin.HandlerFunc {
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token is invalid or expired"})
 			return
+		}
+
+		for _, validate := range validators {
+			if validate == nil {
+				continue
+			}
+			if err := validate(c.Request.Context(), claims.Username, claims.TokenVersion); err != nil {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token has been revoked or is invalid"})
+				return
+			}
 		}
 
 		c.Set("username", claims.Username)

@@ -1,8 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"flag"
+	"log/slog"
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -222,4 +226,58 @@ func TestConfig_ListenAddr_Formatting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfig_CORSOrigins_ParsingAndWildcardRejection(t *testing.T) {
+	t.Run("default empty when env unset", func(t *testing.T) {
+		t.Setenv("PANEL_CORS_ORIGINS", "")
+		_ = os.Unsetenv("PANEL_CORS_ORIGINS")
+
+		fs := flag.NewFlagSet("test-cors-default", flag.ContinueOnError)
+		cfg := LoadWithFlagSet(fs, []string{}, "v2.8.0", "dev", "unknown")
+		if len(cfg.CORSOrigins) != 0 {
+			t.Fatalf("expected empty CORSOrigins by default, got %v", cfg.CORSOrigins)
+		}
+	})
+
+	t.Run("env comma-separated origins trimmed and normalized", func(t *testing.T) {
+		t.Setenv("PANEL_CORS_ORIGINS", " https://panel.example.com/ , , https://admin.example.com:8443/// , https://panel.example.com ")
+
+		fs := flag.NewFlagSet("test-cors-env", flag.ContinueOnError)
+		cfg := LoadWithFlagSet(fs, []string{}, "v2.8.0", "dev", "unknown")
+		want := []string{"https://panel.example.com", "https://admin.example.com:8443"}
+		if !reflect.DeepEqual(cfg.CORSOrigins, want) {
+			t.Fatalf("expected CORSOrigins %v, got %v", want, cfg.CORSOrigins)
+		}
+	})
+
+	t.Run("flag overrides env", func(t *testing.T) {
+		t.Setenv("PANEL_CORS_ORIGINS", "https://env.example.com")
+
+		fs := flag.NewFlagSet("test-cors-flag", flag.ContinueOnError)
+		cfg := LoadWithFlagSet(fs, []string{"-cors-origins", "https://flag.example.com/"}, "v2.8.0", "dev", "unknown")
+		want := []string{"https://flag.example.com"}
+		if !reflect.DeepEqual(cfg.CORSOrigins, want) {
+			t.Fatalf("expected CORSOrigins %v, got %v", want, cfg.CORSOrigins)
+		}
+	})
+
+	t.Run("wildcard asterisk is rejected and warned", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		t.Setenv("PANEL_CORS_ORIGINS", " * , https://allowed.example.com/ , * ")
+		fs := flag.NewFlagSet("test-cors-wildcard", flag.ContinueOnError)
+		cfg := LoadWithFlagSet(fs, []string{}, "v2.8.0", "dev", "unknown")
+
+		want := []string{"https://allowed.example.com"}
+		if !reflect.DeepEqual(cfg.CORSOrigins, want) {
+			t.Fatalf("expected wildcard stripped to %v, got %v", want, cfg.CORSOrigins)
+		}
+		if !strings.Contains(logBuf.String(), "WARN") {
+			t.Fatalf("expected slog.Warn when wildcard '*' is passed, got logs: %q", logBuf.String())
+		}
+	})
 }

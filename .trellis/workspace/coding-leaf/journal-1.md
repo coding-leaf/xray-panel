@@ -1061,3 +1061,25 @@ Established Master compiled snapshot as single authoritative source of truth via
 ### Status
 
 [OK] **Completed**
+
+
+## Session 47: Fix traffic_sync WARN spam, PANEL_HOST default loopback binding, and freedom.domainStrategy migration
+<!-- trellis-session: v=2 fp=8836386ca37f4f5e -->
+
+**Date**: 2026-11-28
+**Task**: Fix traffic_sync WARN spam, PANEL_HOST default loopback binding, and freedom.domainStrategy migration
+**Branch**: `master`
+
+### Summary
+
+Eliminated repeated traffic_sync.go:343 RemoveUser WARN logs via service.IsXrayIgnorableRemoveError and Manager.RemoveUser disabled/missing inbound short-circuit; added PANEL_HOST/-host listen binding defaulting to 127.0.0.1 with net.JoinHostPort normalization; migrated freedom domainStrategy/targetStrategy to streamSettings.sockopt.domainStrategy across XrayCompiler, Vue outbounds UI/mock, and embedded web/dist with zero warnings verified on Xray 26.10.31.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f310956` | fix(runtime): silence traffic_sync remove warns, default PANEL_HOST to 127.0.0.1, migrate freedom sockopt |
+
+### Status
+
+[OK] **Completed**

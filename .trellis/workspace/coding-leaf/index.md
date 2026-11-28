@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 47
+- **Total Sessions**: 48
 - **Last Active**: 2026-11-28
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1085 | Active |
+| `journal-1.md` | ~1107 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 48 | 2026-11-28 | M1 Core Security Hardening (Auth/JWT/TOTP, panel.env, Agent Limiter, Config Perms & CORS) | `5fb60f8` | `master` |
 | 47 | 2026-11-28 | Fix traffic_sync WARN spam, PANEL_HOST default loopback binding, and freedom.domainStrategy migration | `f310956` | `master` |
 | 46 | 2026-11-21 | 节点命名收束、双层订阅暴露控制与称呼统一 | `adc3600` | `master` |
 | 45 | 2026-11-21 | 节点弹窗单行一键安装命令体验优化 | `1b025e6` | `master` |

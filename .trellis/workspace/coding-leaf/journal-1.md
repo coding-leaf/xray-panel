@@ -1083,3 +1083,25 @@ Eliminated repeated traffic_sync.go:343 RemoveUser WARN logs via service.IsXrayI
 ### Status
 
 [OK] **Completed**
+
+
+## Session 48: M1 Core Security Hardening (Auth/JWT/TOTP, panel.env, Agent Limiter, Config Perms & CORS)
+<!-- trellis-session: v=2 fp=e787eee2076a2cc4 -->
+
+**Date**: 2026-11-28
+**Task**: M1 Core Security Hardening (Auth/JWT/TOTP, panel.env, Agent Limiter, Config Perms & CORS)
+**Branch**: `master`
+
+### Summary
+
+Completed Milestone 1 security hardening: added AdminUser.TokenVersion revocation with seamless session reissue, RFC 6238 monotonic TOTP anti-replay, server-held Setup2FA secret & active-2FA overwrite protection; migrated install.sh to fail-closed CSPRNG 0600 panel.env with safe inline secret upgrade migration and PANEL_INIT_PASSWORD/0600 initial-password.txt; added 120-M /api/agent/* limiter & NodeService valid-token snapshot cache; hardened Xray config.json to 0640 root:<xray-group>/0600 and .bak to 0600 via internal/pkg/fileperm; tightened CORS to strict same-origin with optional PANEL_CORS_ORIGINS.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5fb60f8` | security(m1): harden auth JWT/TOTP, panel.env secrets, agent limiter, config perms, and CORS |
+
+### Status
+
+[OK] **Completed**

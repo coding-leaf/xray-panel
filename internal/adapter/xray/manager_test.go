@@ -180,3 +180,64 @@ func TestManager_RemoteInboundShortCircuit(t *testing.T) {
 		t.Fatalf("local gRPC must ONLY be called for local-vless, got calledTags=%v", fake.calledTags)
 	}
 }
+
+func TestManager_RemoveUser_DisabledAndMissingInboundShortCircuit(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	srv := grpc.NewServer()
+	fake := &fakeLocalHandlerServer{
+		localTags: map[string]bool{"enabled-local": true},
+	}
+	proto.RegisterHandlerServiceServer(srv, fake)
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+
+	grpcClient := NewGRPCClient(lis.Addr().String())
+	defer func() { _ = grpcClient.Close() }()
+
+	repo := &mockInboundRepoForManager{
+		inbounds: map[string]*domain.Inbound{
+			"disabled-local": {
+				NodeID:   0,
+				Tag:      "disabled-local",
+				Protocol: "vless",
+				Enabled:  false,
+			},
+			"enabled-local": {
+				NodeID:   0,
+				Tag:      "enabled-local",
+				Protocol: "vless",
+				Enabled:  true,
+			},
+		},
+	}
+
+	mgr := NewManager(grpcClient, nil, nil, repo)
+	ctx := context.Background()
+
+	if err := mgr.RemoveUser(ctx, "disabled-local", "alice@example.com"); err != nil {
+		t.Fatalf("RemoveUser on disabled local inbound should return nil without gRPC, got: %v", err)
+	}
+	if err := mgr.RemoveUser(ctx, "deleted-in", "alice@example.com"); err != nil {
+		t.Fatalf("RemoveUser on missing (ErrNotFound) inbound should return nil without gRPC, got: %v", err)
+	}
+
+	fake.mu.Lock()
+	callsAfterShortCircuit := len(fake.calledTags)
+	fake.mu.Unlock()
+	if callsAfterShortCircuit != 0 {
+		t.Fatalf("expected 0 gRPC calls for disabled/missing inbound, got %v", callsAfterShortCircuit)
+	}
+
+	// Enabled local inbound must still reach gRPC.
+	if err := mgr.RemoveUser(ctx, "enabled-local", "alice@example.com"); err != nil {
+		t.Fatalf("RemoveUser on enabled local inbound failed: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.calledTags) != 1 || fake.calledTags[0] != "enabled-local" {
+		t.Fatalf("expected gRPC call only for enabled-local, got %v", fake.calledTags)
+	}
+}

@@ -184,9 +184,9 @@ func TestIsXrayIgnorableRemoveError(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := isXrayIgnorableRemoveError(tc.err)
+			got := IsXrayIgnorableRemoveError(tc.err)
 			if got != tc.expected {
-				t.Errorf("isXrayIgnorableRemoveError(%v) = %v; want %v", tc.err, got, tc.expected)
+				t.Errorf("IsXrayIgnorableRemoveError(%v) = %v; want %v", tc.err, got, tc.expected)
 			}
 		})
 	}

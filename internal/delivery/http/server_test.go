@@ -33,7 +33,7 @@ func TestServer_GracefulShutdown(t *testing.T) {
 		_, _ = w.Write([]byte("pong"))
 	})
 
-	srv := deliveryHTTP.NewServer(port, mux, deliveryHTTP.WithShutdownTimeout(2*time.Second))
+	srv := deliveryHTTP.NewServer("127.0.0.1", port, mux, deliveryHTTP.WithShutdownTimeout(2*time.Second))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -77,8 +77,8 @@ func TestServer_GracefulShutdown(t *testing.T) {
 }
 
 func TestServer_BindError(t *testing.T) {
-	// Bind a port first
-	l, err := net.Listen("tcp", ":0")
+	// Bind a port on 127.0.0.1 first
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to listen: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestServer_BindError(t *testing.T) {
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 
 	mux := http.NewServeMux()
-	srv := deliveryHTTP.NewServer(port, mux)
+	srv := deliveryHTTP.NewServer("127.0.0.1", port, mux)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -127,7 +127,7 @@ func TestServer_KeepAliveDraining(t *testing.T) {
 		}
 	})
 
-	srv := deliveryHTTP.NewServer(port, mux, deliveryHTTP.WithShutdownTimeout(2*time.Second))
+	srv := deliveryHTTP.NewServer("127.0.0.1", port, mux, deliveryHTTP.WithShutdownTimeout(2*time.Second))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -219,7 +219,7 @@ func TestServer_UnexpectedStop(t *testing.T) {
 
 func TestServer_DefaultTimeoutsAndOverrides(t *testing.T) {
 	mux := http.NewServeMux()
-	srv := deliveryHTTP.NewServer("8080", mux)
+	srv := deliveryHTTP.NewServer("127.0.0.1", "8080", mux)
 	hs := srv.HTTPServer()
 	if hs == nil {
 		t.Fatal("expected underlying *http.Server to be initialized")
@@ -250,7 +250,7 @@ func TestServer_DefaultTimeoutsAndOverrides(t *testing.T) {
 		raw.IdleTimeout = 90 * time.Second
 		raw.MaxHeaderBytes = 512 << 10
 	}
-	overridden := deliveryHTTP.NewServer("8080", mux, customOpt)
+	overridden := deliveryHTTP.NewServer("127.0.0.1", "8080", mux, customOpt)
 	ohs := overridden.HTTPServer()
 	if ohs.ReadHeaderTimeout != 3*time.Second ||
 		ohs.ReadTimeout != 15*time.Second ||
@@ -258,5 +258,44 @@ func TestServer_DefaultTimeoutsAndOverrides(t *testing.T) {
 		ohs.IdleTimeout != 90*time.Second ||
 		ohs.MaxHeaderBytes != 512<<10 {
 		t.Errorf("expected ServerOption overrides to apply, got %+v", ohs)
+	}
+}
+
+func TestServer_HostAddrFormatting(t *testing.T) {
+	mux := http.NewServeMux()
+	cases := []struct {
+		name string
+		host string
+		port string
+		want string
+	}{
+		{name: "loopback ipv4", host: "127.0.0.1", port: "9000", want: "127.0.0.1:9000"},
+		{name: "all ipv4", host: "0.0.0.0", port: "9000", want: "0.0.0.0:9000"},
+		{name: "loopback ipv6", host: "::1", port: "9000", want: "[::1]:9000"},
+		{name: "bracketed ipv6", host: "[::1]", port: "9000", want: "[::1]:9000"},
+		{name: "all ipv6", host: "::", port: "9000", want: "[::]:9000"},
+		{name: "hostname localhost", host: "localhost", port: "9000", want: "localhost:9000"},
+		{name: "empty host wildcard", host: "", port: "9000", want: ":9000"},
+		{name: "whitespace padded", host: "  [::1]  ", port: " 9000 ", want: "[::1]:9000"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := deliveryHTTP.NewServer(tc.host, tc.port, mux)
+			if got := srv.Addr(); got != tc.want {
+				t.Fatalf("NewServer(%q, %q).Addr() = %q, want %q", tc.host, tc.port, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServer_InvalidHostBindError(t *testing.T) {
+	mux := http.NewServeMux()
+	srv := deliveryHTTP.NewServer("256.256.256.256", "9000", mux)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := srv.Start(ctx); err == nil {
+		t.Fatal("expected bind error for invalid listen host, got nil")
 	}
 }

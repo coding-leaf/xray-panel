@@ -243,8 +243,8 @@ const DEFAULT_RAW_STATE: MockState = {
       id: 1,
       tag: 'direct',
       protocol: 'freedom',
-      settingsJson: JSON.stringify({ domainStrategy: 'UseIPv4' }),
-      streamSettings: '{}',
+      settingsJson: '{}',
+      streamSettings: JSON.stringify({ sockopt: { domainStrategy: 'UseIPv4' } }),
     },
     {
       id: 2,

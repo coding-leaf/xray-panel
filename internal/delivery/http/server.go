@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"panel/internal/app"
@@ -34,8 +36,13 @@ func WithShutdownTimeout(timeout time.Duration) ServerOption {
 }
 
 // NewServer creates a new HTTP server service with safe timeout defaults.
-func NewServer(port string, handler http.Handler, opts ...ServerOption) *Server {
-	addr := fmt.Sprintf(":%s", port)
+func NewServer(host, port string, handler http.Handler, opts ...ServerOption) *Server {
+	h := strings.TrimSpace(host)
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = strings.TrimSpace(h[1 : len(h)-1])
+	}
+	p := strings.TrimSpace(port)
+	addr := net.JoinHostPort(h, p)
 	s := &Server{
 		httpServer: &http.Server{
 			Addr:              addr,

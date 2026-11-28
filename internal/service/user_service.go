@@ -85,7 +85,9 @@ func (s *UserService) invalidateNodeCache() {
 	}
 }
 
-func isXrayIgnorableRemoveError(err error) bool {
+// IsXrayIgnorableRemoveError reports whether an Xray RemoveUser error indicates
+// the user or inbound handler is already absent or does not support dynamic users.
+func IsXrayIgnorableRemoveError(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -262,7 +264,7 @@ func (s *UserService) CreateUser(ctx context.Context, dto CreateUserDTO) (*domai
 				compCtx, cancel := createCompensatingContext(ctx, 15*time.Second)
 				defer cancel()
 				for i := len(addedTags) - 1; i >= 0; i-- {
-					if rErr := s.xrayManager.RemoveUser(compCtx, addedTags[i], user.Email); rErr != nil && !isXrayIgnorableRemoveError(rErr) {
+					if rErr := s.xrayManager.RemoveUser(compCtx, addedTags[i], user.Email); rErr != nil && !IsXrayIgnorableRemoveError(rErr) {
 						slog.Warn("compensation: failed to remove user from xray inbound", slog.String("inbound", addedTags[i]), slog.String("email", user.Email), slog.Any("error", rErr))
 					}
 				}
@@ -283,7 +285,7 @@ func (s *UserService) CreateUser(ctx context.Context, dto CreateUserDTO) (*domai
 			defer cancel()
 			if s.xrayManager != nil {
 				for i := len(addedTags) - 1; i >= 0; i-- {
-					if rErr := s.xrayManager.RemoveUser(compCtx, addedTags[i], user.Email); rErr != nil && !isXrayIgnorableRemoveError(rErr) {
+					if rErr := s.xrayManager.RemoveUser(compCtx, addedTags[i], user.Email); rErr != nil && !IsXrayIgnorableRemoveError(rErr) {
 						slog.Warn("compensation: failed to remove user from xray inbound", slog.String("inbound", addedTags[i]), slog.String("email", user.Email), slog.Any("error", rErr))
 					}
 				}
@@ -402,13 +404,13 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 		defer cancel()
 		if s.xrayManager != nil {
 			for _, t := range newTags {
-				if err := s.xrayManager.RemoveUser(compCtx, t, updatedUser.Email); err != nil && !isXrayIgnorableRemoveError(err) {
+				if err := s.xrayManager.RemoveUser(compCtx, t, updatedUser.Email); err != nil && !IsXrayIgnorableRemoveError(err) {
 					slog.Warn("compensation: failed to remove user from new inbound during update rollback", slog.String("inbound", t), slog.String("email", updatedUser.Email), slog.Any("error", err))
 				}
 			}
 			if oldSnapshot.IsActive() {
 				for _, t := range oldTags {
-					if err := s.xrayManager.RemoveUser(compCtx, t, oldSnapshot.Email); err != nil && !isXrayIgnorableRemoveError(err) {
+					if err := s.xrayManager.RemoveUser(compCtx, t, oldSnapshot.Email); err != nil && !IsXrayIgnorableRemoveError(err) {
 						slog.Warn("compensation: failed to remove user before restoring snapshot", slog.String("inbound", t), slog.String("email", oldSnapshot.Email), slog.Any("error", err))
 					}
 					if err := s.xrayManager.AddUser(compCtx, t, &oldSnapshot); err != nil && !isXrayIgnorableAddUserError(err) {
@@ -446,7 +448,7 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 		for _, oldT := range oldTags {
 			if !newTagSet[oldT] {
 				if err := s.xrayManager.RemoveUser(ctx, oldT, oldSnapshot.Email); err != nil {
-					if !isXrayIgnorableRemoveError(err) {
+					if !IsXrayIgnorableRemoveError(err) {
 						rollback()
 						return nil, fmt.Errorf("remove user from old xray inbound %s failed: %w", oldT, err)
 					}
@@ -462,7 +464,7 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 		if updatedUser.IsActive() {
 			for _, newT := range newTags {
 				// 针对现有节点先使用 oldSnapshot.Email RemoveUser 再以新身份 AddUser 以避免冲突
-				if err := s.xrayManager.RemoveUser(ctx, newT, oldSnapshot.Email); err != nil && !isXrayIgnorableRemoveError(err) {
+				if err := s.xrayManager.RemoveUser(ctx, newT, oldSnapshot.Email); err != nil && !IsXrayIgnorableRemoveError(err) {
 					rollback()
 					return nil, fmt.Errorf("remove existing user before update from xray inbound %s failed: %w", newT, err)
 				}
@@ -479,7 +481,7 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 		} else {
 			for _, newT := range newTags {
 				if err := s.xrayManager.RemoveUser(ctx, newT, oldSnapshot.Email); err != nil {
-					if !isXrayIgnorableRemoveError(err) {
+					if !IsXrayIgnorableRemoveError(err) {
 						rollback()
 						return nil, fmt.Errorf("remove inactive user from xray inbound %s failed: %w", newT, err)
 					}
@@ -566,7 +568,7 @@ func (s *UserService) deleteUserNoSave(ctx context.Context, id uint) (*domain.Us
 	if s.xrayManager != nil {
 		for _, t := range tags {
 			if err := s.xrayManager.RemoveUser(ctx, t, user.Email); err != nil {
-				if !isXrayIgnorableRemoveError(err) {
+				if !IsXrayIgnorableRemoveError(err) {
 					rollbackXray()
 					return nil, fmt.Errorf("remove user from xray inbound %s failed: %w", t, err)
 				}
@@ -730,7 +732,7 @@ func (s *UserService) ResetSubToken(ctx context.Context, id uint) (*domain.User,
 
 		if s.xrayManager != nil && oldSnapshot.IsActive() {
 			for _, t := range inboundTags {
-				if err := s.xrayManager.RemoveUser(compCtx, t, user.Email); err != nil && !isXrayIgnorableRemoveError(err) {
+				if err := s.xrayManager.RemoveUser(compCtx, t, user.Email); err != nil && !IsXrayIgnorableRemoveError(err) {
 					slog.Warn("compensation: failed to remove user before restoring credentials in xray", slog.String("inbound", t), slog.String("email", user.Email), slog.Any("error", err))
 				}
 				if err := s.xrayManager.AddUser(compCtx, t, &oldSnapshot); err != nil && !isXrayIgnorableAddUserError(err) {
@@ -743,7 +745,7 @@ func (s *UserService) ResetSubToken(ctx context.Context, id uint) (*domain.User,
 	// 3. gRPC 热注册新 UUID：先移除旧凭证再注入新凭证
 	if s.xrayManager != nil && user.IsActive() {
 		for _, t := range inboundTags {
-			if err := s.xrayManager.RemoveUser(ctx, t, user.Email); err != nil && !isXrayIgnorableRemoveError(err) {
+			if err := s.xrayManager.RemoveUser(ctx, t, user.Email); err != nil && !IsXrayIgnorableRemoveError(err) {
 				rollback()
 				return nil, fmt.Errorf("remove old user credentials from xray inbound %s failed: %w", t, err)
 			}

@@ -75,9 +75,14 @@ func createTempCertAndKey(t *testing.T) (certFile, keyFile string) {
 
 func validateWithXrayCore(t *testing.T, jsonBytes []byte) {
 	t.Helper()
+	_, _ = runXrayCoreValidation(t, jsonBytes)
+}
+
+func runXrayCoreValidation(t *testing.T, jsonBytes []byte) (string, bool) {
+	t.Helper()
 	xrayBin, err := xray.FindXrayBinary()
 	if err != nil {
-		return
+		return "", false
 	}
 
 	// For test validation, strip Unix /var/log paths if running on Windows so logger doesn't fail on nonexistent dirs
@@ -111,6 +116,7 @@ func validateWithXrayCore(t *testing.T, jsonBytes []byte) {
 	if err != nil {
 		t.Fatalf("Xray-core validation failed on compiled config: %v\nOutput: %s\nConfig:\n%s", err, string(output), string(jsonBytes))
 	}
+	return string(output), true
 }
 
 func TestXrayCompiler_Compile(t *testing.T) {
@@ -1988,14 +1994,232 @@ func TestXrayCompiler_PreferIPv4v6Strategies(t *testing.T) {
 		t.Fatalf("CompileToJSON failed: %v", err)
 	}
 
-	jsonStr := string(jsonBytes)
-	for _, expected := range []string{`"domainStrategy": "UseIPv4v6"`, `"domainStrategy": "UseIPv6v4"`, `"targetStrategy": "UseIPv4v6"`, `"targetStrategy": "ForceIPv6v4"`} {
-		if !strings.Contains(jsonStr, expected) {
-			t.Errorf("Expected compiled JSON to contain %s, got:\n%s", expected, jsonStr)
+	var compiled xray.XrayConfigFile
+	if err := json.Unmarshal(jsonBytes, &compiled); err != nil {
+		t.Fatalf("unmarshal compiled config failed: %v", err)
+	}
+	obByTag := make(map[string]xray.XrayOutbound, len(compiled.Outbounds))
+	for _, ob := range compiled.Outbounds {
+		obByTag[ob.Tag] = ob
+	}
+
+	for _, tc := range []struct {
+		tag      string
+		strategy string
+	}{
+		{tag: "direct-prefer-v4", strategy: "UseIPv4v6"},
+		{tag: "direct-prefer-v6", strategy: "UseIPv6v4"},
+	} {
+		ob, ok := obByTag[tc.tag]
+		if !ok {
+			t.Fatalf("missing outbound %s", tc.tag)
+		}
+		if ob.TargetStrategy != "" {
+			t.Errorf("outbound %s targetStrategy = %q, want empty", tc.tag, ob.TargetStrategy)
+		}
+		if ob.StreamSettings == nil || ob.StreamSettings.Sockopt == nil || ob.StreamSettings.Sockopt.DomainStrategy != tc.strategy {
+			t.Errorf("outbound %s streamSettings.sockopt.domainStrategy = %+v, want %q", tc.tag, ob.StreamSettings, tc.strategy)
+		}
+		var settingsMap map[string]interface{}
+		if err := json.Unmarshal(ob.Settings, &settingsMap); err != nil {
+			t.Fatalf("unmarshal settings for %s failed: %v", tc.tag, err)
+		}
+		if _, hasLegacy := settingsMap["domainStrategy"]; hasLegacy {
+			t.Errorf("outbound %s settings still contains legacy domainStrategy: %s", tc.tag, string(ob.Settings))
 		}
 	}
 
-	validateWithXrayCore(t, jsonBytes)
+	for _, tc := range []struct {
+		tag      string
+		strategy string
+	}{
+		{tag: "proxy-prefer-v4", strategy: "UseIPv4v6"},
+		{tag: "proxy-force-v6v4", strategy: "ForceIPv6v4"},
+	} {
+		ob, ok := obByTag[tc.tag]
+		if !ok {
+			t.Fatalf("missing outbound %s", tc.tag)
+		}
+		if ob.TargetStrategy != tc.strategy {
+			t.Errorf("outbound %s targetStrategy = %q, want %q", tc.tag, ob.TargetStrategy, tc.strategy)
+		}
+	}
+
+	if out, ok := runXrayCoreValidation(t, jsonBytes); ok {
+		if strings.Contains(out, "freedom.domainStrategy") || strings.Contains(out, "outbound.targetStrategy") {
+			t.Fatalf("unexpected deprecation/migration warning in xray output:\n%s", out)
+		}
+	}
+}
+
+func TestXrayCompiler_FreedomDomainStrategyMigration(t *testing.T) {
+	compiler := xray.NewXrayCompiler()
+
+	t.Run("legacy settings.domainStrategy migrates to sockopt while preserving redirect and producing zero xray warnings", func(t *testing.T) {
+		outbounds := []domain.Outbound{
+			{
+				Tag:            "direct",
+				Protocol:       "freedom",
+				SettingsJSON:   `{"domainStrategy":"UseIPv4","redirect":"127.0.0.1:80"}`,
+				StreamSettings: `{"sockopt":{"mark":255}}`,
+			},
+			{
+				Tag:            "proxy-trojan",
+				Protocol:       "trojan",
+				TargetStrategy: "UseIPv4v6",
+				SettingsJSON:   `{"servers":[{"address":"127.0.0.1","port":443,"password":"pass"}]}`,
+			},
+		}
+		routing := &domain.RoutingConfig{DomainStrategy: "IPIfNonMatch"}
+		dnsCfg := &domain.DNSConfig{QueryStrategy: "UseIP", Servers: []interface{}{"1.1.1.1"}}
+
+		jsonBytes, err := compiler.CompileToJSON(nil, outbounds, routing, dnsCfg, nil)
+		if err != nil {
+			t.Fatalf("CompileToJSON failed: %v", err)
+		}
+
+		var cfg xray.XrayConfigFile
+		if err := json.Unmarshal(jsonBytes, &cfg); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if cfg.Routing == nil || cfg.Routing.DomainStrategy != "IPIfNonMatch" {
+			t.Fatalf("routing.domainStrategy altered: %+v", cfg.Routing)
+		}
+		if cfg.DNS == nil || cfg.DNS.QueryStrategy != "UseIP" {
+			t.Fatalf("dns.queryStrategy altered: %+v", cfg.DNS)
+		}
+
+		var directOb, trojanOb *xray.XrayOutbound
+		for i := range cfg.Outbounds {
+			switch cfg.Outbounds[i].Tag {
+			case "direct":
+				directOb = &cfg.Outbounds[i]
+			case "proxy-trojan":
+				trojanOb = &cfg.Outbounds[i]
+			}
+		}
+		if directOb == nil || trojanOb == nil {
+			t.Fatalf("missing expected outbounds in %+v", cfg.Outbounds)
+		}
+		if directOb.TargetStrategy != "" {
+			t.Errorf("direct targetStrategy = %q, want empty", directOb.TargetStrategy)
+		}
+		if directOb.StreamSettings == nil || directOb.StreamSettings.Sockopt == nil {
+			t.Fatalf("expected direct streamSettings.sockopt, got %+v", directOb.StreamSettings)
+		}
+		if directOb.StreamSettings.Sockopt.DomainStrategy != "UseIPv4" {
+			t.Errorf("direct sockopt.domainStrategy = %q, want UseIPv4", directOb.StreamSettings.Sockopt.DomainStrategy)
+		}
+		if directOb.StreamSettings.Sockopt.Mark != 255 {
+			t.Errorf("direct sockopt.mark = %d, want 255 preserved", directOb.StreamSettings.Sockopt.Mark)
+		}
+
+		var settingsMap map[string]interface{}
+		if err := json.Unmarshal(directOb.Settings, &settingsMap); err != nil {
+			t.Fatalf("unmarshal direct settings failed: %v", err)
+		}
+		if _, exists := settingsMap["domainStrategy"]; exists {
+			t.Errorf("direct settings still has legacy domainStrategy: %s", string(directOb.Settings))
+		}
+		if settingsMap["redirect"] != "127.0.0.1:80" {
+			t.Errorf("direct settings redirect = %v, want 127.0.0.1:80", settingsMap["redirect"])
+		}
+		if trojanOb.TargetStrategy != "UseIPv4v6" {
+			t.Errorf("non-freedom trojan targetStrategy = %q, want UseIPv4v6", trojanOb.TargetStrategy)
+		}
+
+		if out, ok := runXrayCoreValidation(t, jsonBytes); ok {
+			if strings.Contains(out, "freedom.domainStrategy") || strings.Contains(out, "outbound.targetStrategy") {
+				t.Fatalf("expected zero freedom/targetStrategy warnings from xray run -test, got:\n%s", out)
+			}
+		}
+	})
+
+	t.Run("legacy freedom targetStrategy migrates to sockopt.domainStrategy with zero xray warnings", func(t *testing.T) {
+		outbounds := []domain.Outbound{
+			{
+				Tag:            "direct",
+				Protocol:       "freedom",
+				TargetStrategy: "UseIPv6",
+			},
+		}
+		jsonBytes, err := compiler.CompileToJSON(nil, outbounds, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("CompileToJSON failed: %v", err)
+		}
+
+		var cfg xray.XrayConfigFile
+		if err := json.Unmarshal(jsonBytes, &cfg); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		ob := cfg.Outbounds[0]
+		if ob.TargetStrategy != "" {
+			t.Errorf("freedom targetStrategy = %q, want empty", ob.TargetStrategy)
+		}
+		if ob.StreamSettings == nil || ob.StreamSettings.Sockopt == nil || ob.StreamSettings.Sockopt.DomainStrategy != "UseIPv6" {
+			t.Fatalf("expected sockopt.domainStrategy UseIPv6, got %+v", ob.StreamSettings)
+		}
+		if out, ok := runXrayCoreValidation(t, jsonBytes); ok {
+			if strings.Contains(out, "freedom.domainStrategy") || strings.Contains(out, "outbound.targetStrategy") {
+				t.Fatalf("expected zero freedom/targetStrategy warnings from xray run -test, got:\n%s", out)
+			}
+		}
+	})
+
+	t.Run("precedence prefers existing sockopt.domainStrategy over settings.domainStrategy and targetStrategy", func(t *testing.T) {
+		outbounds := []domain.Outbound{
+			{
+				Tag:            "direct",
+				Protocol:       "freedom",
+				TargetStrategy: "ForceIPv6",
+				SettingsJSON:   `{"domainStrategy":"UseIPv6"}`,
+				StreamSettings: `{"sockopt":{"domainStrategy":"UseIPv4"}}`,
+			},
+		}
+		jsonBytes, err := compiler.CompileToJSON(nil, outbounds, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("CompileToJSON failed: %v", err)
+		}
+
+		var cfg xray.XrayConfigFile
+		if err := json.Unmarshal(jsonBytes, &cfg); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		ob := cfg.Outbounds[0]
+		if ob.TargetStrategy != "" {
+			t.Errorf("targetStrategy = %q, want empty", ob.TargetStrategy)
+		}
+		if ob.StreamSettings == nil || ob.StreamSettings.Sockopt == nil || ob.StreamSettings.Sockopt.DomainStrategy != "UseIPv4" {
+			t.Fatalf("expected existing sockopt.domainStrategy UseIPv4 to win, got %+v", ob.StreamSettings)
+		}
+		if string(ob.Settings) != "{}" {
+			t.Errorf("expected cleaned empty settings {}, got %s", string(ob.Settings))
+		}
+	})
+
+	t.Run("minimal default freedom outbound leaves streamSettings nil", func(t *testing.T) {
+		outbounds := []domain.Outbound{
+			{
+				Tag:      "direct",
+				Protocol: "freedom",
+			},
+		}
+		jsonBytes, err := compiler.CompileToJSON(nil, outbounds, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("CompileToJSON failed: %v", err)
+		}
+
+		var cfg xray.XrayConfigFile
+		if err := json.Unmarshal(jsonBytes, &cfg); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if cfg.Outbounds[0].StreamSettings != nil {
+			t.Errorf("expected streamSettings nil for minimal freedom outbound, got %+v", cfg.Outbounds[0].StreamSettings)
+		}
+		if cfg.Outbounds[0].TargetStrategy != "" {
+			t.Errorf("expected targetStrategy empty, got %q", cfg.Outbounds[0].TargetStrategy)
+		}
+	})
 }
 
 func TestXrayCompiler_VLESSFlowOverrideAndPriority(t *testing.T) {
@@ -2344,14 +2568,24 @@ func TestXrayCompiler_CompileRemoteNodeFull_OutboundsRoutingDNSAndStaticClients(
 
 	// 4. Verify Outbounds include warp-out, ipv6, plus auto-added direct and block
 	obList := raw["outbounds"].([]interface{})
-	obTags := make(map[string]bool)
+	obMap := make(map[string]map[string]interface{})
 	for _, item := range obList {
-		obTags[item.(map[string]interface{})["tag"].(string)] = true
+		m := item.(map[string]interface{})
+		obMap[m["tag"].(string)] = m
 	}
 	for _, want := range []string{"warp-out", "ipv6", "direct", "block"} {
-		if !obTags[want] {
-			t.Fatalf("missing expected outbound %q in %+v", want, obTags)
+		if obMap[want] == nil {
+			t.Fatalf("missing expected outbound %q in %+v", want, obMap)
 		}
+	}
+	ipv6Ob := obMap["ipv6"]
+	if ts, hasTS := ipv6Ob["targetStrategy"]; hasTS && ts != "" {
+		t.Fatalf("freedom outbound ipv6 must not emit targetStrategy, got %v", ts)
+	}
+	ipv6Stream, _ := ipv6Ob["streamSettings"].(map[string]interface{})
+	ipv6Sockopt, _ := ipv6Stream["sockopt"].(map[string]interface{})
+	if ipv6Sockopt["domainStrategy"] != "UseIPv6" {
+		t.Fatalf("expected freedom outbound ipv6 streamSettings.sockopt.domainStrategy=UseIPv6, got %+v", ipv6Ob)
 	}
 
 	// 5. Verify Routing Layer 1 api -> api rule is first and user rules follow

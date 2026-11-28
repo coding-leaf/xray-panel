@@ -2,6 +2,7 @@ package xray
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -59,12 +60,16 @@ func (m *Manager) AddUser(ctx context.Context, inboundTag string, user *domain.U
 
 func (m *Manager) RemoveUser(ctx context.Context, inboundTag string, email string) error {
 	if m.inboundRepo != nil {
-		if inbound, err := m.inboundRepo.GetByTag(ctx, inboundTag); err == nil && inbound != nil {
+		inbound, err := m.inboundRepo.GetByTag(ctx, inboundTag)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		if err == nil && inbound != nil {
 			if !inbound.IsLocal() {
 				slog.Debug("skip RemoveUser: inbound belongs to remote node", "node_id", inbound.NodeID, "tag", inboundTag)
 				return nil
 			}
-			if !domain.SupportsDynamicUser(inbound.Protocol) {
+			if !inbound.Enabled || !domain.SupportsDynamicUser(inbound.Protocol) {
 				return nil
 			}
 		}

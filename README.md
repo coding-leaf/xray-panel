@@ -69,14 +69,15 @@ sudo bash deploy/install.sh
 ### 方式二：手动运行与常用参数
 
 ```bash
-# 直接运行面板
-./panel -port 9000 -xray-config /usr/local/etc/xray/config.json -xray-grpc 127.0.0.1:8080
+# 直接运行面板（默认仅监听本机回环 127.0.0.1:9000；如需公网直连可指定 -host 0.0.0.0 或 ::）
+./panel -host 127.0.0.1 -port 9000 -xray-config /usr/local/etc/xray/config.json -xray-grpc 127.0.0.1:8080
 ```
 
 #### 启动参数与环境变量：
 
 | 命令行参数 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
+| `-host` | `PANEL_HOST` | `127.0.0.1` | 面板 Web 监听主机地址（默认仅本机回环；需公网直连可设为 `0.0.0.0` 或 `::`） |
 | `-port` | `PANEL_PORT` | `9000` | 面板 Web 监听端口 |
 | `-xray-grpc` | `XRAY_GRPC_ADDR` | `127.0.0.1:8080` | Xray 核心 gRPC API 监听地址 |
 | `-xray-config` | `XRAY_CONFIG_PATH` | 自动探测（Linux 优先 `/usr/local/etc/xray/config.json`） | Xray 配置文件路径 |
@@ -192,7 +193,7 @@ go build -ldflags="-s -w" -o xray-agent ./cmd/agent
 
 ## 安全建议
 
-1. **配置反向代理**：建议生产环境使用 Nginx / Caddy 申请权威 TLS 证书反向代理面板端口；
+1. **默认本机回环监听与反向代理**：面板默认仅监听 `127.0.0.1:9000`，建议生产环境保持默认并通过 Nginx / Caddy 申请权威 TLS 证书反向代理访问（如确需公网直连，再显式设置 `PANEL_HOST=0.0.0.0` 或 `::` / `-host`）；
 2. **启用双因素认证**：初始管理员账户为 `admin` / `admin123`，登录后请立即进入系统设置修改密码并启用 TOTP (2FA)；
 3. **隔离 gRPC API 端口**：Xray 的 gRPC API 监听端口务必限定为本机回环地址（`127.0.0.1:8080`），严禁映射至公网；
 4. **防火墙收敛**：仅对外开放必要的业务代理端口与 Web 端口。

@@ -704,6 +704,12 @@ func (c *XrayCompiler) compileOutbound(ob *domain.Outbound) (*XrayOutbound, erro
 		}
 	}
 
+	targetStrategy := strings.TrimSpace(ob.TargetStrategy)
+	if strings.EqualFold(strings.TrimSpace(ob.Protocol), "freedom") {
+		settingsStr, streamSettings = normalizeFreedomDomainStrategy(settingsStr, targetStrategy, streamSettings)
+		targetStrategy = ""
+	}
+
 	var muxRaw json.RawMessage
 	muxStr := strings.TrimSpace(ob.Mux)
 	if muxStr != "" && muxStr != "null" && muxStr != "{}" {
@@ -734,11 +740,55 @@ func (c *XrayCompiler) compileOutbound(ob *domain.Outbound) (*XrayOutbound, erro
 		Tag:            ob.Tag,
 		Protocol:       ob.Protocol,
 		SendThrough:    strings.TrimSpace(ob.SendThrough),
-		TargetStrategy: strings.TrimSpace(ob.TargetStrategy),
+		TargetStrategy: targetStrategy,
 		Settings:       json.RawMessage(settingsStr),
 		StreamSettings: streamSettings,
 		Mux:            muxRaw,
 	}, nil
+}
+
+// normalizeFreedomDomainStrategy migrates deprecated freedom settings.domainStrategy and
+// unsupported outbound.targetStrategy into canonical streamSettings.sockopt.domainStrategy.
+func normalizeFreedomDomainStrategy(settingsStr, targetStrategy string, streamSettings *XrayStreamSettings) (string, *XrayStreamSettings) {
+	var legacySettingsDS string
+	if settingsStr != "{}" {
+		var sm map[string]interface{}
+		if err := json.Unmarshal([]byte(settingsStr), &sm); err == nil && sm != nil {
+			if rawDS, exists := sm["domainStrategy"]; exists {
+				if ds, ok := rawDS.(string); ok {
+					legacySettingsDS = strings.TrimSpace(ds)
+				}
+				delete(sm, "domainStrategy")
+				if len(sm) == 0 {
+					settingsStr = "{}"
+				} else if b, err := json.Marshal(sm); err == nil {
+					settingsStr = string(b)
+				}
+			}
+		}
+	}
+
+	if streamSettings != nil && streamSettings.Sockopt != nil {
+		if ds := strings.TrimSpace(streamSettings.Sockopt.DomainStrategy); ds != "" {
+			streamSettings.Sockopt.DomainStrategy = ds
+			return settingsStr, streamSettings
+		}
+	}
+
+	resolved := legacySettingsDS
+	if resolved == "" {
+		resolved = strings.TrimSpace(targetStrategy)
+	}
+	if resolved != "" {
+		if streamSettings == nil {
+			streamSettings = &XrayStreamSettings{}
+		}
+		if streamSettings.Sockopt == nil {
+			streamSettings.Sockopt = &XraySockopt{}
+		}
+		streamSettings.Sockopt.DomainStrategy = resolved
+	}
+	return settingsStr, streamSettings
 }
 
 // cleanStringSlice 去除空白字符串并过滤空元素

@@ -340,6 +340,14 @@ func (j *TrafficSyncJob) removeInactiveUserFromXray(ctx context.Context, user *d
 	}
 	for _, t := range user.GetInboundTagList() {
 		if err := j.xrayManager.RemoveUser(ctx, t, user.Email); err != nil {
+			if service.IsXrayIgnorableRemoveError(err) {
+				slog.Debug("Inactive user already absent from Xray inbound",
+					slog.String("inbound", t),
+					slog.String("email", user.Email),
+					slog.String("error", err.Error()),
+				)
+				continue
+			}
 			slog.Warn("Failed to remove inactive user from Xray",
 				slog.String("inbound", t),
 				slog.String("email", user.Email),

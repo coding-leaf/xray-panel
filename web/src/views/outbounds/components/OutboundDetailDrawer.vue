@@ -39,6 +39,21 @@
             >
             <span class="text-foreground font-semibold">{{ outbound.targetStrategy }}</span>
           </div>
+          <div
+            v-if="
+              outbound.protocol === 'freedom' &&
+              (getOutboundStreamInfo(outbound).sockopt?.domainStrategy ||
+                getParsedSettings(outbound).domainStrategy)
+            "
+          >
+            <span class="text-muted-foreground block text-[11px]"
+              >域名解析策略 (sockopt.domainStrategy)</span
+            >
+            <span class="text-foreground font-semibold">{{
+              getOutboundStreamInfo(outbound).sockopt?.domainStrategy ||
+              getParsedSettings(outbound).domainStrategy
+            }}</span>
+          </div>
         </div>
       </div>
 
@@ -219,7 +234,8 @@
         v-if="
           parseDialerProxy(outbound.streamSettings) ||
           outbound.sendThrough ||
-          outbound.targetStrategy
+          outbound.targetStrategy ||
+          getOutboundStreamInfo(outbound).sockopt?.domainStrategy
         "
         class="p-4 rounded-lg bg-card border border-border space-y-3"
       >
@@ -250,6 +266,15 @@
           >
             <span class="text-muted-foreground">目标域名解析策略 (targetStrategy)</span>
             <span class="text-foreground font-semibold">{{ outbound.targetStrategy }}</span>
+          </div>
+          <div
+            v-if="getOutboundStreamInfo(outbound).sockopt?.domainStrategy"
+            class="flex justify-between py-1 border-b border-border/40"
+          >
+            <span class="text-muted-foreground">域名解析策略 (sockopt.domainStrategy)</span>
+            <span class="text-foreground font-semibold">{{
+              getOutboundStreamInfo(outbound).sockopt?.domainStrategy
+            }}</span>
           </div>
         </div>
       </div>

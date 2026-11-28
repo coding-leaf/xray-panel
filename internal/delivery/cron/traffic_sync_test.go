@@ -3,6 +3,7 @@ package cron_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -635,4 +636,166 @@ func TestTrafficSyncJob_PrunesOldNodeTrafficBatchesWithoutXrayManager(t *testing
 	if len(remaining) != 1 || remaining[0].BatchID != "recent-batch" {
 		t.Fatalf("expected only recent-batch to survive 7-day prune, got %+v", remaining)
 	}
+}
+
+type capturedSlogRecord struct {
+	level   slog.Level
+	message string
+}
+
+type capturingSlogHandler struct {
+	mu      *sync.Mutex
+	records *[]capturedSlogRecord
+	attrs   []slog.Attr
+}
+
+func (h *capturingSlogHandler) Enabled(context.Context, slog.Level) bool {
+	return true
+}
+
+func (h *capturingSlogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	*h.records = append(*h.records, capturedSlogRecord{
+		level:   r.Level,
+		message: r.Message,
+	})
+	return nil
+}
+
+func (h *capturingSlogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	merged := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
+	merged = append(merged, h.attrs...)
+	merged = append(merged, attrs...)
+	return &capturingSlogHandler{mu: h.mu, records: h.records, attrs: merged}
+}
+
+func (h *capturingSlogHandler) WithGroup(string) slog.Handler {
+	return h
+}
+
+type multiTickRemoveErrXrayMgr struct {
+	mu           sync.Mutex
+	stats        []domain.TrafficStat
+	errByTag     map[string]error
+	removedCalls []struct{ Tag, Email string }
+}
+
+func (m *multiTickRemoveErrXrayMgr) QueryTrafficStats(context.Context, bool) ([]domain.TrafficStat, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]domain.TrafficStat, len(m.stats))
+	copy(out, m.stats)
+	return out, nil
+}
+
+func (m *multiTickRemoveErrXrayMgr) RemoveUser(_ context.Context, inboundTag, email string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.removedCalls = append(m.removedCalls, struct{ Tag, Email string }{Tag: inboundTag, Email: email})
+	return m.errByTag[inboundTag]
+}
+
+func TestTrafficSyncJob_InactiveUserIgnorableRemoveErrorsDoNotSpamWarn(t *testing.T) {
+	origLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	var mu sync.Mutex
+	var records []capturedSlogRecord
+	slog.SetDefault(slog.New(&capturingSlogHandler{mu: &mu, records: &records}))
+
+	t.Run("3 consecutive syncOnce ticks with ignorable RemoveUser errors emit 0 WARN logs", func(t *testing.T) {
+		mu.Lock()
+		records = nil
+		mu.Unlock()
+
+		mockXray := &multiTickRemoveErrXrayMgr{
+			stats: []domain.TrafficStat{
+				{Type: domain.TrafficStatTypeUser, Tag: "disabled@example.com", IsUplink: true, Value: 1024},
+			},
+			errByTag: map[string]error{
+				"vless-in":   errors.New("rpc error: code = Unknown desc = User disabled@example.com not found."),
+				"deleted-in": errors.New("handler not found: deleted-in"),
+			},
+		}
+		mockRepo := &mockBatchUserRepo{
+			usersToReturn: []domain.User{
+				{Email: "disabled@example.com", Enabled: false, InboundTags: "vless-in,deleted-in"},
+			},
+		}
+		job := deliveryCron.NewTrafficSyncJob(mockXray, mockRepo, nil, nil, nil, nil, nil, 3*time.Second)
+
+		for tick := 0; tick < 3; tick++ {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if err := job.Start(ctx); err != nil {
+				t.Fatalf("tick %d Start failed: %v", tick, err)
+			}
+		}
+
+		mockXray.mu.Lock()
+		totalRemoves := len(mockXray.removedCalls)
+		mockXray.mu.Unlock()
+		if totalRemoves != 6 {
+			t.Fatalf("expected 6 RemoveUser attempts across 3 ticks x 2 tags, got %d", totalRemoves)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		warnCount := 0
+		debugCount := 0
+		for _, rec := range records {
+			if rec.level == slog.LevelWarn {
+				warnCount++
+			}
+			if rec.level == slog.LevelDebug {
+				debugCount++
+			}
+		}
+		if warnCount != 0 {
+			t.Fatalf("expected 0 WARN logs for ignorable RemoveUser errors across 3 ticks, got %d: %+v", warnCount, records)
+		}
+		if debugCount != 6 {
+			t.Fatalf("expected 6 DEBUG logs for ignorable RemoveUser errors, got %d: %+v", debugCount, records)
+		}
+	})
+
+	t.Run("genuine gRPC error still emits WARN", func(t *testing.T) {
+		mu.Lock()
+		records = nil
+		mu.Unlock()
+
+		mockXray := &multiTickRemoveErrXrayMgr{
+			stats: []domain.TrafficStat{
+				{Type: domain.TrafficStatTypeUser, Tag: "disabled@example.com", IsUplink: true, Value: 512},
+			},
+			errByTag: map[string]error{
+				"vless-in": errors.New("grpc unavailable"),
+			},
+		}
+		mockRepo := &mockBatchUserRepo{
+			usersToReturn: []domain.User{
+				{Email: "disabled@example.com", Enabled: false, InboundTags: "vless-in"},
+			},
+		}
+		job := deliveryCron.NewTrafficSyncJob(mockXray, mockRepo, nil, nil, nil, nil, nil, 3*time.Second)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := job.Start(ctx); err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		warnCount := 0
+		for _, rec := range records {
+			if rec.level == slog.LevelWarn && rec.message == "Failed to remove inactive user from Xray" {
+				warnCount++
+			}
+		}
+		if warnCount != 1 {
+			t.Fatalf("expected 1 WARN log for genuine grpc unavailable error, got %d: %+v", warnCount, records)
+		}
+	})
 }

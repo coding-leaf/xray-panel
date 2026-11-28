@@ -84,7 +84,8 @@ sleep 1
 if systemctl is-active --quiet panel.service; then
     echo -e "${GREEN}======================================================${PLAIN}"
     echo -e "${GREEN}  ✓ Xray Decoupled Panel 面板安装并启动成功！         ${PLAIN}"
-    echo -e "${BLUE}  - 面板访问地址: http://<你的服务器IP>:9000           ${PLAIN}"
+    echo -e "${BLUE}  - 默认监听地址: http://127.0.0.1:9000 (仅本机回环)    ${PLAIN}"
+    echo -e "${YELLOW}  - 推荐通过 Nginx/Caddy 反向代理访问；如需公网直连，请在 ${SERVICE_FILE} 添加 Environment=\"PANEL_HOST=0.0.0.0\" (或 ::) 并重启服务${PLAIN}"
     echo -e "${BLUE}  - 初始默认账户: admin / admin123                    ${PLAIN}"
     echo -e "${BLUE}  - 数据存储目录: ${DATA_DIR}                         ${PLAIN}"
     echo -e "${BLUE}  - 服务管理命令: systemctl restart panel              ${PLAIN}"

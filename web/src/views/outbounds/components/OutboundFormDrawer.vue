@@ -47,13 +47,13 @@
       <!-- Freedom 专属配置 -->
       <SectionCard v-if="form.protocol === 'freedom'" title="Freedom 直连策略">
         <FormField
-          label="域名解析策略 (domainStrategy)"
+          label="域名解析策略 (sockopt.domainStrategy)"
           :hint="
             ['UseIPv4v6', 'UseIPv6v4', 'ForceIPv4v6', 'ForceIPv6v4'].includes(
               form.freedomDomainStrategy
             )
               ? '已选双栈优先回退策略：请确保 DNS 模块查询策略 (queryStrategy) 开启 UseIP 双栈查询，以同时获取 A 与 AAAA 记录'
-              : '控制客户端域名在本地的解析与连接栈行为'
+              : '写入 streamSettings.sockopt.domainStrategy，控制直连目标域名在本地的解析与连接栈行为'
           "
         >
           <select

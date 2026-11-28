@@ -222,8 +222,8 @@ export function populateOutboundForm(ob: OutboundItem): OutboundFormState {
   form.streamSecurity = str.security || 'none'
   if (ob.protocol === 'freedom') {
     form.freedomDomainStrategy =
-      s.domainStrategy ||
       str.sockopt?.domainStrategy ||
+      s.domainStrategy ||
       (ob.targetStrategy && ob.targetStrategy !== 'AsIs' ? ob.targetStrategy : '') ||
       'UseIPv4'
     form.targetStrategy = ''
@@ -328,9 +328,7 @@ export function populateOutboundForm(ob: OutboundItem): OutboundFormState {
 
 export function buildSettingsJSON(form: OutboundFormState): string {
   if (form.protocol === 'freedom') {
-    return JSON.stringify({
-      domainStrategy: form.freedomDomainStrategy || 'UseIPv4',
-    })
+    return '{}'
   } else if (form.protocol === 'blackhole') {
     return JSON.stringify({
       response: {
@@ -442,6 +440,9 @@ export function buildStreamSettingsJSON(form: OutboundFormState): string {
     sockopt.dialerProxy = trimmedDialer
   } else {
     delete sockopt.dialerProxy
+  }
+  if (form.protocol === 'freedom') {
+    sockopt.domainStrategy = form.freedomDomainStrategy || 'UseIPv4'
   }
   const hasSockopt = Object.keys(sockopt).length > 0
 
@@ -626,7 +627,11 @@ export function getParsedSettings(ob: OutboundItem): Record<string, any> {
 export function formatSettingsSummary(ob: OutboundItem): string {
   let baseSummary: string
   if (ob.protocol === 'dns') baseSummary = '内置 DNS 路由解析'
-  else if (!ob.settingsJson || ob.settingsJson === '{}') baseSummary = '默认系统策略'
+  else if (ob.protocol === 'freedom') {
+    const s = getParsedSettings(ob)
+    const ds = getOutboundStreamInfo(ob).sockopt?.domainStrategy || s.domainStrategy
+    baseSummary = ds ? `解析策略：${ds}` : '默认系统策略'
+  } else if (!ob.settingsJson || ob.settingsJson === '{}') baseSummary = '默认系统策略'
   else {
     try {
       const s = JSON.parse(ob.settingsJson)

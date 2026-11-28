@@ -63,12 +63,12 @@
 7. **编译器 Clients 零残留原则 (Zero Clients Retention)**：
    - 当入站由面板适配器托管且活跃用户数清零时，编译器输出的 `clients` 必须显式置为空切片（`[]`），严禁回退保留历史 `settingsJson` 中的废弃凭证。
 8. **Xray 节点剔除良性错误幂等容错原则 (Idempotent Node Removal Toleration)**：
-   - 在变更用户（清理旧关联 Inbound）、停用用户、删除用户或执行 Saga 逆向补偿阶段从 Xray Inbound 中剔除凭据时，若底层 gRPC 返回包含 `handler not found`、`failed to get handler`、`not found`、`not exist` 等错误，表明该 Inbound 已不在核心运行态或用户本就未注册在该节点；
-   - 此类错误属于良性/幂等状态，必须通过统一判定函数（如 `isXrayIgnorableRemoveError`）进行容错放行并记录 Info 日志，绝对禁止将其视为致命故障直接阻断流程并触发 Saga 回滚，避免用户保存与节点清理陷入死锁。
+   - 在变更用户（清理旧关联 Inbound）、停用用户、删除用户、流量同步剔除非活跃用户（`TrafficSyncJob.removeInactiveUserFromXray`）或执行 Saga 逆向补偿阶段从 Xray Inbound 中剔除凭据时，若底层 gRPC 返回包含 `handler not found`、`failed to get handler`、`not found`、`not exist` 等错误，表明该 Inbound 已不在核心运行态或用户本就未注册在该节点（例如 `RemoveUser` 不切断存量长连接，在途连接每 5s 继续上报流量导致的重复剔除）；
+   - 此类错误属于良性/幂等状态，必须统一复用导出函数 `service.IsXrayIgnorableRemoveError` 进行容错放行：`UserService` 记录 Info/不触发 Saga 回滚，`TrafficSyncJob` 降级为 `slog.Debug`（仅真实 gRPC 故障如 `unavailable`/超时保留 `slog.Warn`）；同时 `xray.Manager.RemoveUser` 必须对 `!inbound.Enabled` 与 `errors.Is(err, domain.ErrNotFound)` 短路返回 `nil`（保持底层 `GRPCClient.RemoveUser` 严格契约不变）。
 9. **非 UserManager 协议动态热拔插短路与容错原则 (Non-UserManager Protocol Bypass)**：
    - Xray-core 的 gRPC `AlterInbound`（`AddUserOperation` / `RemoveUserOperation`）仅对实现了 `proxyman.UserManager` 的多用户代理协议（`vless`、`vmess`、`trojan`、`shadowsocks` / `shadowsocks-2022`）生效；
    - 原生应用层代理与端口转发协议（`socks`、`http`、`dokodemo-door`）在 Xray-core 中**未实现** `UserManager`，调用 `AlterInbound` 必返回 `rpc error: code = Unknown desc = app/proxyman/command: proxy is not a UserManager`；
-   - 在 `XrayManager.AddUser` / `RemoveUser` 入口必须先通过 `domain.SupportsDynamicUser(inbound.Protocol)` 检查，对不支持动态用户管理的协议直接静默短路返回 `nil`；同时在 `isXrayIgnorableRemoveError` / `isXrayIgnorableAddUserError` 中将 `not a usermanager` 与 `does not support dynamic account operations` 纳入良性可忽略范畴，严禁因此触发用户保存回滚；
+   - 在 `XrayManager.AddUser` / `RemoveUser` 入口必须先通过 `domain.SupportsDynamicUser(inbound.Protocol)` 检查，对不支持动态用户管理的协议直接静默短路返回 `nil`；同时在 `service.IsXrayIgnorableRemoveError` / `isXrayIgnorableAddUserError` 中将 `not a usermanager` 与 `does not support dynamic account operations` 纳入良性可忽略范畴，严禁因此触发用户保存回滚；
    - 当用户的唯一身份标识（`Email` 或 `UUID`）发生修改时，`UserService.UpdateUser` 必须先以旧快照 `oldSnapshot.Email` 调用 `RemoveUser` 精确卸载旧凭据，再注入新凭据，并同步更新所有入站 `SubRoute.AllowedUsers` 白名单中的邮箱引用。
 10. **Agent `UserSyncer` 增删错误边界严禁混用**：
    - `internal/agent/user_sync.go` 必须将 `isIgnorableAddUserError` 与 `isIgnorableRemoveUserError` 严格分离：`RemoveUser` 可幂等忽略 `not found` / `handler not found`，但 `AddUser` **严禁忽略** `handler not found` / `failed to get handler` / `not found`（仅允许幂等忽略 `already exists` 与非 `UserManager` 协议错误），遇到缺失 handler 必须返回 `ErrInboundHandlerMissing` 触发结构恢复，绝不可将失败用户写入 `applied` 或推进 `usersHash`。

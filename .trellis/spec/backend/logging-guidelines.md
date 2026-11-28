@@ -42,14 +42,14 @@
 
 | 等级 | 现状 |
 |------|------|
-| `Debug` | **全仓未使用**（无任何 `slog.Debug(` 调用点） |
+| `Debug` | 仅用于高频良性/幂等可观测事件（如 `traffic_sync.go` 忽略已移除用户的 `RemoveUser` 幂等错误） |
 | `Info` | 约 34 处，记录生命周期与正常流转 |
 | `Warn` | 约 5 处，降级但可继续的场景 |
 | `Error` | 约 11–12 处，失败且需关注 |
 | `Fatal` | **从不使用**；以 `slog.Error(...)` + `os.Exit(1)` 代替（`main.go:52-53`） |
 
 **Info 示例**
-- `main.go:42` — 应用启动 `"Starting Xray Decoupled Panel"`（携带 version / port / xray_grpc / db_path）
+- `main.go:42` — 应用启动 `"Starting Xray Decoupled Panel"`（携带 version / host / port / addr / xray_grpc / db_path）
 - `internal/delivery/http/middleware/logger.go:32` — 每请求 access log `"HTTP Request"`
 - `internal/delivery/cron/traffic_sync.go:65` — 任务启动 `"Traffic sync job started"`
 
@@ -68,9 +68,9 @@
 ## 4. 标准字段与错误属性写法
 
 - 采用结构化 key/value（`slog.String` / `slog.Int` / `slog.Duration` / `slog.Any`）。
-- 已出现的字段名：`error`, `version`, `port`, `xray_grpc`, `db_path`, `name`, `username`,
+- 已出现的字段名：`error`, `version`, `host`, `port`, `addr`, `xray_grpc`, `db_path`, `name`, `username`,
   `request_id`, `method`, `path`, `status`, `client_ip`, `latency`, `interval`, `email`,
-  `inbound`, `server_name`（`main.go:42-47`、`internal/delivery/http/middleware/logger.go:32-39`）。
+  `inbound`, `server_name`（`main.go:42-49`、`internal/delivery/http/middleware/logger.go:32-39`）。
 - **错误属性统一写字符串**：
   ```go
   slog.Error("Failed to init SQLite", slog.String("error", err.Error()))

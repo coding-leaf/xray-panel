@@ -41,7 +41,9 @@ func main() {
 
 	slog.Info("Starting Xray Decoupled Panel",
 		slog.String("version", cfg.PanelVersion),
+		slog.String("host", cfg.ListenHost),
 		slog.String("port", cfg.ListenPort),
+		slog.String("addr", cfg.ListenAddr()),
 		slog.String("xray_grpc", cfg.XrayGRPCAddr),
 		slog.String("db_path", cfg.DBPath),
 	)
@@ -198,7 +200,7 @@ func main() {
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	httpSvc := deliveryHTTP.NewServer(cfg.ListenPort, router, deliveryHTTP.WithShutdownTimeout(5*time.Second))
+	httpSvc := deliveryHTTP.NewServer(cfg.ListenHost, cfg.ListenPort, router, deliveryHTTP.WithShutdownTimeout(5*time.Second))
 	syncJob := deliveryCron.NewTrafficSyncJob(xrayManager, userRepo, inboundRepo, trafficLogRepo, alertSvc, userSvc, ticketRepo, 5*time.Second).
 		WithNodeQuotaCron(nodeSvc).
 		WithNodeBatchRepo(nodeRepo)

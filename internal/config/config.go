@@ -3,12 +3,15 @@ package config
 import (
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 )
 
 type Config struct {
+	ListenHost     string
 	ListenPort     string
 	XrayGRPCAddr   string
 	XrayConfigPath string
@@ -44,6 +47,12 @@ func LoadWithFlagSet(fs *flag.FlagSet, args []string, version, commit, buildTime
 	showVersion := fs.Bool("v", false, "Show version information")
 	showVersionLong := fs.Bool("version", false, "Show version information")
 
+	defaultHost := strings.TrimSpace(getEnv("PANEL_HOST", "127.0.0.1"))
+	if defaultHost == "" {
+		defaultHost = "127.0.0.1"
+	}
+
+	fs.StringVar(&cfg.ListenHost, "host", defaultHost, "Panel listen host (default 127.0.0.1; use 0.0.0.0 or :: for external access)")
 	fs.StringVar(&cfg.ListenPort, "port", getEnv("PANEL_PORT", "9000"), "Panel listen port")
 	fs.StringVar(&cfg.XrayGRPCAddr, "xray-grpc", getEnv("XRAY_GRPC_ADDR", "127.0.0.1:8080"), "Xray API gRPC listen address")
 	fs.StringVar(&cfg.XrayConfigPath, "xray-config", getEnv("XRAY_CONFIG_PATH", defaultConfig), "Path to xray config.json")
@@ -58,12 +67,25 @@ func LoadWithFlagSet(fs *flag.FlagSet, args []string, version, commit, buildTime
 
 	_ = fs.Parse(args)
 
+	cfg.ListenHost = strings.TrimSpace(cfg.ListenHost)
+	cfg.ListenPort = strings.TrimSpace(cfg.ListenPort)
+
 	if *showVersion || *showVersionLong {
 		fmt.Printf("Xray Decoupled Panel %s (Commit: %s, Built: %s)\n", cfg.PanelVersion, cfg.Commit, cfg.BuildTime)
 		exitFunc(0)
 	}
 
 	return cfg
+}
+
+// ListenAddr returns the normalized host:port listen address using net.JoinHostPort.
+func (c *Config) ListenAddr() string {
+	host := strings.TrimSpace(c.ListenHost)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = strings.TrimSpace(host[1 : len(host)-1])
+	}
+	port := strings.TrimSpace(c.ListenPort)
+	return net.JoinHostPort(host, port)
 }
 
 func detectDefaultXrayBin() string {

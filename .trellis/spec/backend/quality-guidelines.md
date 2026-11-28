@@ -474,3 +474,56 @@ if err := s.client.AddUser(ctx, u); err != nil && !isIgnorableAddUserError(err) 
     ...
 }
 ```
+
+---
+
+## Scenario: Panel 回环默认绑定 (`PANEL_HOST`) 与 `freedom` 域名策略归一化
+
+### 1. Scope / Trigger
+- Trigger: 新增环境变量/CLI 监听主机契约（`PANEL_HOST` / `-host`），以及 Xray-core 26+ 对 `freedom.settings.domainStrategy` 与 `freedom` 顶层 `outbound.targetStrategy` 的弃用/迁移兼容契约。
+
+### 2. Signatures
+- `Config.ListenHost string` + `(*Config).ListenAddr() string` (`internal/config/config.go`)
+- `deliveryHTTP.NewServer(host, port string, handler http.Handler, opts ...ServerOption) *Server` (`internal/delivery/http/server.go`)
+- `normalizeFreedomDomainStrategy(settingsStr string, targetStrategy string, streamSettings *XrayStreamSettings) (string, *XrayStreamSettings)` (`internal/adapter/xray/compiler.go`)
+
+### 3. Contracts
+- **监听地址与环境变量 (`PANEL_HOST` / `-host`)**：
+  - 优先级固定为 `CLI Flag (-host) > ENV (PANEL_HOST) > Default ("127.0.0.1")`；空或纯空白 `PANEL_HOST` 回退至 `"127.0.0.1"`，显式 CLI `-host ""` 允许绑定全网卡 `":<port>"`；需外部直连时配置 `PANEL_HOST=0.0.0.0` 或 `::`。
+  - 地址拼接必须经过空白裁剪、剥离外层 IPv6 方括号（`"[::1]"` -> `"::1"`）并调用 `net.JoinHostPort(host, port)`；严禁使用 `fmt.Sprintf("%s:%s", ...)` 或以 `net.ParseIP` 阻断 `localhost` 主机名。
+- **`freedom` 出站策略编译归一化**：
+  - 仅当 `strings.EqualFold(strings.TrimSpace(ob.Protocol), "freedom")` 时生效；优先级为 `streamSettings.sockopt.domainStrategy` > 旧 `settings.domainStrategy` > 旧 `outbound.targetStrategy`。
+  - 编译输出必须删除 `settings.domainStrategy`（保留 `redirect`/`userLevel` 等其他字段）并清空 `XrayOutbound.TargetStrategy`，将有效策略写入 `streamSettings.sockopt.domainStrategy`；极简默认 `{"tag":"direct","protocol":"freedom"}` 保持 `streamSettings == nil`。
+  - 严禁修改非 `freedom` 出站的 `targetStrategy`、`routing.domainStrategy` 与 `dns.queryStrategy`。
+
+### 4. Validation & Error Matrix
+- 非法监听主机或端口冲突 -> `http.Server.ListenAndServe()` 在启动期返回绑定错误，经 `errgroup` 级联退出（退出码 1）；
+- 旧 `freedom` JSON 含 `settings.domainStrategy` 或 `targetStrategy` -> 编译器透明迁移至 `streamSettings.sockopt.domainStrategy`，实测 Xray 26+ `xray run -test` 0 条弃用/迁移 Warning 且兼容 CI `v25.1.30`。
+
+### 5. Good / Base / Bad Cases
+- **Good**: 未配置 `PANEL_HOST` 默认监听 `127.0.0.1:9000`；`PANEL_HOST=[::1]` 规范输出 `[::1]:9000`；存量 Master `config.json` 与远端节点 `nodes.outbounds_json` 重编后自动无告警。
+- **Base**: `{"tag":"direct","protocol":"freedom"}` 保持无多余 `streamSettings`；`trojan` 等代理出站保留 `targetStrategy`。
+- **Bad**: `fmt.Sprintf("%s:%s", "::1", "9000")` 拼出非法地址；向 `freedom` 输出 `settings.domainStrategy` 或顶层 `targetStrategy` 触发 Xray 26+ Warning。
+
+### 6. Tests Required
+- `internal/config/config_test.go`: `ListenHost` 默认值/ENV/Flag 优先级与 `ListenAddr()` IPv4/IPv6/空串/方括号/空白用例
+- `internal/delivery/http/server_test.go`: `TestServer_HostAddrFormatting`, `TestServer_BindError`, `TestServer_InvalidHostBindError`
+- `internal/adapter/xray/compiler_test.go`: `TestXrayCompiler_FreedomDomainStrategyMigration`, `TestXrayCompiler_PreferIPv4v6Strategies`, `TestXrayCompiler_CompileRemoteNodeFull_OutboundsRoutingDNSAndStaticClients`
+
+### 7. Wrong vs Correct
+#### Wrong
+```go
+// 错误 1：硬编码全网卡泛监听或直接字符串拼 IPv6
+addr := fmt.Sprintf("%s:%s", host, port)
+
+// 错误 2：freedom 出站继续输出已弃用的 settings.domainStrategy
+settings = `{"domainStrategy":"UseIPv4"}`
+```
+#### Correct
+```go
+// 正确 1：规范化后使用 net.JoinHostPort，默认 127.0.0.1
+addr := net.JoinHostPort(strings.Trim(strings.TrimSpace(host), "[]"), strings.TrimSpace(port))
+
+// 正确 2：freedom 策略迁移到 streamSettings.sockopt.domainStrategy 并清理旧字段
+settingsStr, streamSettings = normalizeFreedomDomainStrategy(settingsStr, ob.TargetStrategy, streamSettings)
+```

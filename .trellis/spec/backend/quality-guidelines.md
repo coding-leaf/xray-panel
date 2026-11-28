@@ -595,3 +595,54 @@ if err := fileperm.ApplyOwnership(tmpPath, target); err != nil { return err }
 // 正确 2：按显式 Key=Value 解析 systemctl show -p User -p Group
 user, group := parseSystemdUserGroupOutput(out)
 ```
+
+---
+
+## Scenario: M2 供应链安装校验、`ListNodes` 双层缓存/并发去重与发版 CI 门禁
+
+### 1. Scope / Trigger
+- Trigger: 新增 `NodeCacheInvalidator.InvalidateUsers()` 与 `structuralHashes` 双层缓存、epoch-keyed `singleflight`、`cmd/agent -v`/`-version`、Agent 安装脚本校验/回滚契约以及 `release.yml` 动态版本与测试门禁。
+
+### 2. Signatures
+- `NodeCacheInvalidator` (`InvalidateNode(nodeID uint)`, `InvalidateAll()`, `InvalidateUsers()`) (`internal/service/node_service.go`)
+- `parseAgentFlags(args []string, stdout io.Writer) (agentFlags, bool, error)` (`cmd/agent/main.go`)
+- `(*NodeService).RenderInstallScript(masterURL, rawToken string) string` (`internal/service/node_service.go`)
+
+### 3. Contracts
+- **Agent 安装脚本双端一致性 (`deploy/install-agent.sh` & `RenderInstallScript`)**：
+  - `AGENT_BIN_SHA256`、默认 GitHub Releases 地址、显式 `AGENT_CHECKSUMS_URL` 一律 **Fail-Closed** 校验 SHA-256；自定义 `AGENT_BIN_URL` 无同目录 `checksums-sha256.txt` 时 **Warn & Continue**（但拉到且不匹配时仍 Fail-Closed）；
+  - `awk` 校验和提取必须使用 `mawk` 兼容的 POSIX 写法 `length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/`，严禁使用 `{64}` 区间量词（Debian 11/12 & Ubuntu 20.04/22.04 默认 `mawk` 不支持）；
+  - 停服 `systemctl stop xray-agent` 之前必须完成 POSIX `od` ELF64+架构头校验（`7f454c46` / `02` / `3e00` 或 `b700`）与 `--version || --help` 烟测，并备份旧二进制以在 `install` 或重启/`is-active` 失败时自动回滚；
+  - `RenderInstallScript` 必须原样保留 `NODE_TOKEN="${NODE_TOKEN:-<YOUR_NODE_TOKEN>}"`（`NodeTokenModal.vue:258` 契约）。
+- **`ListNodes` 结构化缓存隔离与并发去重**：
+  - 用户类变更（`UserService` 全部写操作及 `HandleAgentSync` 流量超额）调用 `InvalidateUsers()` 仅清空全量 `snapshots`，保留 `structuralHashes` 命中率（0 重编译）；仅 `UserService.updateUser` 改邮箱级联修改远端 `SubRoutesJson` 时，先对受影响远端 `inb.NodeID` 调用 `InvalidateNode` 再调用 `InvalidateUsers()`；
+  - `ListNodes` 冷缓存未命中时在叶锁 `s.mu` 外单次预加载 `localOutbounds` 与 `inboundRepo.ListAll`，以 `errgroup.SetLimit(max(1, min(GOMAXPROCS, 8)))` 并发构建，且 `getOrBuildStructuralHash` / `getOrBuildSnapshot` 均使用 epoch-keyed `singleflight.Group`（`DoChan` + `context.WithoutCancel` 30s 上界，严禁持 `s.mu` 调 I/O 或 `singleflight`）；`purgeNodeMemoryState` 同步清理 `structuralHashes[id]`。
+- **发版与 CI 门禁 (`.github/workflows/{release,ci}.yml`)**：
+  - 所有 Go Job 统一使用 `go-version-file: go.mod`（禁止 `go-version: 'stable'`）；`release.yml` 严禁硬编码回退版本号，由 `test` Job（`fetch-depth: 0`、`Xray-core v25.1.30`、`go vet ./...`、`go test -race ./...`）动态产出 `outputs.version` 并经 `env:` 传递（禁止在 `run:` 中直接插值 `${{ github.event.inputs.* }}`）；`build-frontend` 须先执行 `npm run typecheck`。
+
+### 4. Validation & Error Matrix
+- HTML/截断/错误架构下载包 -> 在 `systemctl stop` 前被 ELF64/架构检查拒绝并保留原服务运行；
+- `InvalidateUsers()` 后调用 `ListNodes` -> `0` 次 `CompileRemoteNodeFullToJSON`，`HandleAgentSync` 仍重建最新 `UsersHash`；
+- 单节点 JSON 损坏或 `compiler == nil` -> `ListNodes` 降级该节点为空 `ExpectedConfigHash`，不导致整体 500。
+
+### 5. Good / Base / Bad Cases
+- **Good**: 改用户配额后 `ListNodes` 零重编译；多标签页与 Agent 心跳同时冷启动不触发惊群；Debian/Ubuntu 默认 `mawk` 正确提取 `checksums-sha256.txt`；手动 `workflow_dispatch` 自动推导当前 Tag 版本并通过全量测试门禁后才产出二进制。
+- **Base**: 兼容旧版 `v2.8.1` Agent（无 `-v` 参数时 `--version || --help` 仍可烟测通过）。
+- **Bad**: 在 `awk` 中写 `/^[0-9A-Fa-f]{64}$/` 导致 Debian `mawk` 必败；在持有 `NodeService.mu` 时调用 `localOutboundsProvider` 或 `singleflight.Do` 破坏叶锁；在 `release.yml` 硬编码 `TAG_VERSION="v2.8.x"`。
+
+### 6. Tests Required
+- `cmd/agent/main_test.go`: `-v` / `-version` / `--help` 参数与版本输出测试
+- `internal/service/node_service_test.go`: `TestNodeService_RenderInstallScript_EnvFileAndInterval` & `TestNodeService_RenderInstallScript_VerifySmokeAndRollback`
+- `internal/service/node_service_perf_test.go`: `TestNodeService_ListNodes_UserInvalidationKeepsStructuralCacheWarm`, `TestNodeService_ListNodes_EmailRenameCascadeInvalidatesAffectedRemoteNode`, `TestNodeService_ListNodes_ColdCacheSingleflightAndBoundedConcurrency`
+
+### 7. Wrong vs Correct
+#### Wrong
+```awk
+# Debian/Ubuntu 默认 mawk 1.3.4 不支持 {64} 区间量词，会始终匹配失败
+$1 ~ /^[0-9A-Fa-f]{64}$/ && ($2 == asset || $2 == ("*" asset))
+```
+#### Correct
+```awk
+# 通用 POSIX awk / mawk / gawk 全兼容写法
+length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/ && ($2 == asset || $2 == ("*" asset))
+```

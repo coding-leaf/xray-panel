@@ -11,10 +11,14 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 
 	"panel/internal/domain"
 )
@@ -25,6 +29,7 @@ const (
 	defaultNodeCommandTTL       = 180 * time.Second
 	defaultNodeCommandResultTTL = 180 * time.Second
 	authCacheTTL                = 30 * time.Second
+	defaultSnapshotBuildTimeout = 30 * time.Second
 )
 
 // NodeStateChangeCallback is invoked when a node automatically changes or recovers its desired state.
@@ -34,6 +39,7 @@ type NodeStateChangeCallback func(ctx context.Context, node *domain.Node, oldSta
 type NodeCacheInvalidator interface {
 	InvalidateNode(nodeID uint)
 	InvalidateAll()
+	InvalidateUsers()
 }
 
 // RemoteNodeCompiler compiles remote node Xray configurations and user sync payloads.
@@ -146,14 +152,20 @@ type NodeService struct {
 	commandResultTTL       time.Duration
 	nowFn                  func() time.Time
 
-	mu             sync.RWMutex
-	snapshots      map[uint]*cachedNodeSnapshot
-	globalEpoch    uint64
-	nodeEpochs     map[uint]uint64
-	cmdSeq         uint64
-	commands       map[string]*nodeCommandRecord
-	activeCmdByKey map[string]string
-	logCache       map[string]*cachedRemoteLog
+	mu               sync.RWMutex
+	snapshots        map[uint]*cachedNodeSnapshot
+	structuralHashes map[uint]string
+	globalEpoch      uint64
+	structuralEpoch  uint64
+	nodeEpochs       map[uint]uint64
+	cmdSeq           uint64
+	commands         map[string]*nodeCommandRecord
+	activeCmdByKey   map[string]string
+	logCache         map[string]*cachedRemoteLog
+
+	// Singleflight groups are strictly accessed outside mu (never hold mu across Do/DoChan).
+	snapshotFlight singleflight.Group
+	hashFlight     singleflight.Group
 
 	// Dedicated leaf lock for agent token snapshot cache (never nested with mu or ConfigService.mu).
 	authCacheMu    sync.RWMutex
@@ -179,6 +191,7 @@ func NewNodeService(
 		commandResultTTL: defaultNodeCommandResultTTL,
 		nowFn:            time.Now,
 		snapshots:        make(map[uint]*cachedNodeSnapshot),
+		structuralHashes: make(map[uint]string),
 		nodeEpochs:       make(map[uint]uint64),
 		commands:         make(map[string]*nodeCommandRecord),
 		activeCmdByKey:   make(map[string]string),
@@ -261,10 +274,23 @@ func (s *NodeService) InvalidateNode(nodeID uint) {
 	s.mu.Lock()
 	s.nodeEpochs[nodeID]++
 	delete(s.snapshots, nodeID)
+	delete(s.structuralHashes, nodeID)
 	s.mu.Unlock()
 }
 
 func (s *NodeService) InvalidateAll() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.globalEpoch++
+	s.structuralEpoch++
+	clear(s.snapshots)
+	clear(s.structuralHashes)
+	s.mu.Unlock()
+}
+
+func (s *NodeService) InvalidateUsers() {
 	if s == nil {
 		return
 	}
@@ -278,7 +304,7 @@ func (s *NodeService) resolveExpectedConfigHash(ctx context.Context, nodeID uint
 	if s.compiler == nil {
 		return ""
 	}
-	snap, err := s.getOrBuildSnapshot(ctx, nodeID)
+	hash, err := s.getOrBuildStructuralHash(ctx, nodeID)
 	if err != nil {
 		slog.Warn("Failed to resolve expected config hash for node",
 			slog.Uint64("node_id", uint64(nodeID)),
@@ -286,21 +312,113 @@ func (s *NodeService) resolveExpectedConfigHash(ctx context.Context, nodeID uint
 		)
 		return ""
 	}
-	if snap == nil {
-		return ""
-	}
-	return snap.ConfigHash
+	return hash
 }
 
 func (s *NodeService) ListNodes(ctx context.Context) ([]domain.Node, error) {
+	s.mu.RLock()
+	preloadStructEpoch := s.structuralEpoch
+	var preloadNodeEpochs map[uint]uint64
+	if len(s.nodeEpochs) > 0 {
+		preloadNodeEpochs = make(map[uint]uint64, len(s.nodeEpochs))
+		for k, v := range s.nodeEpochs {
+			preloadNodeEpochs[k] = v
+		}
+	}
+	s.mu.RUnlock()
+
 	nodes, err := s.nodeRepo.ListAll(ctx)
 	if err != nil {
 		return nil, err
 	}
+
+	hashes := make([]string, len(nodes))
+	var missed []int
+	if s.compiler != nil && len(nodes) > 0 {
+		s.mu.RLock()
+		for i := range nodes {
+			nodeID := nodes[i].ID
+			if h, ok := s.structuralHashes[nodeID]; ok {
+				hashes[i] = h
+				continue
+			}
+			if snap, ok := s.snapshots[nodeID]; ok && snap != nil && snap.ConfigHash != "" {
+				hashes[i] = snap.ConfigHash
+				continue
+			}
+			missed = append(missed, i)
+		}
+		s.mu.RUnlock()
+	}
+
+	if len(missed) > 0 {
+		var localOutbounds []domain.Outbound
+		var localOutboundsErr error
+		if s.localOutboundsProvider != nil {
+			localOutbounds, localOutboundsErr = s.localOutboundsProvider(ctx)
+			if errors.Is(localOutboundsErr, domain.ErrNotFound) {
+				localOutboundsErr = nil
+				localOutbounds = nil
+			}
+		}
+		if localOutboundsErr != nil {
+			slog.Warn("Failed to preload local outbounds for node list",
+				slog.String("error", localOutboundsErr.Error()),
+			)
+		} else {
+			var inboundsByNode map[uint][]domain.Inbound
+			var inboundsErr error
+			if s.inboundRepo != nil {
+				allInbounds, err := s.inboundRepo.ListAll(ctx)
+				if err != nil {
+					inboundsErr = err
+					slog.Warn("Failed to preload inbounds for node list",
+						slog.String("error", err.Error()),
+					)
+				} else {
+					inboundsByNode = make(map[uint][]domain.Inbound, len(missed))
+					for _, inb := range allInbounds {
+						if inb.NodeID != 0 {
+							inboundsByNode[inb.NodeID] = append(inboundsByNode[inb.NodeID], inb)
+						}
+					}
+				}
+			}
+			if inboundsErr == nil {
+				var g errgroup.Group
+				g.SetLimit(max(1, min(runtime.GOMAXPROCS(0), 8)))
+				for _, idx := range missed {
+					idx := idx
+					g.Go(func() error {
+						node := &nodes[idx]
+						h, err := s.getOrBuildStructuralHashWithInputs(
+							ctx,
+							node,
+							inboundsByNode[node.ID],
+							localOutbounds,
+							preloadStructEpoch,
+							preloadNodeEpochs[node.ID],
+						)
+						if err != nil {
+							slog.Warn("Failed to resolve expected config hash for node",
+								slog.Uint64("node_id", uint64(node.ID)),
+								slog.String("error", err.Error()),
+							)
+							return nil
+						}
+						hashes[idx] = h
+						return nil
+					})
+				}
+				_ = g.Wait()
+			}
+		}
+	}
+
 	now := time.Now()
 	for i := range nodes {
 		nodes[i].RefreshOnline(now)
-		nodes[i].RefreshSyncStatus(s.resolveExpectedConfigHash(ctx, nodes[i].ID))
+		nodes[i].RefreshSyncStatus(hashes[i])
 	}
 	return nodes, nil
 }
@@ -788,7 +906,7 @@ func (s *NodeService) RenderInstallScript(ctx context.Context, id uint, masterUR
 		return "", err
 	}
 
-	script := fmt.Sprintf(`#!/usr/bin/env bash
+	header := fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -799,7 +917,9 @@ fi
 # Node: %s (ID: %d, TokenPrefix: %s)
 # Note: Compiled remote Xray configs bind the local gRPC API on 127.0.0.1:8080 (matching xray-agent default --xray-grpc).
 MASTER_URL="%s"
-NODE_TOKEN="${NODE_TOKEN:-<YOUR_NODE_TOKEN>}"
+`, strings.ReplaceAll(node.Name, "\n", " "), node.ID, node.TokenPrefix, safeURL)
+
+	script := header + `NODE_TOKEN="${NODE_TOKEN:-<YOUR_NODE_TOKEN>}"
 
 if [ "$NODE_TOKEN" = "<YOUR_NODE_TOKEN>" ]; then
   echo "Error: set NODE_TOKEN to the one-time token issued for this node." >&2
@@ -820,29 +940,202 @@ if ! command -v xray >/dev/null 2>&1 && [ ! -x /usr/local/bin/xray ]; then
   echo "[WARN] xray binary not found in PATH or /usr/local/bin/xray. Please install Xray-core before expecting proxy traffic." >&2
 fi
 
-AGENT_BIN_URL="${AGENT_BIN_URL:-https://github.com/coding-leaf/xray-panel/releases/latest/download/xray-agent-linux-${ARCH}}"
-TMP_BIN="$(mktemp /tmp/xray-agent.XXXXXX)"
-trap 'rm -f "$TMP_BIN"' EXIT
+BIN_PATH="/usr/local/bin/xray-agent"
+DEFAULT_ASSET_NAME="xray-agent-linux-${ARCH}"
+DEFAULT_AGENT_BIN_URL="https://github.com/coding-leaf/xray-panel/releases/latest/download/xray-agent-linux-${ARCH}"
+AGENT_BIN_URL="${AGENT_BIN_URL:-${DEFAULT_AGENT_BIN_URL}}"
+AGENT_BIN_SHA256="${AGENT_BIN_SHA256:-}"
+AGENT_CHECKSUMS_URL="${AGENT_CHECKSUMS_URL:-}"
 
-echo "Downloading xray-agent (${ARCH}) from ${AGENT_BIN_URL} ..."
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL --retry 3 --connect-timeout 15 "$AGENT_BIN_URL" -o "$TMP_BIN"
-elif command -v wget >/dev/null 2>&1; then
-  wget -qO "$TMP_BIN" "$AGENT_BIN_URL"
-else
+URL_NO_QUERY="${AGENT_BIN_URL%%\?*}"
+URL_NO_QUERY="${URL_NO_QUERY%%#*}"
+URL_BASENAME="${URL_NO_QUERY##*/}"
+ASSET_NAME="${URL_BASENAME:-${DEFAULT_ASSET_NAME}}"
+
+TMP_BIN="$(mktemp /tmp/xray-agent.XXXXXX)"
+TMP_SUMS="$(mktemp /tmp/xray-agent-sums.XXXXXX)"
+BACKUP_BIN=""
+cleanup() {
+  rm -f "$TMP_BIN" "$TMP_SUMS"
+  if [ -n "$BACKUP_BIN" ]; then
+    rm -f "$BACKUP_BIN"
+  fi
+}
+trap cleanup EXIT
+
+download_file() {
+  local url="$1"
+  local dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --connect-timeout 15 "$url" -o "$dest"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$dest" "$url"
+  else
+    return 127
+  fi
+}
+
+compute_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$file" | awk '{print tolower($NF)}'
+  else
+    return 1
+  fi
+}
+
+extract_checksum_from_file() {
+  local sums_file="$1"
+  local target_name="$2"
+  awk -v a="$target_name" '
+    { sub(/\r$/, "") }
+    length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/ && ($2 == a || $2 == ("*" a) || $2 == ("./" a)) {
+      print tolower($1)
+      exit
+    }
+  ' "$sums_file"
+}
+
+verify_sha256_match() {
+  local file="$1"
+  local expected="$2"
+  local actual
+  if ! actual="$(compute_sha256 "$file")" || [ -z "$actual" ]; then
+    echo "Error: no SHA-256 tool (sha256sum / shasum / openssl) available to verify binary." >&2
+    return 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    echo "Error: SHA-256 checksum mismatch (expected=${expected}, actual=${actual})." >&2
+    return 1
+  fi
+}
+
+verify_elf64_arch() {
+  local file="$1"
+  local arch="$2"
+  local expected_machine=""
+  case "$arch" in
+    amd64) expected_machine="3e00" ;;
+    arm64) expected_machine="b700" ;;
+    *) return 1 ;;
+  esac
+  if ! command -v od >/dev/null 2>&1; then
+    echo "Error: od command not found; cannot verify ELF64 header." >&2
+    return 1
+  fi
+  local hdr
+  if ! hdr="$(od -An -tx1 -N20 "$file" | tr -d ' \t\r\n' | tr '[:upper:]' '[:lower:]')"; then
+    echo "Error: failed to read ELF header from downloaded binary." >&2
+    return 1
+  fi
+  if [ "${#hdr}" -lt 40 ]; then
+    echo "Error: downloaded file is too small to be a valid ELF64 binary." >&2
+    return 1
+  fi
+  if [ "${hdr:0:8}" != "7f454c46" ]; then
+    echo "Error: downloaded file is not a valid ELF binary (magic=${hdr:0:8})." >&2
+    return 1
+  fi
+  if [ "${hdr:8:2}" != "02" ]; then
+    echo "Error: downloaded file is not a 64-bit ELF64 binary (ei_class=${hdr:8:2})." >&2
+    return 1
+  fi
+  if [ "${hdr:36:4}" != "$expected_machine" ]; then
+    echo "Error: downloaded binary architecture mismatch (expected e_machine=${expected_machine} for ${arch}, got ${hdr:36:4})." >&2
+    return 1
+  fi
+}
+
+rollback_agent() {
+  if [ -n "$BACKUP_BIN" ] && [ -f "$BACKUP_BIN" ]; then
+    echo "[WARN] Rolling back ${BIN_PATH} from backup ..." >&2
+    if install -m 0755 "$BACKUP_BIN" "$BIN_PATH"; then
+      systemctl restart xray-agent.service >/dev/null 2>&1 || systemctl restart xray-agent >/dev/null 2>&1 || true
+    else
+      echo "Error: failed to restore backup binary to ${BIN_PATH}." >&2
+    fi
+  fi
+}
+
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
   echo "Error: neither curl nor wget is installed." >&2
   exit 1
 fi
+
+echo "Downloading xray-agent (${ARCH}) from ${AGENT_BIN_URL} ..."
+download_file "$AGENT_BIN_URL" "$TMP_BIN"
 
 if [ ! -s "$TMP_BIN" ]; then
   echo "Error: downloaded xray-agent binary is empty." >&2
   exit 1
 fi
 
+AGENT_BIN_SHA256="$(printf '%s' "$AGENT_BIN_SHA256" | tr '[:upper:]' '[:lower:]')"
+if [ -n "$AGENT_BIN_SHA256" ]; then
+  if [[ ! "$AGENT_BIN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Error: AGENT_BIN_SHA256 must be a 64-character hex SHA-256 digest." >&2
+    exit 1
+  fi
+  verify_sha256_match "$TMP_BIN" "$AGENT_BIN_SHA256"
+  echo "SHA-256 checksum verified (AGENT_BIN_SHA256)."
+elif [ "$AGENT_BIN_URL" = "$DEFAULT_AGENT_BIN_URL" ] || [ -n "$AGENT_CHECKSUMS_URL" ]; then
+  CHECKSUMS_URL="${AGENT_CHECKSUMS_URL:-${URL_NO_QUERY%/*}/checksums-sha256.txt}"
+  if ! download_file "$CHECKSUMS_URL" "$TMP_SUMS" || [ ! -s "$TMP_SUMS" ]; then
+    echo "Error: failed to download checksums file from ${CHECKSUMS_URL} (fail-closed)." >&2
+    exit 1
+  fi
+  EXPECTED_SHA256="$(extract_checksum_from_file "$TMP_SUMS" "$ASSET_NAME")"
+  if [ -z "$EXPECTED_SHA256" ] && [ "$ASSET_NAME" != "$DEFAULT_ASSET_NAME" ]; then
+    EXPECTED_SHA256="$(extract_checksum_from_file "$TMP_SUMS" "$DEFAULT_ASSET_NAME")"
+  fi
+  if [ -z "$EXPECTED_SHA256" ]; then
+    echo "Error: no SHA-256 entry found for ${ASSET_NAME} in ${CHECKSUMS_URL} (fail-closed)." >&2
+    exit 1
+  fi
+  verify_sha256_match "$TMP_BIN" "$EXPECTED_SHA256"
+  echo "SHA-256 checksum verified (${CHECKSUMS_URL})."
+else
+  SIBLING_CHECKSUMS_URL="${URL_NO_QUERY%/*}/checksums-sha256.txt"
+  if download_file "$SIBLING_CHECKSUMS_URL" "$TMP_SUMS" 2>/dev/null && [ -s "$TMP_SUMS" ]; then
+    EXPECTED_SHA256="$(extract_checksum_from_file "$TMP_SUMS" "$ASSET_NAME")"
+    if [ -z "$EXPECTED_SHA256" ] && [ "$ASSET_NAME" != "$DEFAULT_ASSET_NAME" ]; then
+      EXPECTED_SHA256="$(extract_checksum_from_file "$TMP_SUMS" "$DEFAULT_ASSET_NAME")"
+    fi
+    if [ -n "$EXPECTED_SHA256" ]; then
+      verify_sha256_match "$TMP_BIN" "$EXPECTED_SHA256"
+      echo "SHA-256 checksum verified (${SIBLING_CHECKSUMS_URL})."
+    else
+      echo "[WARN] No matching entry for ${ASSET_NAME} in ${SIBLING_CHECKSUMS_URL}; skipping SHA-256 verification for custom AGENT_BIN_URL. Set AGENT_BIN_SHA256 for strict verification." >&2
+    fi
+  else
+    echo "[WARN] Sibling checksums-sha256.txt unavailable at ${SIBLING_CHECKSUMS_URL}; skipping SHA-256 verification for custom AGENT_BIN_URL. Set AGENT_BIN_SHA256 for strict verification." >&2
+  fi
+fi
+
+verify_elf64_arch "$TMP_BIN" "$ARCH"
+chmod 0755 "$TMP_BIN"
+if ! "$TMP_BIN" --version >/dev/null 2>&1 && ! "$TMP_BIN" --help >/dev/null 2>&1; then
+  echo "Error: downloaded xray-agent binary failed pre-stop smoke test (--version / --help)." >&2
+  exit 1
+fi
+
+if [ -f "$BIN_PATH" ]; then
+  BACKUP_BIN="$(mktemp /tmp/xray-agent-backup.XXXXXX)"
+  cp -p "$BIN_PATH" "$BACKUP_BIN"
+fi
+
 if systemctl is-active --quiet xray-agent 2>/dev/null; then
   systemctl stop xray-agent
 fi
-install -m 0755 "$TMP_BIN" /usr/local/bin/xray-agent
+if ! install -m 0755 "$TMP_BIN" /usr/local/bin/xray-agent; then
+  echo "Error: failed to install new xray-agent binary." >&2
+  rollback_agent
+  exit 1
+fi
 
 install -d -m 0750 /etc/xray-agent /var/lib/xray-agent
 (
@@ -873,8 +1166,19 @@ XRAY_AGENT_SERVICE_EOF
 
 chmod 0644 /etc/systemd/system/xray-agent.service
 systemctl daemon-reload
-systemctl enable --now xray-agent
-`, strings.ReplaceAll(node.Name, "\n", " "), node.ID, node.TokenPrefix, safeURL)
+systemctl enable xray-agent.service
+if ! systemctl restart xray-agent.service; then
+  rollback_agent
+  echo "Error: failed to restart xray-agent.service." >&2
+  exit 1
+fi
+sleep 1
+if ! systemctl is-active --quiet xray-agent.service; then
+  rollback_agent
+  echo "Error: xray-agent.service is not active after restart; rolled back." >&2
+  exit 1
+fi
+`
 
 	return script, nil
 }
@@ -902,8 +1206,9 @@ func (s *NodeService) HandleAgentSync(ctx context.Context, nodeID uint, req *dom
 		if applied {
 			for _, u := range affectedUsers {
 				if !u.IsActive() {
-					// A user crossed quota on this batch; invalidate immediately so this response drops them.
-					s.InvalidateAll()
+					// A user crossed quota on this batch; invalidate user snapshots immediately so this response drops them
+					// without wiping cached structural hashes.
+					s.InvalidateUsers()
 					break
 				}
 			}
@@ -1015,6 +1320,231 @@ func (s *NodeService) HandleAgentSync(ctx context.Context, nodeID uint, req *dom
 	return resp, nil
 }
 
+func detachedFlightContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), defaultSnapshotBuildTimeout)
+}
+
+func waitSingleflight[T any](ctx context.Context, ch <-chan singleflight.Result) (T, error) {
+	var zero T
+	if ctx == nil {
+		res := <-ch
+		if res.Err != nil {
+			return zero, res.Err
+		}
+		val, ok := res.Val.(T)
+		if !ok {
+			return zero, fmt.Errorf("unexpected singleflight result type %T", res.Val)
+		}
+		return val, nil
+	}
+	select {
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return zero, res.Err
+		}
+		val, ok := res.Val.(T)
+		if !ok {
+			return zero, fmt.Errorf("unexpected singleflight result type %T", res.Val)
+		}
+		return val, nil
+	}
+}
+
+func prepareNodeCompileInputs(
+	node *domain.Node,
+	nodeInbounds []domain.Inbound,
+	localOutbounds []domain.Outbound,
+) ([]domain.Outbound, *domain.RoutingConfig, *domain.DNSConfig, []domain.StaticInboundClient, error) {
+	outbounds, err := parseNodeOutbounds(node.OutboundsJSON, false)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("parse node %d outbounds failed: %w", node.ID, err)
+	}
+	rawRouting, err := parseNodeRouting(node.RoutingJSON)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("parse node %d routing failed: %w", node.ID, err)
+	}
+	routing, err := normalizeNodeRouting(rawRouting, nodeInbounds)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("normalize node %d routing failed: %w", node.ID, err)
+	}
+	dns, err := parseNodeDNS(node.DNSJSON)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("parse node %d dns failed: %w", node.ID, err)
+	}
+	var staticClients []domain.StaticInboundClient
+	if len(localOutbounds) > 0 {
+		staticClients = extractStaticRelayClients(node, nodeInbounds, localOutbounds)
+	}
+	return outbounds, routing, dns, staticClients, nil
+}
+
+func (s *NodeService) getOrBuildStructuralHashPreparsed(
+	ctx context.Context,
+	nodeID uint,
+	startStructEpoch uint64,
+	startNodeEpoch uint64,
+	nodeInbounds []domain.Inbound,
+	outbounds []domain.Outbound,
+	routing *domain.RoutingConfig,
+	dns *domain.DNSConfig,
+	staticClients []domain.StaticInboundClient,
+) (string, error) {
+	if s.compiler == nil {
+		return "", fmt.Errorf("remote node compiler is not configured")
+	}
+
+	s.mu.RLock()
+	if h, ok := s.structuralHashes[nodeID]; ok && s.structuralEpoch == startStructEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
+		s.mu.RUnlock()
+		return h, nil
+	}
+	s.mu.RUnlock()
+
+	flightKey := fmt.Sprintf("%d:%d:%d", nodeID, startStructEpoch, startNodeEpoch)
+	ch := s.hashFlight.DoChan(flightKey, func() (any, error) {
+		s.mu.RLock()
+		if h, ok := s.structuralHashes[nodeID]; ok && s.structuralEpoch == startStructEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
+			s.mu.RUnlock()
+			return h, nil
+		}
+		s.mu.RUnlock()
+
+		structuralBytes, err := s.compiler.CompileRemoteNodeFullToJSON(nodeInbounds, outbounds, routing, dns, nil, staticClients)
+		if err != nil {
+			return "", fmt.Errorf("compile structural config for node %d failed: %w", nodeID, err)
+		}
+		hash := sha256HexBytes(structuralBytes)
+
+		s.mu.Lock()
+		if s.structuralEpoch == startStructEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
+			s.structuralHashes[nodeID] = hash
+		}
+		s.mu.Unlock()
+		return hash, nil
+	})
+	return waitSingleflight[string](ctx, ch)
+}
+
+func (s *NodeService) getOrBuildStructuralHashWithInputs(
+	ctx context.Context,
+	node *domain.Node,
+	nodeInbounds []domain.Inbound,
+	localOutbounds []domain.Outbound,
+	startStructEpoch uint64,
+	startNodeEpoch uint64,
+) (string, error) {
+	if s.compiler == nil {
+		return "", fmt.Errorf("remote node compiler is not configured")
+	}
+	if node == nil {
+		return "", fmt.Errorf("node is nil")
+	}
+
+	s.mu.RLock()
+	if h, ok := s.structuralHashes[node.ID]; ok && s.structuralEpoch == startStructEpoch && s.nodeEpochs[node.ID] == startNodeEpoch {
+		s.mu.RUnlock()
+		return h, nil
+	}
+	s.mu.RUnlock()
+
+	outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, localOutbounds)
+	if err != nil {
+		return "", err
+	}
+	return s.getOrBuildStructuralHashPreparsed(
+		ctx,
+		node.ID,
+		startStructEpoch,
+		startNodeEpoch,
+		nodeInbounds,
+		outbounds,
+		routing,
+		dns,
+		staticClients,
+	)
+}
+
+func (s *NodeService) getOrBuildStructuralHash(ctx context.Context, nodeID uint) (string, error) {
+	if s.compiler == nil {
+		return "", fmt.Errorf("remote node compiler is not configured")
+	}
+
+	s.mu.RLock()
+	if h, ok := s.structuralHashes[nodeID]; ok {
+		s.mu.RUnlock()
+		return h, nil
+	}
+	if snap, ok := s.snapshots[nodeID]; ok && snap != nil && snap.ConfigHash != "" {
+		s.mu.RUnlock()
+		return snap.ConfigHash, nil
+	}
+	startStructEpoch := s.structuralEpoch
+	startNodeEpoch := s.nodeEpochs[nodeID]
+	s.mu.RUnlock()
+
+	flightKey := fmt.Sprintf("%d:%d:%d", nodeID, startStructEpoch, startNodeEpoch)
+	ch := s.hashFlight.DoChan(flightKey, func() (any, error) {
+		s.mu.RLock()
+		if h, ok := s.structuralHashes[nodeID]; ok && s.structuralEpoch == startStructEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
+			s.mu.RUnlock()
+			return h, nil
+		}
+		s.mu.RUnlock()
+
+		flightCtx, cancel := detachedFlightContext(ctx)
+		defer cancel()
+
+		var nodeInbounds []domain.Inbound
+		var err error
+		if s.inboundRepo != nil {
+			nodeInbounds, err = s.inboundRepo.FindByNodeID(flightCtx, nodeID)
+			if err != nil {
+				return "", fmt.Errorf("load node %d inbounds failed: %w", nodeID, err)
+			}
+		}
+
+		node, err := s.nodeRepo.GetByID(flightCtx, nodeID)
+		if err != nil {
+			return "", fmt.Errorf("load node %d failed: %w", nodeID, err)
+		}
+
+		var localOutbounds []domain.Outbound
+		if s.localOutboundsProvider != nil {
+			localOutbounds, err = s.localOutboundsProvider(flightCtx)
+			if err != nil && !errors.Is(err, domain.ErrNotFound) {
+				return "", fmt.Errorf("load local outbounds for node %d relay injection failed: %w", nodeID, err)
+			}
+			if errors.Is(err, domain.ErrNotFound) {
+				localOutbounds = nil
+			}
+		}
+
+		outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, localOutbounds)
+		if err != nil {
+			return "", err
+		}
+
+		structuralBytes, err := s.compiler.CompileRemoteNodeFullToJSON(nodeInbounds, outbounds, routing, dns, nil, staticClients)
+		if err != nil {
+			return "", fmt.Errorf("compile structural config for node %d failed: %w", nodeID, err)
+		}
+		hash := sha256HexBytes(structuralBytes)
+
+		s.mu.Lock()
+		if s.structuralEpoch == startStructEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
+			s.structuralHashes[nodeID] = hash
+		}
+		s.mu.Unlock()
+		return hash, nil
+	})
+	return waitSingleflight[string](ctx, ch)
+}
+
 func (s *NodeService) getOrBuildSnapshot(ctx context.Context, nodeID uint) (*cachedNodeSnapshot, error) {
 	s.mu.RLock()
 	if snap, ok := s.snapshots[nodeID]; ok {
@@ -1022,96 +1552,115 @@ func (s *NodeService) getOrBuildSnapshot(ctx context.Context, nodeID uint) (*cac
 		return snap, nil
 	}
 	startGlobalEpoch := s.globalEpoch
+	startStructEpoch := s.structuralEpoch
 	startNodeEpoch := s.nodeEpochs[nodeID]
 	s.mu.RUnlock()
-
-	var nodeInbounds []domain.Inbound
-	var err error
-	if s.inboundRepo != nil {
-		nodeInbounds, err = s.inboundRepo.FindByNodeID(ctx, nodeID)
-		if err != nil {
-			return nil, fmt.Errorf("load node %d inbounds failed: %w", nodeID, err)
-		}
-	}
-
-	var allUsers []domain.User
-	if s.userRepo != nil {
-		allUsers, err = s.userRepo.ListAll(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("load users for node %d snapshot failed: %w", nodeID, err)
-		}
-	}
 
 	if s.compiler == nil {
 		return nil, fmt.Errorf("remote node compiler is not configured")
 	}
 
-	node, err := s.nodeRepo.GetByID(ctx, nodeID)
-	if err != nil {
-		return nil, fmt.Errorf("load node %d failed: %w", nodeID, err)
-	}
-	outbounds, err := parseNodeOutbounds(node.OutboundsJSON, false)
-	if err != nil {
-		return nil, fmt.Errorf("parse node %d outbounds failed: %w", nodeID, err)
-	}
-	rawRouting, err := parseNodeRouting(node.RoutingJSON)
-	if err != nil {
-		return nil, fmt.Errorf("parse node %d routing failed: %w", nodeID, err)
-	}
-	routing, err := normalizeNodeRouting(rawRouting, nodeInbounds)
-	if err != nil {
-		return nil, fmt.Errorf("normalize node %d routing failed: %w", nodeID, err)
-	}
-	dns, err := parseNodeDNS(node.DNSJSON)
-	if err != nil {
-		return nil, fmt.Errorf("parse node %d dns failed: %w", nodeID, err)
-	}
-
-	var staticClients []domain.StaticInboundClient
-	if s.localOutboundsProvider != nil {
-		localOutbounds, err := s.localOutboundsProvider(ctx)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return nil, fmt.Errorf("load local outbounds for node %d relay injection failed: %w", nodeID, err)
+	flightKey := fmt.Sprintf("%d:%d:%d", nodeID, startGlobalEpoch, startNodeEpoch)
+	ch := s.snapshotFlight.DoChan(flightKey, func() (any, error) {
+		s.mu.RLock()
+		if snap, ok := s.snapshots[nodeID]; ok && s.globalEpoch == startGlobalEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
+			s.mu.RUnlock()
+			return snap, nil
 		}
-		if err == nil {
-			staticClients = extractStaticRelayClients(node, nodeInbounds, localOutbounds)
+		s.mu.RUnlock()
+
+		flightCtx, cancel := detachedFlightContext(ctx)
+		defer cancel()
+
+		var nodeInbounds []domain.Inbound
+		var err error
+		if s.inboundRepo != nil {
+			nodeInbounds, err = s.inboundRepo.FindByNodeID(flightCtx, nodeID)
+			if err != nil {
+				return nil, fmt.Errorf("load node %d inbounds failed: %w", nodeID, err)
+			}
 		}
-	}
 
-	// ConfigHash covers structural node/inbound settings, custom node config, and static relay clients (excluding dynamic users)
-	// so user mutations trigger gRPC AddUser/RemoveUser without restarting Xray.
-	structuralBytes, err := s.compiler.CompileRemoteNodeFullToJSON(nodeInbounds, outbounds, routing, dns, nil, staticClients)
-	if err != nil {
-		return nil, fmt.Errorf("compile structural config for node %d failed: %w", nodeID, err)
-	}
-	fullConfigBytes, err := s.compiler.CompileRemoteNodeFullToJSON(nodeInbounds, outbounds, routing, dns, allUsers, staticClients)
-	if err != nil {
-		return nil, fmt.Errorf("compile full config for node %d failed: %w", nodeID, err)
-	}
-	syncUsers, err := s.compiler.BuildRemoteNodeUsers(nodeInbounds, allUsers)
-	if err != nil {
-		return nil, fmt.Errorf("build sync users for node %d failed: %w", nodeID, err)
-	}
-	usersBytes, err := json.Marshal(syncUsers)
-	if err != nil {
-		return nil, fmt.Errorf("marshal sync users for node %d failed: %w", nodeID, err)
-	}
+		var allUsers []domain.User
+		if s.userRepo != nil {
+			allUsers, err = s.userRepo.ListAll(flightCtx)
+			if err != nil {
+				return nil, fmt.Errorf("load users for node %d snapshot failed: %w", nodeID, err)
+			}
+		}
 
-	snap := &cachedNodeSnapshot{
-		ConfigHash:     sha256HexBytes(structuralBytes),
-		FullConfigHash: sha256HexBytes(fullConfigBytes),
-		UsersHash:      sha256HexBytes(usersBytes),
-		ConfigJSON:     string(fullConfigBytes),
-		Users:          syncUsers,
-	}
+		node, err := s.nodeRepo.GetByID(flightCtx, nodeID)
+		if err != nil {
+			return nil, fmt.Errorf("load node %d failed: %w", nodeID, err)
+		}
 
-	s.mu.Lock()
-	if s.globalEpoch == startGlobalEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
-		s.snapshots[nodeID] = snap
-	}
-	s.mu.Unlock()
+		var localOutbounds []domain.Outbound
+		if s.localOutboundsProvider != nil {
+			localOutbounds, err = s.localOutboundsProvider(flightCtx)
+			if err != nil && !errors.Is(err, domain.ErrNotFound) {
+				return nil, fmt.Errorf("load local outbounds for node %d relay injection failed: %w", nodeID, err)
+			}
+			if errors.Is(err, domain.ErrNotFound) {
+				localOutbounds = nil
+			}
+		}
 
-	return snap, nil
+		outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, localOutbounds)
+		if err != nil {
+			return nil, err
+		}
+
+		// ConfigHash covers structural node/inbound settings, custom node config, and static relay clients (excluding dynamic users)
+		// so user mutations trigger gRPC AddUser/RemoveUser without restarting Xray.
+		configHash, err := s.getOrBuildStructuralHashPreparsed(
+			flightCtx,
+			nodeID,
+			startStructEpoch,
+			startNodeEpoch,
+			nodeInbounds,
+			outbounds,
+			routing,
+			dns,
+			staticClients,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		fullConfigBytes, err := s.compiler.CompileRemoteNodeFullToJSON(nodeInbounds, outbounds, routing, dns, allUsers, staticClients)
+		if err != nil {
+			return nil, fmt.Errorf("compile full config for node %d failed: %w", nodeID, err)
+		}
+		syncUsers, err := s.compiler.BuildRemoteNodeUsers(nodeInbounds, allUsers)
+		if err != nil {
+			return nil, fmt.Errorf("build sync users for node %d failed: %w", nodeID, err)
+		}
+		usersBytes, err := json.Marshal(syncUsers)
+		if err != nil {
+			return nil, fmt.Errorf("marshal sync users for node %d failed: %w", nodeID, err)
+		}
+
+		snap := &cachedNodeSnapshot{
+			ConfigHash:     configHash,
+			FullConfigHash: sha256HexBytes(fullConfigBytes),
+			UsersHash:      sha256HexBytes(usersBytes),
+			ConfigJSON:     string(fullConfigBytes),
+			Users:          syncUsers,
+		}
+
+		s.mu.Lock()
+		if s.globalEpoch == startGlobalEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
+			s.snapshots[nodeID] = snap
+		}
+		if s.structuralEpoch == startStructEpoch && s.nodeEpochs[nodeID] == startNodeEpoch {
+			s.structuralHashes[nodeID] = configHash
+		}
+		s.mu.Unlock()
+
+		return snap, nil
+	})
+
+	return waitSingleflight[*cachedNodeSnapshot](ctx, ch)
 }
 
 func isValidRemoteLogService(service string) bool {
@@ -1225,6 +1774,7 @@ func (s *NodeService) purgeNodeMemoryState(nodeID uint) {
 	s.mu.Lock()
 	s.nodeEpochs[nodeID]++
 	delete(s.snapshots, nodeID)
+	delete(s.structuralHashes, nodeID)
 	for id, rec := range s.commands {
 		if rec == nil || rec.NodeID == nodeID {
 			delete(s.commands, id)

@@ -1575,8 +1575,9 @@ func TestConfigService_SyncFromFile_PreservesMixedUsersAndInboundFlowAndStreamSe
 }
 
 type spyNodeCacheInvalidator struct {
-	invalidatedNodes []uint
-	invalidateAllCnt int
+	invalidatedNodes   []uint
+	invalidateAllCnt   int
+	invalidateUsersCnt int
 }
 
 func (s *spyNodeCacheInvalidator) InvalidateNode(nodeID uint) {
@@ -1585,6 +1586,10 @@ func (s *spyNodeCacheInvalidator) InvalidateNode(nodeID uint) {
 
 func (s *spyNodeCacheInvalidator) InvalidateAll() {
 	s.invalidateAllCnt++
+}
+
+func (s *spyNodeCacheInvalidator) InvalidateUsers() {
+	s.invalidateUsersCnt++
 }
 
 func TestConfigService_PerNodeConfigAndCacheInvalidation(t *testing.T) {

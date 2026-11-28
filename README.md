@@ -122,8 +122,16 @@ curl -fsSL https://raw.githubusercontent.com/coding-leaf/xray-panel/master/deplo
 # 本地仓库直接安装（必填 MASTER_URL 与 AGENT_TOKEN）
 sudo MASTER_URL='https://panel.example.com' AGENT_TOKEN='<YOUR_NODE_TOKEN>' bash deploy/install-agent.sh
 
-# 可选：通过 AGENT_BIN_URL 覆盖默认 GitHub Releases 下载地址
+# 可选：通过 AGENT_BIN_URL 覆盖默认 GitHub Releases 下载地址（支持 AGENT_BIN_SHA256 固定哈希或 AGENT_CHECKSUMS_URL 指定校验文件）
 sudo AGENT_BIN_URL='https://mirror.example.com/xray-agent-linux-amd64' \
+  AGENT_BIN_SHA256='<64-hex-sha256>' \
+  MASTER_URL='https://panel.example.com' \
+  AGENT_TOKEN='<YOUR_NODE_TOKEN>' \
+  bash deploy/install-agent.sh
+
+# 可选：自定义校验文件地址（默认使用同目录 checksums-sha256.txt；默认 GitHub Releases 地址强校验 fail-closed，自定义地址无校验文件时打印警告并放行 ELF64+冒烟检查）
+sudo AGENT_BIN_URL='https://mirror.example.com/xray-agent-linux-amd64' \
+  AGENT_CHECKSUMS_URL='https://mirror.example.com/checksums-sha256.txt' \
   MASTER_URL='https://panel.example.com' \
   AGENT_TOKEN='<YOUR_NODE_TOKEN>' \
   bash deploy/install-agent.sh

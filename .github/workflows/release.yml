@@ -5,11 +5,76 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override (e.g. v2.8.2-rc1); defaults to latest git tag'
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
+  test:
+    name: Run Tests & Vet
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Xray-core for Integration Tests
+        run: |
+          XRAY_VER="v25.1.30"
+          mkdir -p bin
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VER}/Xray-linux-64.zip" -o xray.zip
+          unzip -q xray.zip -d bin/
+          chmod +x bin/xray
+          echo "$(pwd)/bin" >> "$GITHUB_PATH"
+
+      - name: Run Static Analysis (Vet)
+        run: go vet ./...
+
+      - name: Run Unit & Integration Tests
+        run: go test -race ./...
+
+      - name: Resolve Release Version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION=""
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            TRIMMED_INPUT="${INPUT_VERSION:-}"
+            TRIMMED_INPUT="${TRIMMED_INPUT#"${TRIMMED_INPUT%%[![:space:]]*}"}"
+            TRIMMED_INPUT="${TRIMMED_INPUT%"${TRIMMED_INPUT##*[![:space:]]}"}"
+            if [ -n "${TRIMMED_INPUT}" ]; then
+              VERSION="${TRIMMED_INPUT}"
+            else
+              VERSION="$(git describe --tags --always 2>/dev/null || echo "v$(node -p "require('./web/package.json').version")-dev")"
+            fi
+          fi
+          VERSION="${VERSION//$'\r'/}"
+          VERSION="${VERSION//$'\n'/}"
+          if [ -z "${VERSION}" ]; then
+            echo "Failed to resolve release version" >&2
+            exit 1
+          fi
+          echo "Resolved version: ${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
   build-frontend:
     name: Build Web Frontend
     runs-on: ubuntu-latest
@@ -28,6 +93,7 @@ jobs:
         run: |
           cd web
           npm ci
+          npm run typecheck
           npm run build
           cd ..
 
@@ -39,7 +105,7 @@ jobs:
 
   build-binaries:
     name: Build Binary (${{ matrix.os }}/${{ matrix.arch }})
-    needs: build-frontend
+    needs: [test, build-frontend]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -73,7 +139,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
+          go-version-file: go.mod
           cache: true
 
       - name: Build Binary
@@ -81,16 +147,14 @@ jobs:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: 0
+          TAG_VERSION: ${{ needs.test.outputs.version }}
+          OUTPUT_FILE: ${{ matrix.output }}
         run: |
           mkdir -p dist
-          TAG_VERSION="${{ github.ref_name }}"
-          if [ -z "$TAG_VERSION" ] || [ "$TAG_VERSION" = "master" ] || [ "$TAG_VERSION" = "main" ]; then
-            TAG_VERSION="v2.8.1"
-          fi
           COMMIT_HASH=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
           BUILD_DATE=$(date -u +'%Y-%m-%d_%H:%M:%S')
-          go build -ldflags="-s -w -X 'main.Version=${TAG_VERSION}' -X 'main.Commit=${COMMIT_HASH}' -X 'main.BuildTime=${BUILD_DATE}'" \
-                   -o dist/${{ matrix.output }} main.go embedded.go
+          go build -trimpath -ldflags="-s -w -X 'main.Version=${TAG_VERSION}' -X 'main.Commit=${COMMIT_HASH}' -X 'main.BuildTime=${BUILD_DATE}'" \
+                   -o "dist/${OUTPUT_FILE}" main.go embedded.go
 
       - name: Upload Binary Artifact
         uses: actions/upload-artifact@v4
@@ -100,6 +164,7 @@ jobs:
 
   build-agent-binaries:
     name: Build Agent Binary (linux/${{ matrix.arch }})
+    needs: [test]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -116,7 +181,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
+          go-version-file: go.mod
           cache: true
 
       - name: Build Agent Binary
@@ -124,14 +189,12 @@ jobs:
           GOOS: linux
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: 0
+          TAG_VERSION: ${{ needs.test.outputs.version }}
+          OUTPUT_FILE: ${{ matrix.output }}
         run: |
           mkdir -p dist
-          TAG_VERSION="${{ github.ref_name }}"
-          if [ -z "$TAG_VERSION" ] || [ "$TAG_VERSION" = "master" ] || [ "$TAG_VERSION" = "main" ]; then
-            TAG_VERSION="v2.8.1"
-          fi
           go build -trimpath -ldflags="-s -w -X 'main.Version=${TAG_VERSION}'" \
-                   -o dist/${{ matrix.output }} ./cmd/agent
+                   -o "dist/${OUTPUT_FILE}" ./cmd/agent
 
       - name: Upload Agent Binary Artifact
         uses: actions/upload-artifact@v4

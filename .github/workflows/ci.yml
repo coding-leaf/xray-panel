@@ -13,11 +13,13 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
+          go-version-file: go.mod
           cache: true
 
       - name: Install Xray-core for Integration Tests
@@ -54,6 +56,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -78,7 +82,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
+          go-version-file: go.mod
           cache: true
 
       - name: Build Binary
@@ -86,11 +90,13 @@ jobs:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: 0
+          OUTPUT_FILE: ${{ matrix.output }}
         run: |
           mkdir -p dist
+          CI_VERSION="$(git describe --tags --always 2>/dev/null || echo dev)-ci"
           COMMIT_HASH=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
           BUILD_DATE=$(date -u +'%Y-%m-%d_%H:%M:%S')
-          go build -ldflags="-s -w -X 'main.Version=v2.6.7-ci' -X 'main.Commit=${COMMIT_HASH}' -X 'main.BuildTime=${BUILD_DATE}'" -o dist/${{ matrix.output }} main.go embedded.go
+          go build -ldflags="-s -w -X 'main.Version=${CI_VERSION}' -X 'main.Commit=${COMMIT_HASH}' -X 'main.BuildTime=${BUILD_DATE}'" -o "dist/${OUTPUT_FILE}" main.go embedded.go
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4

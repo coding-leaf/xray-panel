@@ -81,7 +81,13 @@ func (s *UserService) WithNodeCacheInvalidator(inv NodeCacheInvalidator) *UserSe
 
 func (s *UserService) invalidateNodeCache() {
 	if s.nodeCacheInv != nil {
-		s.nodeCacheInv.InvalidateAll()
+		s.nodeCacheInv.InvalidateUsers()
+	}
+}
+
+func (s *UserService) invalidateNode(nodeID uint) {
+	if s.nodeCacheInv != nil && nodeID != 0 {
+		s.nodeCacheInv.InvalidateNode(nodeID)
 	}
 }
 
@@ -431,8 +437,11 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 	}
 
 	// 3. 若 Email 发生变更，级联更新所有 SubRoute 授权白名单
+	var modifiedSubRouteInbounds []domain.Inbound
 	if emailChanged && s.inboundRepo != nil {
-		if _, err := s.cascadeUpdateSubRouteAllowedUsers(ctx, oldSnapshot.Email, updatedUser.Email); err != nil {
+		var err error
+		modifiedSubRouteInbounds, err = s.cascadeUpdateSubRouteAllowedUsers(ctx, oldSnapshot.Email, updatedUser.Email)
+		if err != nil {
 			rollback()
 			return nil, fmt.Errorf("cascade update subroute allowed users failed: %w", err)
 		}
@@ -508,6 +517,19 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 		domain.RemoveUserRuntimeSpeed(oldSnapshot.Email)
 	}
 
+	if len(modifiedSubRouteInbounds) > 0 {
+		invalidatedNodes := make(map[uint]struct{}, len(modifiedSubRouteInbounds))
+		for _, inb := range modifiedSubRouteInbounds {
+			if inb.NodeID == 0 {
+				continue
+			}
+			if _, ok := invalidatedNodes[inb.NodeID]; ok {
+				continue
+			}
+			invalidatedNodes[inb.NodeID] = struct{}{}
+			s.invalidateNode(inb.NodeID)
+		}
+	}
 	s.invalidateNodeCache()
 	return &updatedUser, nil
 }

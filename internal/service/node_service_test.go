@@ -1287,6 +1287,61 @@ func TestNodeService_RenderInstallScript_EnvFileAndInterval(t *testing.T) {
 	}
 }
 
+func TestNodeService_RenderInstallScript_VerifySmokeAndRollback(t *testing.T) {
+	nodeSvc, _, _, _, _, _ := setupNodeServiceTestEnv(t)
+	ctx := context.Background()
+
+	created, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{
+		Name: "Verify Node",
+		Host: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateNode failed: %v", err)
+	}
+
+	script, err := nodeSvc.RenderInstallScript(ctx, created.ID, "https://panel.example.test")
+	if err != nil {
+		t.Fatalf("RenderInstallScript failed: %v", err)
+	}
+
+	if strings.Contains(script, "\r") {
+		t.Fatalf("rendered install script must use pure LF line endings (found CR)")
+	}
+
+	for _, mustHave := range []string{
+		`NODE_TOKEN="${NODE_TOKEN:-<YOUR_NODE_TOKEN>}"`,
+		"AGENT_BIN_SHA256",
+		"AGENT_CHECKSUMS_URL",
+		"checksums-sha256.txt",
+		"sha256sum",
+		"shasum -a 256",
+		"openssl dgst -sha256",
+		"od -An -tx1 -N20",
+		"7f454c46",
+		"3e00",
+		"b700",
+		`--version >/dev/null 2>&1`,
+		`--help >/dev/null 2>&1`,
+		"BACKUP_BIN",
+		"systemctl is-active --quiet xray-agent.service",
+		"systemctl restart xray-agent.service",
+	} {
+		if !strings.Contains(script, mustHave) {
+			t.Errorf("rendered install script missing %q", mustHave)
+		}
+	}
+
+	idxVerify := strings.Index(script, "7f454c46")
+	idxSmoke := strings.Index(script, "--version >/dev/null 2>&1")
+	idxStop := strings.Index(script, "systemctl stop xray-agent")
+	if idxVerify < 0 || idxSmoke < 0 || idxStop < 0 {
+		t.Fatalf("missing expected phase markers: verify=%d smoke=%d stop=%d", idxVerify, idxSmoke, idxStop)
+	}
+	if idxVerify > idxStop || idxSmoke > idxStop {
+		t.Fatalf("ELF verification (%d) and smoke test (%d) must run BEFORE systemctl stop (%d)", idxVerify, idxSmoke, idxStop)
+	}
+}
+
 func TestNodeService_WriteEndpoints_PopulateSyncStatus(t *testing.T) {
 	nodeSvc, _, _, _, _, _ := setupNodeServiceTestEnv(t)
 	ctx := context.Background()

@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Verify idempotent Xray RemoveUser error classification and no silent error swallowing"}
+{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "Verify WARN vs Debug log levels and structured startup log fields"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify KISS compliance, test rigor, and no concurrency/resource regressions"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify frontend outbound form/detail/mock conventions and clean build"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify cross-layer alignment between Go compiler, frontend outbounds, deploy scripts, and docs"}
+{"file": ".trellis/spec/guides/review-3pass-guide.md", "reason": "Three-pass diff audit checklist before sign-off"}
+{"file": ".trellis/tasks/11-28-fix-runtime-warn-host-domain-strategy/research/traffic-sync-warn.md", "reason": "Cross-check Issue 1 fix against confirmed call chain and edge cases"}
+{"file": ".trellis/tasks/11-28-fix-runtime-warn-host-domain-strategy/research/panel-host-binding.md", "reason": "Cross-check Issue 2 fix against all config, server, deploy, and doc call sites"}
+{"file": ".trellis/tasks/11-28-fix-runtime-warn-host-domain-strategy/research/freedom-domain-strategy.md", "reason": "Cross-check Issue 3 fix against all affected vs unaffected domainStrategy sites"}

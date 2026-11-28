@@ -1105,3 +1105,25 @@ Completed Milestone 1 security hardening: added AdminUser.TokenVersion revocatio
 ### Status
 
 [OK] **Completed**
+
+
+## Session 49: M2 Agent Install Verification, ListNodes Perf, and Release CI Gate
+<!-- trellis-session: v=2 fp=985122cb970b1959 -->
+
+**Date**: 2026-11-28
+**Task**: M2 Agent Install Verification, ListNodes Perf, and Release CI Gate
+**Branch**: `master`
+
+### Summary
+
+Completed Milestone 2: added -v/-version to cmd/agent and unified SHA-256 (mawk-safe POSIX awk), ELF64+arch, pre-stop smoke test, and backup/rollback across deploy/install-agent.sh and NodeService.RenderInstallScript; split structuralHashes + InvalidateUsers() with preloaded bounded errgroup and epoch-keyed singleflight in NodeService.ListNodes; hardened release.yml & ci.yml with dynamic tag resolution, go-version-file: go.mod, npm run typecheck, and pre-release race test gate.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5200eca` | feat(m2): verify agent installs, optimize ListNodes caching/singleflight, gate release CI |
+
+### Status
+
+[OK] **Completed**

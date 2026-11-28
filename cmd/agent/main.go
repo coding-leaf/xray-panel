@@ -19,7 +19,7 @@ import (
 )
 
 // Version can be overridden at build time via -ldflags "-X 'main.Version=...'".
-var Version = "v2.8.1"
+var Version = "v2.8.2"
 
 type agentConfig struct {
 	masterURL     string

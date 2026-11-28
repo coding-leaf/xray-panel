@@ -4,6 +4,25 @@
 
 ---
 
+## v2.8.2 (2026-11) - 安全基线加固、供应链校验、ListNodes 并发优化与发版 CI 门禁
+
+- **认证安全加固 (`internal/service/auth_service.go`, `internal/pkg/jwt`, `internal/pkg/totp`, `web/src/views/SettingsView.vue`)**：
+  - `AdminUser` 新增 `TokenVersion` 与 `LastTOTPStep`（默认 `0` 零停机兼容存量 JWT）；修改密码、启用或关闭 2FA 均递增 `TokenVersion` 立即吊销所有旧 JWT（走内存写穿缓存），并向当前操作会话无感签发新 JWT；
+  - `totp.ValidateWithStep` 配合持久化单调步进拦截 90s 窗口内 TOTP 重放与并发竞态；
+  - `Setup2FA` 改由服务端 10 分钟 TTL 托管待绑定密钥，`Enable2FA` 拒绝客户端伪造/不匹配密钥，且已开启 2FA 时 `Setup2FA`/`Enable2FA` 一律返回 `400` 防覆盖接管。
+- **密钥隔离、随机初始密码、Agent 限流、配置权限与 CORS 收敛 (`deploy/install.sh`, `internal/adapter/repository`, `internal/delivery/http`, `internal/pkg/fileperm`)**：
+  - `deploy/install.sh` 改用 fail-closed CSPRNG（≥64 位十六进制，移除短截断与 `date|md5sum` 弱回退）将 `PANEL_JWT_SECRET` 写入 `0600 /etc/xray-panel/panel.env`，升级既有 `panel.service` 时自动安全抽离行内密钥并保留其余自定义 `Environment=`；
+  - 空库初始化移除写死 `admin123`，改为支持 `PANEL_INIT_PASSWORD` 或生成 20 位 CSPRNG 随机密码落盘 `0600 <db_dir>/initial-password.txt`（日志零明文，首次改密后自动删除）；
+  - `/api/agent/*` 前置 `120-M` IP 限流器，并在 `NodeService.AuthenticateAgent` 增加独立叶锁 30s TTL 有效 Token 快照缓存（写操作即时失效），伪造随机 Bearer 洪泛 0 次 SQLite 查询；
+  - 新增 `internal/pkg/fileperm/`：Master 与 Agent 的 `.bak`/临时校验文件恒为 `0600`，正式 `config.json` 自动按 `xray.service` 属组收敛至 `0640 root:<xray-group>`（root 运行态 `0600`），避免非 root `xray` 断网同时拦截本机低权用户读私钥与 UUID；
+  - 移除全局 `Access-Control-Allow-Origin: *`，默认严格同源，新增可选 `-cors-origins` / `PANEL_CORS_ORIGINS` 精确白名单。
+- **Agent 供应链安装校验、`ListNodes` 编译性能优化与发版 CI 门禁 (`cmd/agent`, `deploy/install-agent.sh`, `internal/service/node_service.go`, `.github/workflows/`)**：
+  - `cmd/agent` 新增 `-v` / `-version` 参数；`deploy/install-agent.sh` 与 `RenderInstallScript` 统一新增 SHA-256 校验（含 Debian/Ubuntu `mawk` 兼容 POSIX `awk`）、POSIX `od` ELF64+架构检查、停服前烟测（`--version || --help`）与失败自动回滚；
+  - `NodeService` 拆分 `structuralHashes` 与 `InvalidateUsers()`，用户变更后 `ListNodes` 保持 0 重编译；冷缓存未命中时单次预加载 + `errgroup.SetLimit` + epoch-keyed `singleflight` 消除 N+1 与惊群；
+  - `.github/workflows/release.yml` 与 `ci.yml` 全面移除硬编码版本回退，统一锁定 `go-version-file: go.mod`，发版前强制执行 `npm run typecheck`、`go vet ./...` 与 `go test -race ./...`（含 `Xray-core` 集成校验）。
+
+---
+
 ## v2.8.1 (2026-11) - 流量同步日志降噪、PANEL_HOST 回环默认绑定与 freedom.domainStrategy 迁移
 
 - **流量同步 `RemoveUser` 重复 WARN 刷屏修复 (`internal/delivery/cron`, `internal/service`, `internal/adapter/xray`)**：

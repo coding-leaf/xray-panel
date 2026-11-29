@@ -1,45 +1,25 @@
-# Frontend Development Guidelines - xray-panel
+# Frontend Development Guidelines
 
-> Vue 3 + Tailwind CSS + Vite 前端开发、数据流与构建规范
-
-本目录描述 **`web/` 当前真实采用的约定**。前端架构刻意保持扁平，未引入 Store、
-composable 或组件库；新增代码应对齐既有形态，而非套用通用最佳实践。
+> 源码（`web/`）是唯一权威来源。本目录仅记录前端架构决策、协议清洗契约与单处代码看不出的隐形约束。
 
 ---
 
-## 技术栈
+## 1. 架构决策与状态边界
 
-- **框架**：Vue 3（全部 SFC 使用 `<script setup lang="ts">`）；
-- **路由**：vue-router 4（单文件路由表 + 懒加载）；
-- **HTTP**：axios 单例封装（`web/src/api/index.ts`）；
-- **样式**：Tailwind CSS 3 + 全局设计类（`web/src/style.css`）；
-- **图标**：`lucide-vue-next`；二维码：`qrcode.vue`；
-- **构建**：Vite 5；类型检查 `vue-tsc --noEmit`（`strict: false`）。
-
-> **零全局 Store 规范**：项目已卸载空置的 `pinia` 依赖并统一使用 `package-lock.json` 单锁管理。当前状态一律使用组件内 `ref`/`computed`、领域 `composables/` 与模块级单例，严禁重新引入 Pinia/Vuex，详见 [Directory Structure](./directory-structure.md) 与 [Components & Routing](./components-and-routing.md)。
-
----
-
-## 核心规范文件索引
-
-| 规约文档 | 覆盖范围与说明 | 状态 |
-|---------|----------------|------|
-| [Directory Structure](./directory-structure.md) | `src/` 真实目录、状态存放方式与命名约定 | Active |
-| [API & Dataflow](./api-and-dataflow.md) | axios 单例、拦截器、Bearer、401、mock 分流与错误处理 | Active |
-| [Components & Routing](./components-and-routing.md) | SFC 约定、路由表与守卫、样式与图标体系 | Active |
-| [Quality Guidelines](./quality-guidelines.md) | 构建/类型门禁、无测试现状与安全防线 | Active |
+- **零全局 Store**：已彻底移除空置 `pinia`，统一使用 `package-lock.json` 单锁。状态仅分三类存放，**严禁引入 Pinia / Vuex**：
+  1. 视图局部状态：`ref` / `computed`；
+  2. 领域复用与全站节点列表：`web/src/composables/`（`useActiveNode.ts` 为全站唯一 `nodesList` 数据源与引用计数轮询，**禁止再持久化 `activeNodeId` 到 `localStorage` 或另起节点轮询**）；
+  3. 跨层单例：`web/src/api/index.ts`（axios + mock 分流）、`web/src/utils/toast.ts`（提示队列）。
+- **目录组织**：按特性就近收敛（复杂视图拆至 `views/<feature>/components/`、`composables/`、`types.ts`）；原子原语归 `components/ui/`；模块间统一相对路径导入。
+- **构建交付**：`vite build`（`base: './'`）产物落入 `web/dist`，由根目录 `embedded.go` 通过 `//go:embed all:web/dist` 编进单二进制；前端构建失败会阻断后端交付。
+- **敏感页面自毁**：提取门户（Portal）支持超时锁屏物理自毁；严禁在 `localStorage` / `sessionStorage` 长期保存明文提取码。
 
 ---
 
-## 交付与嵌入
+## 2. 子文档索引
 
-- 构建产物输出至 `web/dist`；
-- 根目录 `embedded.go` 通过 `//go:embed all:web/dist` 将前端静态资源打包进单一二进制产物；
-- 交付前必须保证 `cd web && mise x -- npm run build` 零报错。
-
----
-
-## 安全自毁与防探测
-
-- 提取凭据（Portal）等敏感页面必须支持超时锁屏物理自毁；
-- 禁止在 `LocalStorage` / `SessionStorage` 中长久保留明文提取码。
+| 文档 | 内容 |
+|---|---|
+| [API & Dataflow](./api-and-dataflow.md) | 响应解包、Token 无感续签、`mock/` 同步契约、Inbound/Outbound 协议清洗与 `sockopt` 合并 |
+| [Components & Routing](./components-and-routing.md) | Vue 3.4 约束、Design Tokens、6 入口工作台嵌入 Props、拓扑 SMIL 兼容与防乱序轮询 |
+| [Quality Guidelines](./quality-guidelines.md) | 4 项门禁命令、TS `strict: false` 现实、移动端适配与文案/安全红线 |

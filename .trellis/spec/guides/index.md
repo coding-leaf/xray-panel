@@ -1,97 +1,28 @@
-# Thinking Guides
+# Shared Thinking & Review Guides
 
-> **Purpose**: Expand your thinking to catch things you might not have considered.
-
----
-
-## Why Thinking Guides?
-
-**Most bugs and tech debt come from "didn't think of that"**, not from lack of skill:
-
-- Didn't think about what happens at layer boundaries → cross-layer bugs
-- Didn't think about code patterns repeating → duplicated code everywhere
-- Didn't think about edge cases → runtime errors
-- Didn't think about future maintainers → unreadable code
-
-These guides help you **ask the right questions before coding**.
+> 编码前自检、3-Pass 审查门禁与历史复盘防线。
 
 ---
 
-## Available Guides
+## 1. 可用指南
 
-| Guide | Purpose | When to Use |
-|-------|---------|-------------|
-| [Code Reuse Thinking Guide](./code-reuse-thinking-guide.md) | Identify patterns and reduce duplication | When you notice repeated patterns |
-| [Cross-Layer Thinking Guide](./cross-layer-thinking-guide.md) | Think through data flow across layers | Features spanning multiple layers |
-
----
-
-## Quick Reference: Thinking Triggers
-
-### When to Think About Cross-Layer Issues
-
-- [ ] Feature touches 3+ layers (API, Service, Component, Database)
-- [ ] Data format changes between layers
-- [ ] Multiple consumers need the same data
-- [ ] You're not sure where to put some logic
-- [ ] You are adding an event kind, JSONL record, RPC payload, or config field
-- [ ] UI / command code starts casting raw payload fields directly
-
-→ Read [Cross-Layer Thinking Guide](./cross-layer-thinking-guide.md)
-
-### When to Think About Code Reuse
-
-- [ ] You're writing similar code to something that exists
-- [ ] You see the same pattern repeated 3+ times
-- [ ] You're adding a new field to multiple places
-- [ ] **You're modifying any constant or config**
-- [ ] **You're creating a new utility/helper function** ← Search first!
-- [ ] Two files read the same untyped payload field with local casts
-- [ ] Multiple branches update the same derived state from `kind` / `action`
-
-→ Read [Code Reuse Thinking Guide](./code-reuse-thinking-guide.md)
-
-### When Verifying AI Cross-Review Results
-
-- [ ] Reviewer claims "user input can be malicious" → Check the actual data source (internal manifest? user config? external API?)
-- [ ] Reviewer flags "missing validation" → Is the data from a trusted internal source?
-- [ ] Reviewer says "behavior change" → Read the code comments — is it intentional design?
-- [ ] Reviewer identifies a "bug" in test → Mentally delete the feature being tested — does the test still pass? If yes → tautological test
-
-**Common AI reviewer false-positive patterns**:
-1. **Trust boundary confusion**: Treating internal data (bundled JSON manifests) as untrusted external input
-2. **Ignoring design comments**: Flagging intentional behavior documented in code comments as bugs
-3. **Variable misreading**: Not tracing a variable to its actual definition (e.g., Map keyed by path vs name)
-
-**Verification rule**: Every CRITICAL/WARNING finding must be verified against the actual code before prioritizing. Budget ~35% false-positive rate for AI reviews.
+| 文档 | 适用时机 |
+|---|---|
+| [Code Reuse Thinking Guide](./code-reuse-thinking-guide.md) | 新增工具函数、跨端共享逻辑、发现多处复制或想拆接口前 |
+| [Cross-Layer Thinking Guide](./cross-layer-thinking-guide.md) | 改动横跨 DB / Service / Xray / Agent / HTTP / 前端 / Mock 时 |
 
 ---
 
-## Pre-Modification Rule (CRITICAL)
+## 2. 改前必做三问（历史返工复盘防线）
 
-> **Before changing ANY value, ALWAYS search first!**
-
-```bash
-# Search for the value you're about to change
-grep -r "value_to_change" .
-```
-
-This single habit prevents most "forgot to update X" bugs.
+1. **改前先 `rg` 全仓搜索**：修改任何常量、字段名、超时/心跳窗口或默认文案前，先全仓检索全部出现位置（后端、Agent、前端、Mock、安装脚本），杜绝“改了一端漏了另一端”。
+2. **新增资源/上下文先定三件套**：引入新的跨模块实体或导航范围前，必须先写清：① **作用域边界**（Global vs Master vs Node-Scoped）、② **删除与级联预检闭环**、③ **缓存失效与 `mock/` 同步清单**。
+3. **验证 AI 审查结论先核源码**：审查意见宣称安全漏洞、行为变更或测试缺口时，必须对照真实源码与数据信任边界核实，避免盲改。
 
 ---
 
-## How to Use This Directory
+## 3. 3-Pass 合并前审查门禁（`trellis-check`）
 
-1. **Before coding**: Skim the relevant thinking guide
-2. **During coding**: If something feels repetitive or complex, check the guides
-3. **After bugs**: Add new insights to the relevant guide (learn from mistakes)
-
----
-
-## Contributing
-
-Found a new "didn't think of that" moment? Add it to the relevant guide.
-
----
-
-**Core Principle**: 30 minutes of thinking saves 3 hours of debugging.
+- **Pass 1 — 正确性与测试真实性**：覆盖边界/空值/显式错误传播；测试须终端实跑通过，禁弱化断言，修 Bug 坚持 Fail-repro First。
+- **Pass 2 — 并发与安全红线**：共享状态加锁过 `-race`，检查 goroutine/Body/Timer 释放，确认零真实 IP/域名/Token/私钥泄漏。
+- **Pass 3 — 契约一致性与 KISS**：核对 `.trellis/spec/` 与 PRD 契约；剔除单实现 interface、空转包装与过度抽象；非功能性 Nit 单次评审 ≤ 5 条。

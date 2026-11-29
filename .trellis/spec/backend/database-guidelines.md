@@ -1,55 +1,33 @@
 # Database Guidelines
 
-> 纯 Go SQLite 持久化、并发控制与 GORM 规范
+> 纯 Go SQLite 持久化选型、并发写串行化与数据生命周期契约（实现见 `internal/adapter/repository/`）。
 
 ---
 
-## 核心技术选型
+## 1. SQLite 配置与初始化不变量
 
-- **驱动**：`github.com/glebarez/sqlite`（纯 Go 实现，无 CGO 依赖，保证跨平台一键打包）；
-  初始化位于 `internal/adapter/repository/sqlite_db.go:28`。
-- **连接字符串**（`sqlite_db.go:27`）：必须携带五个核心 pragma：
-  ```
-  {dbPath}?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)
-  ```
-- **连接池**（`sqlite_db.go:37-38`）：
-  - `sqlDB.SetMaxOpenConns(1)` 串行排队写入，杜绝 SQLite `database is locked` 异常；
-  - `sqlDB.SetMaxIdleConns(1)` 保持单连接空闲复用；
-  - 配合 WAL 模式，读操作在其它线程/进程中完全并发无锁。
-- **GORM 日志**：`gormlogger.Default.LogMode(gormlogger.Silent)`（`sqlite_db.go:29`），
-  ORM 层不打印 SQL，面板自身日志走 `log/slog`（见 logging-guidelines.md）。
-- **自动迁移**：`db.AutoMigrate(...)`（`sqlite_db.go:42-51`）集中列出全部领域模型，
-  新增持久化模型必须在此登记。
-- **初始管理员**：库为空时不再写死 `admin123`（`sqlite_db.go`）：优先使用环境变量 `PANEL_INIT_PASSWORD`；未设置时用 `crypto/rand` 生成 20 位 CSPRNG 随机密码写入 `0600` `<db_dir>/initial-password.txt`（`:memory:` 库跳过写盘，日志仅输出文件路径不打明文，且管理员首次 `ChangePassword` 后自动删除该文件）；数据库目录创建权限收紧为 `0700`，`bcrypt`/`db.Create` 错误必须显式传播。`AdminUser` 包含 `TokenVersion` 与 `LastTOTPStep`（均 `default:0` 零停机迁移）。
+- **纯 Go 无 CGO 驱动**：使用 `github.com/glebarez/sqlite` 保证跨平台零 CGO 构建；DSN 必须保留五个核心 pragma：`journal_mode(WAL)`、`busy_timeout(5000)`、`synchronous(NORMAL)`、`temp_store(MEMORY)`、`cache_size(-8000)`。
+- **单写连接池**：必须保持 `SetMaxOpenConns(1)` 与 `SetMaxIdleConns(1)`——进程内写入串行排队消除 `database is locked`，WAL 模式允许外部并发无锁读。
+- **日志与迁移**：GORM 使用 `gormlogger.Silent`（面板日志统一走 `log/slog`）；新增持久化模型必须在 `sqlite_db.go` 的 `db.AutoMigrate(...)` 登记。
+- **初始管理员与零停机字段**：空库严禁硬编码默认密码；优先读取 `PANEL_INIT_PASSWORD`，未设置时以 `crypto/rand` 生成 20 位密码写入 `0600 <db_dir>/initial-password.txt`（`:memory:` 跳过写盘，日志仅打文件路径不打明文，首次 `ChangePassword` 自动删除该文件）；DB 目录权限 `0700`。`AdminUser.TokenVersion` 与 `LastTOTPStep` 均设 `default:0` 支持无停机迁移。
 
 ---
 
-## GORM 研发规范
+## 2. GORM 读写与事务硬契约
 
-1. **流量字段保护更新**：
-   更新用户/入站普通资料时，必须显式排除上传/下载计数器，防止并发覆盖：
-   ```go
-   r.db.WithContext(ctx).Model(user).Omit("up_bytes", "down_bytes").Save(user).Error
-   ```
-   参考 `internal/adapter/repository/user_repo.go:30`、`internal/adapter/repository/inbound_repo.go:25`。
+1. **流量字段保护更新**：更新用户/入站基础资料必须 `Omit("up_bytes", "down_bytes")`（`inbound_repo.go` 视调用场景动态处理 `sub_exposed`），防止覆盖后台流量同步累加结果。
+2. **重置防冲正窗口**：用户流量重置后 6 秒内（`IsUserRecentlyReset`），定时流量同步必须跳过该用户的迟到统计增量，避免重置后被在途采样冲正回弹。
+3. **CAS 原子抢占**：提件码（Ticket）消费必须使用带条件 `UPDATE ... WHERE code = ? AND remaining_uses > 0 AND expires_at > ?` 扣减，严禁读-改-写非原子操作。
+4. **单事务批量流量同步**：定时同步统一走 `BatchSyncTraffic` 在单一原子事务中批量累加用户与入站增量，并按 `(user_email, date)` 唯一索引 `OnConflict` 分批写入每日日志（禁逐条开事务）。用户与入站各自独立核算，入站流量不自动归属用户（`BoundUserEmail` 仅向后兼容保留，不参与计费）。
 
-2. **原子条件抢占 (CAS)**：
-   提件码（Ticket）等高并发消费场景必须使用带条件的原子扣减：
-   ```go
-   r.db.WithContext(ctx).Model(&domain.Ticket{}).
-       Where("code = ? AND remaining_uses > 0 AND expires_at > ?", code, now).
-       Update("remaining_uses", gorm.Expr("remaining_uses - 1"))
-   ```
-   参考 `internal/adapter/repository/ticket_repo.go:38-39`。
+---
 
-3. **批量数据同步与原生用户/入站独立核算**：
-   定时任务同步多用户流量时，必须走仓储的 `BatchSyncTraffic`
-   （`internal/adapter/repository/user_repo.go`），
-   在**单一原子事务**中批量累加用户与入站增量，并基于复合唯一索引 `idx_user_email_date`（`user_email`, `date`）通过 GORM `clause.OnConflict`（`CreateInBatches(..., 200)`）原子累加每日流量日志，禁止逐用户执行 `SELECT + INSERT/UPDATE` 或循环单条开启独立事务。接口定义见 `internal/domain/repository.go`。
-   原生用户与入站各自独立核算用量，入站流量不自动复制或额外归属给用户，
-   杜绝同轮双计；遗留 `BoundUserEmail` 仅作向后兼容保留，不产生计费或核算效果。
+## 3. 表容量裁剪、级联删除与已知坑洞
 
-4. **高频历史表容量自裁剪与级联清理**：
-   - `audit_logs`、`config_snapshots`（原子写计数器定期保留最新 100 条）与 `traffic_logs`（`TrafficSyncJob` 每日低频触发 `PruneBefore` 保留最近 180 天）必须具备自动裁剪上界，防止小磁盘 VPS 上 `panel.db` 无限膨胀；
-   - 删除用户（`DeleteUser` / `BatchDelete`）确认成功后，必须同步清理关联 `tickets`（`DeleteByUserID`）与 `traffic_logs`（`DeleteByUser` 按 `user_id` 或 `user_email`），防止同名邮箱重建用户串用旧历史流量；
-   - 托管节点级联删除（`GORMNodeRepository.DeleteCascade`，`internal/adapter/repository/node_repo.go`）必须在单个事务内拒绝 `id == 0`（保护主控 Master）、原子删除关联 `inbounds`、`node_traffic_batches`、`node_traffic_dailies` 与节点本身，并**按逗号精确拆分为集合**过滤 `users.inbound_tags` / 兼容列 `inbound_tag`（严禁 `LIKE` 子串替换误伤同名包含前缀的 Tag，且仅定向 `Updates` 标签列以保护流量计数器）。
+- **容量自裁剪上界**：`audit_logs`（按写保留 3000 条）、`config_snapshots`（定期保留最新 100 条）、`node_traffic_batches`（由不依赖 `xrayManager` 的独立后台协程每日清理，保留 7 天幂等窗口）与 `traffic_logs`（保留 180 天）均需受控裁剪，防小磁盘 VPS 膨胀。
+- **节点删除语义区分（`node_repo.go`）**：
+  - `Delete`（`DELETE /admin/nodes/:id` 默认）：校验无关联入站（否则 `409`），单事务清理 `node_traffic_batches`、`node_traffic_dailies` 与 `nodes` 主记录；
+  - `DeleteCascade`（`?action=cascade`）：单事务拒绝 `id == 0`（保护 Master），原子删除节点及其入站、批次与日表，并**按逗号精确拆分集合**过滤 `users.inbound_tags` / `inbound_tag`（严禁 `LIKE` 子串替换误伤同名包含前缀的 Tag，且只定向更新标签列以保护流量计数器）。
+- **已知隐形坑洞（源码现状，修改或运维需注意）**：
+  - **`traffic_logs` 纯控制面裁剪盲区**：`TrafficSyncJob.pruneOldTrafficLogsIfNeeded`（180 天裁剪）目前仍在 `syncOnce` 末尾调用；若 Master 不运行本地 Xray（`xrayManager == nil` 或 `QueryTrafficStats` 报错早退），`node_traffic_batches` 照常清理但 `traffic_logs` 不会被裁剪。
+  - **用户孤儿数据 best-effort 清理**：`UserService.DeleteUser` / `BatchDelete` 清理关联 `tickets` 与 `traffic_logs`（防同名邮箱重建串用历史流量）位于主删除事务外，失败仅打 `Warn` 不回滚删除。

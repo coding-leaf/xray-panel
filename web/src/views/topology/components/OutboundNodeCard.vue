@@ -110,16 +110,17 @@ import { matchManagedNodeForOutbound, type TopologyNode } from '../types'
 
 interface Props {
   node: TopologyNode
+  nodeId?: number
   isActive?: boolean
   isDimmed?: boolean
 }
 
 const props = defineProps<Props>()
 
-const { activeNodeId, nodesList } = useActiveNode()
+const { nodesList } = useActiveNode()
 
 const matchedManagedNode = computed(() =>
-  matchManagedNodeForOutbound(props.node.raw, nodesList.value, activeNodeId.value)
+  matchManagedNodeForOutbound(props.node.raw, nodesList.value, props.nodeId ?? 0)
 )
 
 defineEmits<{

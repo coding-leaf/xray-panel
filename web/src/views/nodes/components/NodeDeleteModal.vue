@@ -60,10 +60,7 @@
         </div>
 
         <!-- 1B. Bound Inbounds Section -->
-        <div
-          v-else
-          class="rounded-lg border border-rose-500/30 bg-rose-500/5 p-3.5 space-y-3"
-        >
+        <div v-else class="rounded-lg border border-rose-500/30 bg-rose-500/5 p-3.5 space-y-3">
           <div class="flex flex-wrap items-start justify-between gap-2">
             <div class="space-y-0.5 min-w-0">
               <div class="font-semibold text-rose-200 flex items-center gap-1.5">
@@ -71,7 +68,7 @@
                 <span>检测到 {{ boundInbounds.length }} 条关联入站</span>
               </div>
               <p class="text-[11px] text-rose-200/80">
-                普通删除将被拒绝。您可以前往入站页手动处理，或在下方二次确认后执行一键级联删除。
+                普通删除将被拒绝。您可以前往该节点工作台入站页手动处理，或在下方二次确认后执行一键级联删除。
               </p>
             </div>
             <Button
@@ -117,11 +114,7 @@
                   >
                     {{ item.subExposed ? '公开订阅' : '仅内部中转' }}
                   </Badge>
-                  <Badge
-                    v-if="!item.enabled"
-                    variant="secondary"
-                    class="text-[10px] px-1.5 py-0"
-                  >
+                  <Badge v-if="!item.enabled" variant="secondary" class="text-[10px] px-1.5 py-0">
                     已停用
                   </Badge>
                 </div>
@@ -142,7 +135,9 @@
                 中转断流预警：{{ referencingOutbounds.length }} 条本机中转出站指向此节点
               </div>
               <p class="text-[11px] text-amber-200/85 leading-relaxed">
-                以下主控 Master 出站的目标地址匹配该节点 Host（{{ node.host }}）。删除节点后相关转发链路可能中断，请及时调整或清理对应出站规则。
+                以下主控 Master 出站的目标地址匹配该节点 Host（{{
+                  node.host
+                }}）。删除节点后相关转发链路可能中断，请及时调整或清理对应出站规则。
               </p>
             </div>
           </div>
@@ -184,7 +179,8 @@
             </Badge>
           </div>
           <p class="text-[11px] text-muted-foreground leading-relaxed">
-            该节点维护了独立的自定义配置，删除节点后这些配置将被永久清除且不会自动迁移回主控 Master。
+            该节点维护了独立的自定义配置，删除节点后这些配置将被永久清除且不会自动迁移回主控
+            Master。
           </p>
         </div>
 
@@ -365,7 +361,7 @@ const goToNodeInbounds = () => {
   if (!props.node || deleting.value) return
   const targetId = props.node.id
   emit('update:modelValue', false)
-  router.push({ path: '/inbounds', query: { nodeId: String(targetId) } })
+  router.push({ path: `/nodes/${targetId}`, query: { tab: 'inbounds' } })
 }
 
 const handleConfirmDelete = async () => {

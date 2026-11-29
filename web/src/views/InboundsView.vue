@@ -4,7 +4,7 @@
     <div
       class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-border/60"
     >
-      <div>
+      <div v-if="!isEmbedded">
         <div class="flex items-center gap-2 flex-wrap">
           <h1 class="text-lg font-semibold text-foreground tracking-tight">入站网关 (Inbounds)</h1>
           <Badge variant="outline" class="text-[10px]">
@@ -31,6 +31,7 @@
               }}
             </span>
             <button
+              v-if="!isNodeLocked"
               type="button"
               @click="resetNodeFilter"
               class="text-sky-400 hover:text-sky-300 underline"
@@ -42,6 +43,9 @@
         <p class="text-xs text-muted-foreground mt-0.5">
           管理 Xray 入站代理节点，支持 VLESS REALITY 伪装巡检与单端口多出口分流
         </p>
+      </div>
+      <div v-else class="flex items-center gap-2 flex-wrap">
+        <Badge variant="outline" class="text-[10px]"> {{ filteredInbounds.length }} 个入站 </Badge>
       </div>
 
       <!-- Action Buttons -->
@@ -79,6 +83,7 @@
 
         <!-- Node Filter Dropdown -->
         <select
+          v-if="!isNodeLocked"
           v-model="nodeFilter"
           @change="onNodeFilterChange"
           aria-label="按归属节点筛选"
@@ -174,6 +179,18 @@ const InboundFormDrawer = defineAsyncComponent(
   () => import('./inbounds/components/InboundFormDrawer.vue')
 )
 
+const props = defineProps<{
+  nodeId?: number
+  embedded?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'inbounds-changed'): void
+}>()
+
+const isNodeLocked = computed(() => props.nodeId !== undefined)
+const isEmbedded = computed(() => Boolean(props.embedded || props.nodeId !== undefined))
+
 const route = useRoute()
 const router = useRouter()
 const showInspectorDrawer = ref(false)
@@ -182,7 +199,6 @@ const selectedInbound = ref<InboundItem | null>(null)
 const isEditing = ref(false)
 
 const {
-  activeNodeId,
   inbounds,
   usersList,
   nodesList,
@@ -202,9 +218,10 @@ const {
   deleteInbound,
 } = useInboundList()
 
-const createDefaultNodeId = computed(() =>
-  typeof nodeFilter.value === 'number' ? nodeFilter.value : activeNodeId.value
-)
+const createDefaultNodeId = computed(() => {
+  if (props.nodeId !== undefined) return props.nodeId
+  return typeof nodeFilter.value === 'number' ? nodeFilter.value : 0
+})
 
 const parseNodeIdQuery = (raw: unknown): 'all' | number | null => {
   const val = Array.isArray(raw) ? raw[0] : raw
@@ -222,6 +239,7 @@ const parseNodeIdQuery = (raw: unknown): 'all' | number | null => {
 }
 
 const syncNodeFilterToRoute = () => {
+  if (isNodeLocked.value) return
   const nextQuery = { ...route.query }
   if (nodeFilter.value === 'all') {
     delete nextQuery.nodeId
@@ -236,6 +254,7 @@ const onNodeFilterChange = () => {
 }
 
 const resetNodeFilter = () => {
+  if (isNodeLocked.value) return
   nodeFilter.value = 'all'
   syncNodeFilterToRoute()
 }
@@ -248,11 +267,11 @@ const inspectInbound = (inb: InboundItem) => {
 const viewLogs = (inb: InboundItem) => {
   const targetNodeId = Number(inb.nodeId || 0)
   router.push({
-    path: '/logs',
+    path: `/nodes/${targetNodeId}`,
     query: {
+      tab: 'logs',
       type: 'access',
       inbound: inb.tag,
-      nodeId: String(targetNodeId),
     },
   })
 }
@@ -275,9 +294,12 @@ const editInbound = (inb: InboundItem) => {
 
 const handleDelete = async (id: number) => {
   const success = await deleteInbound(id)
-  if (success && selectedInbound.value?.id === id) {
-    showInspectorDrawer.value = false
-    selectedInbound.value = null
+  if (success) {
+    if (selectedInbound.value?.id === id) {
+      showInspectorDrawer.value = false
+      selectedInbound.value = null
+    }
+    emit('inbounds-changed')
   }
 }
 
@@ -287,13 +309,16 @@ const onSaved = async () => {
   if (selectedInbound.value) {
     selectedInbound.value = inbounds.value.find((i) => i.id === selectedInbound.value?.id) || null
   }
+  emit('inbounds-changed')
 }
 
 const checkRouteQuery = () => {
   const editQuery = route.query.edit as string
   if (editQuery && inbounds.value.length > 0) {
     const target = inbounds.value.find(
-      (ib) => ib.tag === editQuery || String(ib.id) === String(editQuery)
+      (ib) =>
+        (props.nodeId === undefined || Number(ib.nodeId || 0) === props.nodeId) &&
+        (ib.tag === editQuery || String(ib.id) === String(editQuery))
     )
     if (target) {
       editInbound(target)
@@ -311,8 +336,25 @@ onMounted(async () => {
 })
 
 watch(
+  () => props.nodeId,
+  (nextNodeId) => {
+    if (nextNodeId !== undefined) {
+      nodeFilter.value = nextNodeId
+      showInspectorDrawer.value = false
+      selectedInbound.value = null
+      void fetchOutboundsForNode(nextNodeId)
+    } else {
+      const parsed = parseNodeIdQuery(route.query.nodeId)
+      nodeFilter.value = parsed !== null ? parsed : 'all'
+    }
+  },
+  { immediate: true }
+)
+
+watch(
   () => route.query.nodeId,
   (rawNodeId, oldRawNodeId) => {
+    if (props.nodeId !== undefined) return
     const parsed = parseNodeIdQuery(rawNodeId)
     if (parsed !== null) {
       nodeFilter.value = parsed
@@ -329,9 +371,4 @@ watch(
     checkRouteQuery()
   }
 )
-
-watch(activeNodeId, () => {
-  showInspectorDrawer.value = false
-  selectedInbound.value = null
-})
 </script>

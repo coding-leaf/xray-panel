@@ -69,16 +69,23 @@
                 >
                   #{{ inb.routeId }}
                 </span>
-                <Badge
-                  v-if="(inb.nodeId || 0) > 0"
-                  variant="outline"
-                  class="text-[10px] border-cyan-500/30 bg-cyan-500/10 text-cyan-300"
+                <button
+                  type="button"
+                  @click.stop="goToNodeWorkbench(inb.nodeId)"
+                  :title="`前往节点工作台 (#${Number(inb.nodeId || 0)})`"
+                  class="inline-flex items-center rounded-md cursor-pointer hover:opacity-80 transition-opacity focus:outline-none focus:ring-1 focus:ring-ring"
                 >
-                  {{ getNodeBadgeLabel(inb.nodeId) }}
-                </Badge>
-                <Badge v-else variant="secondary" class="text-[10px]">
-                  {{ getNodeBadgeLabel(inb.nodeId) }}
-                </Badge>
+                  <Badge
+                    v-if="(inb.nodeId || 0) > 0"
+                    variant="outline"
+                    class="text-[10px] border-cyan-500/30 bg-cyan-500/10 text-cyan-300"
+                  >
+                    {{ getNodeBadgeLabel(inb.nodeId) }}
+                  </Badge>
+                  <Badge v-else variant="secondary" class="text-[10px]">
+                    {{ getNodeBadgeLabel(inb.nodeId) }}
+                  </Badge>
+                </button>
                 <Badge v-if="inb.subExposed === false" variant="secondary" class="text-[10px]">
                   仅内部中转
                 </Badge>
@@ -301,16 +308,23 @@
             <Badge :variant="getProtocolBadgeVariant(inb.protocol)" class="shrink-0 text-[10px]">
               {{ inb.protocol?.toUpperCase() }}
             </Badge>
-            <Badge
-              v-if="(inb.nodeId || 0) > 0"
-              variant="outline"
-              class="shrink-0 text-[10px] border-cyan-500/30 bg-cyan-500/10 text-cyan-300"
+            <button
+              type="button"
+              @click.stop="goToNodeWorkbench(inb.nodeId)"
+              :title="`前往节点工作台 (#${Number(inb.nodeId || 0)})`"
+              class="inline-flex items-center shrink-0 rounded-md cursor-pointer hover:opacity-80 transition-opacity focus:outline-none focus:ring-1 focus:ring-ring"
             >
-              {{ getNodeBadgeLabel(inb.nodeId) }}
-            </Badge>
-            <Badge v-else variant="secondary" class="shrink-0 text-[10px]">
-              {{ getNodeBadgeLabel(inb.nodeId) }}
-            </Badge>
+              <Badge
+                v-if="(inb.nodeId || 0) > 0"
+                variant="outline"
+                class="text-[10px] border-cyan-500/30 bg-cyan-500/10 text-cyan-300"
+              >
+                {{ getNodeBadgeLabel(inb.nodeId) }}
+              </Badge>
+              <Badge v-else variant="secondary" class="text-[10px]">
+                {{ getNodeBadgeLabel(inb.nodeId) }}
+              </Badge>
+            </button>
             <Badge v-if="inb.subExposed === false" variant="secondary" class="shrink-0 text-[10px]">
               仅内部中转
             </Badge>
@@ -477,6 +491,7 @@
 </template>
 
 <script setup lang="ts">
+import { useRouter } from 'vue-router'
 import { Radio } from 'lucide-vue-next'
 import Badge from '../../../components/ui/Badge.vue'
 import Button from '../../../components/ui/Button.vue'
@@ -512,6 +527,13 @@ const emit = defineEmits<{
   (e: 'delete', id: number): void
   (e: 'logs', inb: InboundItem): void
 }>()
+
+const router = useRouter()
+
+const goToNodeWorkbench = (nodeId?: number) => {
+  const targetId = Number(nodeId || 0)
+  router.push(`/nodes/${targetId}`)
+}
 
 const getDisplayName = (inb: InboundItem) => {
   return inb.remark?.trim() || inb.tag

@@ -78,20 +78,23 @@
 
 ---
 
-## 多节点作用域路由、单一节点状态源与运维抽屉规范 (Multi-Node Scoping & Store Invariants)
+## 多节点工作台、6 入口路由收敛与单一节点数据源规范 (Multi-Node Workbench & Store Invariants)
 
-- **路由作用域显式声明 (`web/src/router/index.ts` & `App.vue`)**：
-  - 全站路由必须在 `meta.nodeScoped` 显式区分 **Node-Scoped 页**（`/inbounds`、`/outbounds`、`/routing`、`/topology`、`/logs`、`/dns`、`/config` -> `true`）与 **Global / Master 页**（`/`、`/users`、`/nodes`、`/settings`、`/login`、`/portal` -> `false`）；
-  - 仅在 `meta.nodeScoped === true` 时渲染可交互全局节点切换器 `<select>`；Global 页仅展示紧凑只读「全局视图 / 主控 Master」徽标；
-  - 当处于 `isNodeScopedRoute && isRemoteNode` 时，顶栏/侧栏“重启核心”按钮必须置灰禁用并提示“远端节点通过配置下发自动热重载”，核心状态胶囊切换展示当前远端节点在线与配置同步状态，严禁误重启本机 Master；
-  - 跨页跳转 `/logs`（`TopologyView`、`InboundsView`、`NodeOpsDrawer` 等）必须携带 `nodeId` query，**严禁调用 `setActiveNode()` 覆盖全局 `localStorage` 中的 `activeNodeId`**；`LogsView` 优先以路由 `?nodeId=` 作为页内局部 `effectiveNodeId` 渲染并在远端模式下保留「面板审计日志」Tab 与 `?inbound=` 预填；
-  - `InboundsView` 默认以全节点平铺（`nodeFilter = 'all'`）展示全站入站并支持显式节点筛选与 `?nodeId=` 直达；打开新建/编辑抽屉时必须按目标入站 `nodeId` 刷新 `availableOutbounds`，防止跨节点编辑时 `SubRoute` 下拉展示过期出站。
-- **单一节点数据源与共享 Promise 合并安全 (`useActiveNode.ts` & `useNodes.ts`)**：
-  - 全站节点列表统一由模块级 `useActiveNode()` 维护单一 `nodesList` 与引用计数轮询（`startListPolling`/`stopListPolling`），禁止在页面 composable（如 `useNodes.ts`）中另建平行 `nodes` ref 或独立轮询定时器；
+- **6 入口侧边栏收敛与旧路由平滑重定向 (`web/src/router/index.ts` & `App.vue`)**：
+  - 全站一级导航收敛为 6 项：`运行监控 (/)`、`节点工作台 (/nodes` 及 `/nodes/:id)`、`入站总览 (/inbounds)`、`用户与订阅 (/users)`、`线路与拓扑 (/topology)`、`系统与审计 (/settings)`（移动端底部 4 项：`监控 /`、`节点 /nodes`、`入站 /inbounds`、`用户 /users`）；
+  - 彻底移除全局顶栏 `activeNodeId` `<select>` 切换器与 `meta.nodeScoped` 分支；顶栏统一展示当前页标题、Master 核心运行状态与刷新/重启快捷按钮；
+  - 旧路由 `/outbounds`、`/routing`、`/dns`、`/config`、`/logs` 由路由表自动重定向至 `/nodes/${nodeId ?? 0}?tab=...`（`/logs?type=audit` 重定向至 `/settings?tab=audit`）并透传 `edit`/`action`/`create`/`type`/`inbound` 等其余 query 参数；
+  - 严禁业务视图或子组件消费已废弃的全局 `activeNodeId` 或调用 `setActiveNode()` 污染全局状态；`useActiveNode.ts` 仅作为全站唯一 `nodesList` 数据源与引用计数轮询（`startListPolling`/`stopListPolling`、`loadNodes`、`refreshNodesNow`），去除 `localStorage` 持久化。
+- **统一节点矩阵与 7-Tab 节点工作台 (`NodesView.vue`, `NodeWorkbenchView.vue`, `NodeDeleteModal.vue`)**：
+  - `NodesView.vue` 桌面表格与移动卡片顶部固定置顶「本机 Master (`#0`)」，点击任意节点（含 Master）直达 `/nodes/:id` 工作台（点击入站数直达 `/nodes/:id?tab=inbounds`）；冗余 `NodeOpsDrawer` 已由全页工作台取代下线；
+  - `NodeWorkbenchView.vue` (`/nodes/:id`) 顶部提供快速节点切换器（Master 0 + 远端节点，切换保持当前 Tab），内聚 7 个由 `?tab=` 驱动的 Tab：`overview`（Master 核心状态 / 远端心跳、配额、离线网卡说明与远程 GeoData 轮询）、`inbounds`、`outbounds`、`routing`、`dns`、`config`、`logs`；离开工作台与切节点必须清理轮询定时器并递增单调序号；
+  - 托管节点删除统一通过 `NodeDeleteModal.vue` 先查 `GET /admin/nodes/:id/dependencies` 展示关联入站、中转断流预警与独立配置清空提示，支持直达 `/nodes/:id?tab=inbounds` 或二次勾选确认后执行 `DELETE /admin/nodes/:id?action=cascade`。
+- **子视图统一嵌入 Props 契约与审计日志独立 (`Inbounds/Outbounds/Routing/DNS/Config/LogsView`, `AuditLogsPanel.vue`, `SettingsView.vue`)**：
+  - 6 个工作台嵌入视图统一支持可选 Props `defineProps<{ nodeId?: number; embedded?: boolean }>()`（`InboundsView` 额外发出 `@inbounds-changed`），响应 `nodeId` 变化即时重载，在 `embedded` 模式下精简重复页头且严禁调用 `router.push/replace` 冲刷工作台 `?tab=` 参数；
+  - `InboundsView` 独立访问（`/inbounds`）默认全节点平铺（`nodeFilter = 'all'`），打开新建/编辑抽屉时按目标入站 `nodeId` 刷新 `availableOutbounds`；节点徽标点击直达 `/nodes/:id`；
+  - 面板全局操作审计日志抽离为独立组件 `web/src/views/logs/components/AuditLogsPanel.vue`，挂入 `SettingsView.vue` 的「操作审计日志」Tab（`?tab=audit` 时隐藏顶部保存按钮）；
+  - `DashboardView.vue` 在 KPI 卡片与吞吐区之间展示全集群（Master + 远端）节点健康与流量摘要卡片；`TopologyView.vue` 使用页内本地 `selectedNodeId` 节点选择器，并通过 `:node-id` 透传给 `TopologyCanvas -> OutboundNodeCard` 与 `TopologyPoolsView`；
+  - 远端节点的 `OutboundsView` / `RoutingView` / `DNSView` 顶部须明示「远端节点独立配置，不继承主控 Master」；本机 Master GeoData 维护固定置于 `SettingsView.vue` ① 区紧邻 `xray_geodata_dir` 处。
+- **单一节点数据源与共享 Promise 合并安全 (`useActiveNode.ts`)**：
   - 共享 `inflightLoad` 合并并发请求时，内部 Promise 必须始终 resolve 为结构化结果 `{ list, err, failed }`，仅在调用方显式传入 `{ rethrow: true }` 时于外层抛出异常，严禁将带 throw 语义的 Promise 暴露给非捕获调用方引发 Unhandled Promise Rejection；
   - 节点在线心跳文案必须与后端 `180s` 判定窗口保持一致（`在线心跳 (180s 内)`）。
-- **节点运维聚合、依赖删节点与 GeoData 边界 (`NodeOpsDrawer.vue`, `NodeDeleteModal.vue`, `SettingsView.vue`, `RoutingView.vue`)**：
-  - 远端节点高频排障与入站管理（状态与配额、关联入站增删改、100 行快速日志、编译 JSON 预览、远端 GeoData 更新与安装脚本/Token）聚合于 `NodesView` 的 5-Tab `NodeOpsDrawer.vue`（基于通用 `Drawer.vue`），抽屉关闭、切换 `node.id` 与 `onUnmounted` 必须清理所有轮询定时器并递增单调序号；
-  - 托管节点删除统一通过 `NodeDeleteModal.vue` 先查 `GET /admin/nodes/:id/dependencies` 展示关联入站、中转断流预警与独立配置清空提示，存在关联入站时支持跳转 `/inbounds?nodeId=` 处理或二次勾选确认后执行 `DELETE /admin/nodes/:id?action=cascade`；
-  - `RoutingView.vue` 保持纯粹路由规则编排（不含 GeoData 卡片）；本机 Master GeoData 维护固定置于 `SettingsView.vue` ① 区紧邻 `xray_geodata_dir` 处；
-  - 远端节点的 `OutboundsView` / `RoutingView` / `DNSView` 顶部须明示「远端节点独立配置，不继承主控 Master」；节点配额表单与运维抽屉须明示离线物理网卡兜底流量口径（离线期间可能包含宿主机非 Xray 流量）。

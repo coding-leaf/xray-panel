@@ -6,7 +6,9 @@
     >
       <div>
         <div class="flex items-center gap-2 flex-wrap">
-          <h1 class="text-lg font-semibold text-foreground tracking-tight">Xray 原始配置管理</h1>
+          <h1 v-if="!props.embedded" class="text-lg font-semibold text-foreground tracking-tight">
+            Xray 原始配置管理
+          </h1>
           <span
             class="px-2 py-0.5 rounded text-[10px] font-mono bg-neutral-900 border border-border text-cyan-400"
           >
@@ -16,10 +18,14 @@
             v-if="isReadOnly"
             class="px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 border border-sky-500/30 text-sky-300"
           >
-            只读编译预览 · {{ activeNode?.name || `#${activeNodeId}` }}
+            {{
+              props.embedded
+                ? '只读编译预览'
+                : `只读编译预览 · ${effectiveNode?.name || `#${effectiveNodeId}`}`
+            }}
           </span>
         </div>
-        <p class="text-xs text-muted-foreground mt-0.5">
+        <p v-if="!props.embedded" class="text-xs text-muted-foreground mt-0.5">
           {{
             isReadOnly
               ? '展示远端节点动态编译生成的 config.json 预览；如需调整配置，请前往入站网关、出站出口、路由分流或 DNS 设置'
@@ -75,7 +81,7 @@
       <Lock class="w-4 h-4 text-sky-400 mt-0.5 shrink-0" />
       <div class="space-y-0.5">
         <p class="font-semibold">
-          远端节点只读编译预览（{{ activeNode?.name || `节点 #${activeNodeId}` }}）
+          远端节点只读编译预览（{{ effectiveNode?.name || `节点 #${effectiveNodeId}` }}）
         </p>
         <p class="text-[11px] text-sky-200/80">
           该配置由 Master 根据该节点的入站、出站、路由、DNS 与自动中转凭据实时编译生成，并通过 Agent
@@ -197,7 +203,19 @@ import { formatDateTime as formatDate } from '../utils/format'
 import api from '../api'
 import { useActiveNode } from '../composables/useActiveNode'
 
-const { activeNodeId, activeNode, isRemoteNode } = useActiveNode()
+const props = defineProps<{
+  nodeId?: number
+  embedded?: boolean
+}>()
+
+const { nodesList } = useActiveNode()
+const effectiveNodeId = computed(() => (props.nodeId !== undefined ? props.nodeId : 0))
+const effectiveNode = computed(() =>
+  effectiveNodeId.value > 0
+    ? (nodesList.value.find((n) => n.id === effectiveNodeId.value) ?? null)
+    : null
+)
+const isEffectiveRemoteNode = computed(() => effectiveNodeId.value > 0)
 
 const rawContent = ref('')
 const validating = ref(false)
@@ -207,14 +225,14 @@ const testResult = ref<any>(null)
 const remoteReadOnlyFlag = ref(false)
 let fetchConfigSeq = 0
 
-const isReadOnly = computed(() => isRemoteNode.value || remoteReadOnlyFlag.value)
+const isReadOnly = computed(() => isEffectiveRemoteNode.value || remoteReadOnlyFlag.value)
 
 const showSnapshots = ref(false)
 const snapshots = ref<any[]>([])
 
 const fetchRawConfig = async () => {
   const seq = ++fetchConfigSeq
-  const nodeId = activeNodeId.value
+  const nodeId = effectiveNodeId.value
   try {
     const res: any = await api.get(`/config/raw?nodeId=${nodeId}`)
     if (seq !== fetchConfigSeq) return
@@ -311,9 +329,10 @@ const saveConfig = async () => {
   }
 }
 
-watch(activeNodeId, () => {
+watch(effectiveNodeId, () => {
   testResult.value = null
   showSnapshots.value = false
+  remoteReadOnlyFlag.value = false
   fetchRawConfig()
 })
 

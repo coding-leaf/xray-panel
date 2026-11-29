@@ -6,27 +6,27 @@
     >
       <div>
         <div class="flex items-center gap-2 flex-wrap">
-          <h1 class="text-lg font-semibold text-foreground tracking-tight">
+          <h1 v-if="!props.embedded" class="text-lg font-semibold text-foreground tracking-tight">
             路由与分流策略 (Routing)
           </h1>
           <Badge variant="outline" class="text-[10px]">
             {{ routingConfig.rules?.length || 0 }} 条规则
           </Badge>
           <span
-            v-if="isRemoteNode"
+            v-if="isEffectiveRemoteNode && !props.embedded"
             class="px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-300 border border-sky-500/30"
           >
-            远程节点：{{ activeNode?.name || `#${activeNodeId}` }}
+            远程节点：{{ effectiveNode?.name || `#${effectiveNodeId}` }}
           </span>
           <span
             class="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/20"
           >
-            {{ isRemoteNode ? '保存后同步至远端节点' : '修改自动重启核心生效' }}
+            {{ isEffectiveRemoteNode ? '保存后同步至远端节点' : '修改自动重启核心生效' }}
           </span>
         </div>
-        <p class="text-xs text-muted-foreground mt-0.5">
+        <p v-if="!props.embedded" class="text-xs text-muted-foreground mt-0.5">
           {{
-            isRemoteNode
+            isEffectiveRemoteNode
               ? '管理远端节点路由规则与目标出站，保存校验通过后将在下次心跳同步生效'
               : '自上而下优先匹配分流规则，出站与入站标签动态绑定，保存落盘后自动全量重启核心生效'
           }}
@@ -48,14 +48,16 @@
 
     <!-- Remote Node Context Banner -->
     <div
-      v-if="isRemoteNode"
+      v-if="isEffectiveRemoteNode"
       class="px-3 py-2 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
     >
       <div class="flex items-center gap-2 font-mono">
         <Server class="w-3.5 h-3.5 text-sky-400 shrink-0" />
         <span>
-          当前托管远端节点：<strong>{{ activeNode?.name || `#${activeNodeId}` }}</strong>
-          <span v-if="activeNode?.region" class="text-sky-300/80"> ({{ activeNode.region }})</span>
+          当前托管远端节点：<strong>{{ effectiveNode?.name || `#${effectiveNodeId}` }}</strong>
+          <span v-if="effectiveNode?.region" class="text-sky-300/80">
+            ({{ effectiveNode.region }})</span
+          >
         </span>
       </div>
       <span class="text-[11px] text-amber-300/90 font-sans">
@@ -964,7 +966,16 @@
 
 <script setup lang="ts">
 import { ref, onMounted, computed, watch } from 'vue'
-import { Plus, Check, Edit3, Trash2, GripVertical, ArrowUp, ArrowDown, Server } from 'lucide-vue-next'
+import {
+  Plus,
+  Check,
+  Edit3,
+  Trash2,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
+  Server,
+} from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
 import Drawer from '../components/ui/Drawer.vue'
@@ -1017,7 +1028,19 @@ export interface RuleFormData {
   protocolStr: string
 }
 
-const { activeNodeId, activeNode, isRemoteNode, refreshNodesNow } = useActiveNode()
+const props = defineProps<{
+  nodeId?: number
+  embedded?: boolean
+}>()
+
+const { nodesList, refreshNodesNow } = useActiveNode()
+const effectiveNodeId = computed(() => (props.nodeId !== undefined ? props.nodeId : 0))
+const effectiveNode = computed(() =>
+  effectiveNodeId.value > 0
+    ? (nodesList.value.find((n) => n.id === effectiveNodeId.value) ?? null)
+    : null
+)
+const isEffectiveRemoteNode = computed(() => effectiveNodeId.value > 0)
 
 const routingConfig = ref<RoutingConfig>({
   domainStrategy: 'IPIfNonMatch',
@@ -1077,7 +1100,7 @@ let fetchDepSeq = 0
 
 const fetchAllDependencies = async () => {
   const seq = ++fetchDepSeq
-  const nodeQuery = `?nodeId=${activeNodeId.value}`
+  const nodeQuery = `?nodeId=${effectiveNodeId.value}`
   try {
     const [routeRes, inbRes, outRes]: any = await Promise.all([
       api.get(`/routing${nodeQuery}`),
@@ -1462,10 +1485,12 @@ const formatRuleSummary = (rule: any) => {
 const saveAllRouting = async () => {
   saving.value = true
   try {
-    await api.post(`/routing?nodeId=${activeNodeId.value}`, routingConfig.value)
-    toast.success(isRemoteNode.value ? '远端节点路由分流配置已保存' : '路由分流配置已保存并生效')
+    await api.post(`/routing?nodeId=${effectiveNodeId.value}`, routingConfig.value)
+    toast.success(
+      isEffectiveRemoteNode.value ? '远端节点路由分流配置已保存' : '路由分流配置已保存并生效'
+    )
     await fetchAllDependencies()
-    if (isRemoteNode.value) {
+    if (isEffectiveRemoteNode.value) {
       void refreshNodesNow()
     }
   } catch (err: any) {
@@ -1490,7 +1515,7 @@ const getOutboundBadgeVariant = (
   }
 }
 
-watch(activeNodeId, () => {
+watch(effectiveNodeId, () => {
   showRuleDrawer.value = false
   showPresetModal.value = false
   showReorderModal.value = false

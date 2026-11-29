@@ -47,7 +47,7 @@
               :to="item.path"
               class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors"
               :class="[
-                $route.path === item.path
+                isNavItemActive(item.path)
                   ? 'bg-muted text-foreground border border-border/60 shadow-xs'
                   : 'text-muted-foreground hover:text-foreground hover:bg-muted/40 border border-transparent',
               ]"
@@ -55,7 +55,7 @@
               <component
                 :is="item.icon"
                 class="w-3.5 h-3.5 shrink-0"
-                :class="$route.path === item.path ? 'text-foreground' : 'text-muted-foreground'"
+                :class="isNavItemActive(item.path) ? 'text-foreground' : 'text-muted-foreground'"
               />
               <span>{{ item.name }}</span>
             </router-link>
@@ -119,7 +119,7 @@
             </button>
           </div>
 
-          <!-- Xray / Remote Node Status -->
+          <!-- Master Core Status -->
           <div class="px-3 py-2">
             <div
               class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border text-xs font-mono"
@@ -133,8 +133,8 @@
               <button
                 type="button"
                 @click="restartCore"
-                :disabled="restarting || isRemoteScopedContext"
-                :title="isRemoteScopedContext ? REMOTE_RESTART_DISABLED_HINT : '重启 Xray 核心'"
+                :disabled="restarting"
+                title="重启本机 Master Xray 核心"
                 class="px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 hover:text-white text-[10px] border border-border shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {{ restarting ? '...' : '重启' }}
@@ -157,7 +157,7 @@
                 @click="isMobileDrawerOpen = false"
                 class="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition-colors"
                 :class="[
-                  $route.path === item.path
+                  isNavItemActive(item.path)
                     ? 'bg-muted text-foreground border border-border/60'
                     : 'text-muted-foreground hover:text-foreground hover:bg-muted/40',
                 ]"
@@ -165,7 +165,7 @@
                 <component
                   :is="item.icon"
                   class="w-3.5 h-3.5 shrink-0"
-                  :class="$route.path === item.path ? 'text-foreground' : 'text-muted-foreground'"
+                  :class="isNavItemActive(item.path) ? 'text-foreground' : 'text-muted-foreground'"
                 />
                 <span>{{ item.name }}</span>
               </router-link>
@@ -197,93 +197,19 @@
     <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
       <!-- Desktop Top Console Bar -->
       <header
-        class="h-12 bg-neutral-950 border-b border-border hidden md:flex items-center justify-between px-6 z-10 shrink-0"
+        class="h-12 bg-neutral-950 border-b border-border hidden md:flex items-center justify-between gap-4 px-6 z-10 shrink-0"
       >
         <!-- Breadcrumb -->
-        <div class="flex items-center gap-2">
-          <span class="text-[11px] text-muted-foreground font-mono">{{ currentSectionTitle }}</span>
-          <span class="text-neutral-600 text-xs">/</span>
-          <span class="text-xs font-medium text-foreground">{{ currentViewName }}</span>
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="text-[11px] text-muted-foreground font-mono shrink-0">{{
+            currentSectionTitle
+          }}</span>
+          <span class="text-neutral-600 text-xs shrink-0">/</span>
+          <span class="text-xs font-medium text-foreground truncate">{{ currentViewName }}</span>
         </div>
 
         <!-- Global Status Pill & Quick Controls -->
-        <div class="flex items-center gap-2.5">
-          <!-- Global Node Switcher (Node-Scoped Routes) / Read-Only Scope Badge (Global Routes) -->
-          <div v-if="isAuthenticated" class="flex items-center gap-1.5">
-            <template v-if="isNodeScopedRoute">
-              <div
-                class="flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-mono transition-colors"
-                :class="
-                  isRemoteNode
-                    ? 'bg-sky-500/10 border-sky-500/40 text-sky-300'
-                    : 'bg-neutral-900 border-border text-foreground'
-                "
-                :title="
-                  isRemoteNode
-                    ? `当前正在远程托管节点：${activeNodeLabel}`
-                    : '当前管理节点：本机 Master'
-                "
-              >
-                <span
-                  class="w-1.5 h-1.5 rounded-full shrink-0"
-                  :class="
-                    isRemoteNode
-                      ? activeNode?.online
-                        ? 'bg-emerald-400'
-                        : 'bg-amber-400'
-                      : 'bg-neutral-400'
-                  "
-                ></span>
-                <span
-                  v-if="isRemoteNode"
-                  class="px-1 py-0.2 rounded bg-sky-500/20 text-sky-200 border border-sky-500/30 text-[9px] tracking-wider shrink-0"
-                >
-                  远程托管
-                </span>
-                <select
-                  :value="activeNodeId"
-                  @change="onNodeSelectChange"
-                  aria-label="切换全局管理节点"
-                  class="bg-transparent text-xs font-mono focus:outline-none cursor-pointer pr-1 max-w-[210px]"
-                  :class="isRemoteNode ? 'text-sky-200 font-semibold' : 'text-foreground'"
-                >
-                  <option :value="0" class="bg-neutral-950 text-foreground">🖥 本机 Master</option>
-                  <option
-                    v-for="n in nodesList"
-                    :key="n.id"
-                    :value="n.id"
-                    class="bg-neutral-950 text-foreground"
-                  >
-                    {{ formatNodeOption(n) }}
-                  </option>
-                </select>
-              </div>
-
-              <!-- Remote Node Config Sync Tri-State Badge -->
-              <div
-                v-if="activeNodeSyncBadge"
-                class="flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-mono shrink-0"
-                :class="activeNodeSyncBadge.pillClass"
-                :title="activeNodeSyncBadge.title"
-              >
-                <span
-                  class="w-1.5 h-1.5 rounded-full shrink-0"
-                  :class="activeNodeSyncBadge.dotClass"
-                ></span>
-                <span>{{ activeNodeSyncBadge.label }}</span>
-              </div>
-            </template>
-
-            <div
-              v-else
-              class="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border bg-neutral-900/80 text-muted-foreground text-[11px] font-mono"
-              :title="globalScopeTitle"
-            >
-              <span class="w-1.5 h-1.5 rounded-full bg-neutral-400 shrink-0"></span>
-              <span>{{ globalScopeLabel }}</span>
-            </div>
-          </div>
-
+        <div class="flex items-center gap-2.5 shrink-0">
           <!-- Mock Demo Indicator -->
           <div
             v-if="isMock"
@@ -301,7 +227,7 @@
             </button>
           </div>
 
-          <!-- Master Core / Active Remote Node Status Badge -->
+          <!-- Master Core Status Badge -->
           <div
             class="flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono transition-colors"
             :class="statusPill.pillClass"
@@ -327,9 +253,9 @@
           <button
             type="button"
             @click="restartCore"
-            :disabled="restarting || isRemoteScopedContext"
+            :disabled="restarting"
             class="h-7 px-2.5 rounded-md bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/80 text-[11px] font-mono flex items-center gap-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            :title="isRemoteScopedContext ? REMOTE_RESTART_DISABLED_HINT : '重启 Xray 核心'"
+            title="重启本机 Master Xray 核心"
           >
             <Zap class="w-3 h-3 text-amber-400" />
             <span>{{ restarting ? '重启中...' : '重启核心' }}</span>
@@ -339,83 +265,22 @@
 
       <!-- Mobile Top Navbar -->
       <header
-        class="h-12 md:hidden bg-neutral-950 border-b border-border flex items-center justify-between px-3.5 z-10 shrink-0"
+        class="h-12 md:hidden bg-neutral-950 border-b border-border flex items-center justify-between gap-2 px-3.5 z-10 shrink-0"
       >
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 min-w-0">
           <button
             type="button"
             aria-label="展开导航菜单"
             @click="isMobileDrawerOpen = true"
-            class="p-1.5 rounded-md bg-muted text-muted-foreground hover:text-foreground border border-border"
+            class="p-1.5 rounded-md bg-muted text-muted-foreground hover:text-foreground border border-border shrink-0"
             title="展开导航菜单"
           >
             <Menu class="w-4 h-4" />
           </button>
-          <span class="font-medium text-xs text-foreground">{{ currentViewName }}</span>
+          <span class="font-medium text-xs text-foreground truncate">{{ currentViewName }}</span>
         </div>
 
-        <div class="flex items-center gap-1.5">
-          <!-- Mobile Global Node Switcher (Node-Scoped) / Read-Only Scope Badge (Global) -->
-          <div v-if="isAuthenticated" class="flex items-center gap-1">
-            <template v-if="isNodeScopedRoute">
-              <div
-                class="flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono transition-colors max-w-[118px]"
-                :class="
-                  isRemoteNode
-                    ? 'bg-sky-500/10 border-sky-500/40 text-sky-200'
-                    : 'bg-neutral-900 border-border text-foreground'
-                "
-              >
-                <span
-                  class="w-1.5 h-1.5 rounded-full shrink-0"
-                  :class="
-                    isRemoteNode
-                      ? activeNode?.online
-                        ? 'bg-emerald-400'
-                        : 'bg-amber-400'
-                      : 'bg-neutral-400'
-                  "
-                ></span>
-                <select
-                  :value="activeNodeId"
-                  @change="onNodeSelectChange"
-                  aria-label="切换管理节点"
-                  class="bg-transparent text-[10px] font-mono focus:outline-none cursor-pointer w-full truncate"
-                >
-                  <option :value="0" class="bg-neutral-950 text-foreground">🖥 本机 Master</option>
-                  <option
-                    v-for="n in nodesList"
-                    :key="n.id"
-                    :value="n.id"
-                    class="bg-neutral-950 text-foreground"
-                  >
-                    {{ formatNodeOption(n) }}
-                  </option>
-                </select>
-              </div>
-              <div
-                v-if="activeNodeSyncBadge"
-                class="flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono shrink-0"
-                :class="activeNodeSyncBadge.pillClass"
-                :title="activeNodeSyncBadge.title"
-              >
-                <span
-                  class="w-1.5 h-1.5 rounded-full shrink-0"
-                  :class="activeNodeSyncBadge.dotClass"
-                ></span>
-                <span class="hidden sm:inline">{{ activeNodeSyncBadge.label }}</span>
-              </div>
-            </template>
-            <div
-              v-else
-              class="flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-neutral-900/80 text-muted-foreground text-[10px] font-mono"
-              :title="globalScopeTitle"
-            >
-              <span class="w-1.5 h-1.5 rounded-full bg-neutral-400 shrink-0"></span>
-              <span>{{ globalScopeLabel }}</span>
-            </div>
-          </div>
-
+        <div class="flex items-center gap-1.5 shrink-0">
           <div
             class="flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono"
             :class="statusPill.pillClass"
@@ -429,9 +294,9 @@
             type="button"
             aria-label="重启核心"
             @click="restartCore"
-            :disabled="restarting || isRemoteScopedContext"
+            :disabled="restarting"
             class="p-1.5 rounded-md bg-muted text-muted-foreground border border-border text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-            :title="isRemoteScopedContext ? REMOTE_RESTART_DISABLED_HINT : '重启核心'"
+            title="重启本机 Master Xray 核心"
           >
             <Zap class="w-3.5 h-3.5" :class="{ 'animate-spin': restarting }" />
           </button>
@@ -460,7 +325,7 @@
           :to="item.path"
           class="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors px-3 py-1 rounded-md"
           :class="
-            $route.path === item.path
+            isNavItemActive(item.path)
               ? 'text-foreground font-semibold bg-muted'
               : 'text-muted-foreground hover:text-foreground'
           "
@@ -489,11 +354,6 @@ import {
   LayoutDashboard,
   Radio,
   Users,
-  FileCode2,
-  ScrollText,
-  Send,
-  Route as RouteIcon,
-  Globe,
   Settings,
   LogOut,
   Zap,
@@ -506,7 +366,6 @@ import {
 import ToastContainer from './components/ToastContainer.vue'
 import { toast } from './utils/toast'
 import api from './api'
-import { formatShortHash, getNodeSyncStatus, type NodeItem } from './api/nodes'
 import { useActiveNode } from './composables/useActiveNode'
 import { isMockMode, resetMockState } from './mock'
 import pkg from '../package.json'
@@ -514,114 +373,13 @@ import pkg from '../package.json'
 const route = useRoute()
 const router = useRouter()
 
-const {
-  activeNodeId,
-  nodesList,
-  activeNode,
-  isRemoteNode,
-  loadNodes,
-  refreshNodesNow,
-  setActiveNode,
-} = useActiveNode()
+const { nodesList, loadNodes, refreshNodesNow } = useActiveNode()
 
 const hasToken = ref<boolean>(
   typeof window !== 'undefined' && Boolean(localStorage.getItem('token'))
 )
 
-const formatNodeOption = (n: NodeItem) => {
-  const regionPart = n.region ? `[${n.region}] ` : ''
-  const statusPart = n.online ? '在线' : '离线'
-  return `${regionPart}${n.name} (${statusPart})`
-}
-
-const activeNodeLabel = computed(() => {
-  if (!isRemoteNode.value) return '本机 Master'
-  return activeNode.value ? formatNodeOption(activeNode.value) : `节点 #${activeNodeId.value}`
-})
-
-const activeNodeSyncBadge = computed(() => {
-  if (!isRemoteNode.value || !activeNode.value) return null
-  const node = activeNode.value
-  const status = getNodeSyncStatus(node)
-  if (status === 'error') {
-    return {
-      status,
-      label: '同步失败',
-      dotClass: 'bg-rose-400',
-      pillClass: 'bg-rose-500/10 border-rose-500/30 text-rose-300',
-      title: node.lastSyncError || '远端配置同步失败',
-    }
-  }
-  if (status === 'synced') {
-    const hash = formatShortHash(node.lastConfigHash || node.expectedConfigHash)
-    return {
-      status,
-      label: '已同步',
-      dotClass: 'bg-emerald-400',
-      pillClass: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300',
-      title: hash !== '-' ? `配置已同步生效 (#${hash})` : '配置已同步生效',
-    }
-  }
-  const expected = formatShortHash(node.expectedConfigHash)
-  const current = formatShortHash(node.lastConfigHash)
-  return {
-    status,
-    label: '待同步',
-    dotClass: 'bg-amber-400 animate-pulse',
-    pillClass: 'bg-amber-500/10 border-amber-500/30 text-amber-300',
-    title: `配置待同步生效（期望 ${expected} / 当前 ${current}）`,
-  }
-})
-
-const REMOTE_RESTART_DISABLED_HINT = '远端节点通过配置下发自动热重载，无需重启主控核心'
-
-const isNodeScopedRoute = computed(() => Boolean(route.meta?.nodeScoped))
-const isRemoteScopedContext = computed(() => isNodeScopedRoute.value && isRemoteNode.value)
-
-const globalScopeLabel = computed(() => {
-  if (route.path === '/' || route.path === '/settings') {
-    return '主控 Master'
-  }
-  return '全局视图'
-})
-
-const globalScopeTitle = computed(() => {
-  if (route.path === '/' || route.path === '/settings') {
-    return '当前页面作用于本机主控 Master 环境，无需切换远端节点'
-  }
-  return '当前页面展示跨节点全局聚合资源，无需切换节点'
-})
-
 const statusPill = computed(() => {
-  if (isRemoteScopedContext.value) {
-    const node = activeNode.value
-    const online = Boolean(node?.online)
-    const syncBadge = activeNodeSyncBadge.value
-    const syncText = syncBadge ? syncBadge.label : '待同步'
-    const isError = syncBadge?.status === 'error'
-    const isPending = syncBadge?.status === 'pending'
-
-    let pillClass = 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-    let dotClass = 'bg-emerald-400'
-    if (!online || isError) {
-      pillClass = 'bg-rose-500/10 border-rose-500/25 text-rose-400'
-      dotClass = 'bg-rose-500 animate-pulse'
-    } else if (isPending) {
-      pillClass = 'bg-amber-500/10 border-amber-500/25 text-amber-300'
-      dotClass = 'bg-amber-400 animate-pulse'
-    }
-
-    const stateLabel = online ? '节点在线' : '节点离线'
-    return {
-      pillClass,
-      dotClass,
-      desktopLabel: `${stateLabel} · ${syncText}`,
-      mobileLabel: `${online ? '在线' : '离线'}·${syncText}`,
-      drawerLabel: `${stateLabel} · ${syncText}`,
-      title: `${activeNodeLabel.value} · ${syncBadge?.title || syncText}`,
-    }
-  }
-
   const active = coreStatus.value.active
   return {
     pillClass: active
@@ -630,19 +388,14 @@ const statusPill = computed(() => {
     dotClass: active ? 'bg-emerald-400 pulse-green' : 'bg-rose-500 animate-pulse',
     desktopLabel: active
       ? coreStatus.value.version
-        ? `Core ${coreStatus.value.version}`
-        : 'Core Active'
-      : 'Core Stopped',
+        ? `Master ${coreStatus.value.version}`
+        : 'Master 运行中'
+      : 'Master 已停止',
     mobileLabel: active ? '运行中' : '停止',
-    drawerLabel: active ? 'Xray 核心运行中' : 'Xray 核心已停止',
+    drawerLabel: active ? 'Master 核心运行中' : 'Master 核心已停止',
     title: active ? '本机 Master Xray 核心运行中' : '本机 Master Xray 核心已停止',
   }
 })
-
-const onNodeSelectChange = (e: Event) => {
-  const target = e.target as HTMLSelectElement
-  setActiveNode(Number(target.value))
-}
 
 const isMock = computed(() => isMockMode())
 const handleResetDemo = () => {
@@ -683,48 +436,45 @@ interface NavSection {
 
 const navSections: NavSection[] = [
   {
-    title: 'OVERVIEW',
-    items: [{ name: '运行监控', path: '/', icon: LayoutDashboard, shortName: '监控' }],
+    title: '总览与节点',
+    items: [
+      { name: '运行监控', path: '/', icon: LayoutDashboard, shortName: '监控' },
+      { name: '节点工作台', path: '/nodes', icon: Server, shortName: '节点' },
+      { name: '入站总览', path: '/inbounds', icon: Radio, shortName: '入站' },
+    ],
   },
   {
-    title: 'RESOURCES',
+    title: '用户与策略',
     items: [
-      { name: '入站网关', path: '/inbounds', icon: Radio, shortName: '网关' },
-      { name: '出站出口', path: '/outbounds', icon: Send, shortName: '出站' },
-      { name: '路由分流', path: '/routing', icon: RouteIcon, shortName: '路由' },
       { name: '用户与订阅', path: '/users', icon: Users, shortName: '用户' },
-      { name: '节点管理', path: '/nodes', icon: Server, shortName: '节点' },
-    ],
-  },
-  {
-    title: 'OPERATIONS',
-    items: [
       { name: '线路与拓扑', path: '/topology', icon: Network, shortName: '拓扑' },
-      { name: '运行日志', path: '/logs', icon: ScrollText, shortName: '日志' },
     ],
   },
   {
-    title: 'SYSTEM',
-    items: [
-      { name: 'DNS 设置', path: '/dns', icon: Globe, shortName: 'DNS' },
-      { name: '配置编辑', path: '/config', icon: FileCode2, shortName: '配置' },
-      { name: '系统设置', path: '/settings', icon: Settings, shortName: '设置' },
-    ],
+    title: '系统',
+    items: [{ name: '系统与审计', path: '/settings', icon: Settings, shortName: '设置' }],
   },
 ]
 
 const allNavItems = computed(() => navSections.flatMap((s) => s.items))
 
-const mobileNavItems = [
-  navSections[0].items[0], // 监控
-  navSections[1].items[0], // 入站
-  navSections[1].items[3], // 用户
-  navSections[2].items[1], // 日志
+const mobileNavItems: NavItem[] = [
+  navSections[0].items[0], // 监控 (/)
+  navSections[0].items[1], // 节点 (/nodes)
+  navSections[0].items[2], // 入站 (/inbounds)
+  navSections[1].items[0], // 用户 (/users)
 ]
+
+const isNavItemActive = (path: string) => {
+  if (path === '/nodes') {
+    return route.path === '/nodes' || route.path.startsWith('/nodes/')
+  }
+  return route.path === path
+}
 
 const currentSectionTitle = computed(() => {
   for (const s of navSections) {
-    if (s.items.some((i) => i.path === route.path)) {
+    if (s.items.some((i) => isNavItemActive(i.path))) {
       return s.title
     }
   }
@@ -732,7 +482,19 @@ const currentSectionTitle = computed(() => {
 })
 
 const currentViewName = computed(() => {
-  const cur = allNavItems.value.find((n) => n.path === route.path)
+  if (route.path.startsWith('/nodes/')) {
+    const rawId = Array.isArray(route.params.id) ? route.params.id[0] : route.params.id
+    const id = Number(rawId)
+    if (Number.isInteger(id) && id === 0) {
+      return '节点工作台 · 本机 Master'
+    }
+    if (Number.isInteger(id) && id > 0) {
+      const node = nodesList.value.find((n) => n.id === id)
+      return node ? `节点工作台 · ${node.name}` : `节点工作台 · #${id}`
+    }
+    return '节点工作台'
+  }
+  const cur = allNavItems.value.find((n) => isNavItemActive(n.path))
   return cur ? cur.name : '控制面板'
 })
 
@@ -790,7 +552,6 @@ const triggerGlobalRefresh = () => {
 }
 
 const restartCore = async () => {
-  if (isRemoteScopedContext.value) return
   restarting.value = true
   try {
     await api.post('/service/restart')

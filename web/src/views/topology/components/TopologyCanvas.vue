@@ -245,6 +245,7 @@
               v-for="ob in graph.outboundNodes"
               :key="ob.id"
               :node="ob"
+              :node-id="props.nodeId ?? 0"
               :is-active="highlightState.activeNodeIds.has(ob.id)"
               :is-dimmed="isNodeDimmed(ob.id)"
               @hover="onNodeHover"
@@ -365,6 +366,7 @@ import ChannelNodeCard from './ChannelNodeCard.vue'
 import OutboundNodeCard from './OutboundNodeCard.vue'
 
 interface Props {
+  nodeId?: number
   graph: TopologyGraph
   streamPipelines: StreamPipelineUnit[]
   computeActiveSubgraph: (nodeId: string | null, edgeId: string | null) => HoverHighlightState

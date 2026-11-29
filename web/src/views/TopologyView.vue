@@ -17,7 +17,7 @@
             v-if="isRemoteNode"
             class="px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-300 border border-sky-500/30"
           >
-            远程节点：{{ activeNode?.name || `#${activeNodeId}` }}
+            远程节点：{{ selectedNode?.name || `#${selectedNodeId}` }}
           </span>
           <span
             v-else
@@ -37,6 +37,18 @@
 
       <!-- Action Buttons & View Mode Switcher -->
       <div class="flex flex-wrap items-center gap-2.5">
+        <select
+          v-model.number="selectedNodeId"
+          @change="onNodeSelectChange"
+          aria-label="选择拓扑节点"
+          class="h-8 bg-neutral-950 border border-border text-foreground text-xs rounded-md px-2.5 font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+        >
+          <option :value="0">0 — 本机 Master</option>
+          <option v-for="n in nodesList" :key="n.id" :value="n.id">
+            {{ n.id }} — {{ n.name }}{{ n.region ? ` (${n.region})` : '' }}
+          </option>
+        </select>
+
         <!-- View Switcher (Segmented Control) -->
         <div class="flex items-center p-0.5 bg-muted rounded-md border border-border">
           <button
@@ -90,6 +102,7 @@
     <!-- VIEW 1: 动态脉冲连线画布 (Topology Canvas) -->
     <TopologyCanvas
       v-if="viewMode === 'canvas'"
+      :node-id="selectedNodeId"
       :graph="graph"
       :stream-pipelines="streamPipelines"
       :compute-active-subgraph="computeActiveSubgraph"
@@ -110,6 +123,7 @@
     <!-- VIEW 2: 传统分组池视图 (Topology Pools View) -->
     <TopologyPoolsView
       v-else
+      :node-id="selectedNodeId"
       :inbounds="inbounds"
       :outbounds="outbounds"
       :all-channels="allChannels"
@@ -127,7 +141,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Plus, Workflow, LayoutGrid } from 'lucide-vue-next'
 import api from '../api'
 import { toast } from '../utils/toast'
@@ -136,9 +150,37 @@ import { useTopologyGraph } from './topology/composables/useTopologyGraph'
 import TopologyCanvas from './topology/components/TopologyCanvas.vue'
 import TopologyPoolsView from './topology/components/TopologyPoolsView.vue'
 
+const route = useRoute()
 const router = useRouter()
-const { activeNodeId, activeNode, isRemoteNode, nodesList, loadNodes, refreshNodesNow } =
-  useActiveNode()
+const { nodesList, loadNodes, refreshNodesNow } = useActiveNode()
+
+const parseNodeIdQuery = (raw: unknown): number => {
+  const val = Array.isArray(raw) ? raw[0] : raw
+  if (typeof val !== 'string') return 0
+  const trimmed = val.trim()
+  if (!/^\d+$/.test(trimmed)) return 0
+  const parsed = Number(trimmed)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 0
+}
+
+const selectedNodeId = ref<number>(parseNodeIdQuery(route.query.nodeId))
+const selectedNode = computed(() =>
+  selectedNodeId.value > 0
+    ? nodesList.value.find((n) => n.id === selectedNodeId.value) || null
+    : null
+)
+const isRemoteNode = computed(() => selectedNodeId.value > 0)
+
+const onNodeSelectChange = () => {
+  const nextQuery = { ...route.query }
+  if (selectedNodeId.value > 0) {
+    nextQuery.nodeId = String(selectedNodeId.value)
+  } else {
+    delete nextQuery.nodeId
+  }
+  router.replace({ query: nextQuery })
+}
+
 const viewMode = ref<'canvas' | 'pools'>('canvas')
 
 const inbounds = ref<any[]>([])
@@ -193,15 +235,27 @@ const allChannels = computed(() => {
 })
 
 const openCreateGatewayModal = () => {
-  router.push({ path: '/inbounds', query: { action: 'create' } })
+  router.push({
+    path: '/inbounds',
+    query: { action: 'create', nodeId: String(selectedNodeId.value) },
+  })
 }
 
 const openCreateExitModal = () => {
-  router.push({ path: '/outbounds', query: { action: 'create' } })
+  router.push({
+    path: `/nodes/${selectedNodeId.value}`,
+    query: { tab: 'outbounds', action: 'create' },
+  })
 }
 
 const editGateway = (inb: any) => {
-  router.push({ path: '/inbounds', query: { edit: inb.tag || inb.id } })
+  router.push({
+    path: '/inbounds',
+    query: {
+      edit: inb.tag || inb.id,
+      nodeId: String(inb.nodeId ?? selectedNodeId.value),
+    },
+  })
 }
 
 const deleteGateway = async (id: number) => {
@@ -218,19 +272,22 @@ const deleteGateway = async (id: number) => {
 
 const viewLogs = (tag: string) => {
   router.push({
-    path: '/logs',
-    query: { type: 'access', inbound: tag, nodeId: String(activeNodeId.value) },
+    path: `/nodes/${selectedNodeId.value}`,
+    query: { tab: 'logs', type: 'access', inbound: tag },
   })
 }
 
 const editOutbound = (ob: any) => {
-  router.push({ path: '/outbounds', query: { edit: ob.tag } })
+  router.push({
+    path: `/nodes/${selectedNodeId.value}`,
+    query: { tab: 'outbounds', edit: ob.tag },
+  })
 }
 
 const deleteOutbound = async (tag: string) => {
   if (!confirm(`确定删除出站 ${tag} 吗？`)) return
   try {
-    await api.delete(`/outbounds/${encodeURIComponent(tag)}?nodeId=${activeNodeId.value}`)
+    await api.delete(`/outbounds/${encodeURIComponent(tag)}?nodeId=${selectedNodeId.value}`)
     toast.success('出站已删除')
     await fetchAll()
     if (isRemoteNode.value) void refreshNodesNow()
@@ -379,7 +436,7 @@ let fetchSeq = 0
 
 const fetchAll = async () => {
   const seq = ++fetchSeq
-  const nodeQuery = `?nodeId=${activeNodeId.value}`
+  const nodeQuery = `?nodeId=${selectedNodeId.value}`
   try {
     const [inbRes, obRes, routeRes, uRes]: any = await Promise.all([
       api.get(`/inbounds${nodeQuery}`),
@@ -406,7 +463,17 @@ const fetchAll = async () => {
   }
 }
 
-watch(activeNodeId, () => {
+watch(
+  () => route.query.nodeId,
+  (rawNodeId) => {
+    const parsed = parseNodeIdQuery(rawNodeId)
+    if (selectedNodeId.value !== parsed) {
+      selectedNodeId.value = parsed
+    }
+  }
+)
+
+watch(selectedNodeId, () => {
   fetchAll()
 })
 

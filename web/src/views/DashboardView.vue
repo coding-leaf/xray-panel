@@ -30,7 +30,7 @@
           variant="secondary"
           size="sm"
           :loading="refreshing"
-          @click="fetchData"
+          @click="refreshAll"
           title="刷新最新运行状态"
         >
           <RefreshCw class="w-3.5 h-3.5 mr-1" />
@@ -168,6 +168,150 @@
           <span class="text-foreground font-semibold">{{ dashboard?.inbounds?.length || 0 }}</span>
           个
         </div>
+      </div>
+    </div>
+
+    <!-- Cluster Nodes Health & Traffic Summary -->
+    <div class="p-4 rounded-lg bg-card border border-border space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
+          <h2
+            class="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5"
+          >
+            <Globe class="w-3.5 h-3.5 text-cyan-400" />
+            <span>集群节点健康与流量摘要</span>
+          </h2>
+          <Badge variant="outline" class="text-[10px] font-mono">
+            共 {{ 1 + nodesList.length }} 个节点 · {{ onlineNodesCount }} 在线
+          </Badge>
+        </div>
+        <router-link
+          to="/nodes"
+          class="text-[11px] text-cyan-400 hover:text-cyan-300 font-mono transition-colors"
+        >
+          管理全部节点 ➔
+        </router-link>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+        <!-- Master Node (#0) -->
+        <router-link
+          to="/nodes/0"
+          class="block p-3 rounded-md bg-neutral-900/60 border border-border/70 hover:border-cyan-500/40 hover:bg-neutral-900 transition-colors space-y-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span
+                class="w-2 h-2 rounded-full shrink-0"
+                :class="dashboard?.metrics?.xrayRunning ? 'bg-emerald-400' : 'bg-rose-500'"
+              />
+              <span class="text-xs font-semibold text-foreground truncate">本机 Master</span>
+              <span
+                class="px-1 py-0.2 rounded text-[10px] font-mono bg-neutral-800 text-neutral-300 border border-border shrink-0"
+              >
+                #0
+              </span>
+            </div>
+            <Badge
+              :variant="dashboard?.metrics?.xrayRunning ? 'success' : 'destructive'"
+              class="text-[10px] shrink-0"
+            >
+              {{ dashboard?.metrics?.xrayRunning ? '本机运行' : '核心停止' }}
+            </Badge>
+          </div>
+
+          <div
+            class="flex items-center justify-between text-[11px] font-mono text-muted-foreground"
+          >
+            <span>{{ masterInboundCount }} 条入站</span>
+            <span class="truncate max-w-[120px]"
+              >Xray {{ dashboard?.metrics?.xrayVersion || '-' }}</span
+            >
+          </div>
+
+          <div class="space-y-1 font-mono text-[10px]">
+            <div class="flex items-center justify-between text-neutral-300">
+              <span>入站累计流量</span>
+              <span>{{ formatBytes(masterTrafficUp + masterTrafficDown) }}</span>
+            </div>
+            <div class="text-muted-foreground flex items-center justify-between">
+              <span>↑ {{ formatBytes(masterTrafficUp) }}</span>
+              <span>↓ {{ formatBytes(masterTrafficDown) }}</span>
+            </div>
+          </div>
+        </router-link>
+
+        <!-- Remote Managed Nodes -->
+        <router-link
+          v-for="node in nodesList"
+          :key="node.id"
+          :to="`/nodes/${node.id}`"
+          class="block p-3 rounded-md bg-neutral-900/60 border border-border/70 hover:border-cyan-500/40 hover:bg-neutral-900 transition-colors space-y-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span
+                class="w-2 h-2 rounded-full shrink-0"
+                :class="node.online ? 'bg-emerald-400' : 'bg-neutral-500'"
+              />
+              <span class="text-xs font-semibold text-foreground truncate">{{ node.name }}</span>
+              <span
+                class="px-1 py-0.2 rounded text-[10px] font-mono bg-neutral-800 text-muted-foreground border border-border shrink-0"
+              >
+                #{{ node.id }}
+              </span>
+            </div>
+            <Badge :variant="getSyncBadge(node).variant" class="text-[10px] shrink-0">
+              {{ getSyncBadge(node).label }}
+            </Badge>
+          </div>
+
+          <div
+            class="flex items-center justify-between text-[11px] font-mono text-muted-foreground"
+          >
+            <span>{{ node.inboundCount ?? 0 }} 条入站</span>
+            <span class="flex items-center gap-1">
+              <span v-if="!node.enabled" class="text-rose-400">已停用</span>
+              <span
+                v-else-if="node.desiredState !== 'active'"
+                :class="node.desiredState === 'circuit_broken' ? 'text-rose-400' : 'text-amber-400'"
+              >
+                {{ getDesiredStateBadge(node.desiredState).label }}
+              </span>
+              <span v-else :class="node.online ? 'text-emerald-400' : 'text-neutral-500'">
+                {{ node.online ? '在线' : '离线' }}
+              </span>
+            </span>
+          </div>
+
+          <div v-if="getNodeQuotaStats(node).hasLimit" class="space-y-1 font-mono text-[10px]">
+            <div class="flex items-center justify-between gap-1 text-neutral-300">
+              <span class="truncate">
+                周期 {{ formatBytes(getNodeQuotaStats(node).usedBytes) }} /
+                {{ formatBytes(getNodeQuotaStats(node).limitBytes) }}
+              </span>
+              <span :class="['font-semibold shrink-0', getNodeQuotaStats(node).textClass]">
+                {{ getNodeQuotaStats(node).displayPct }}%
+              </span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-neutral-800 overflow-hidden">
+              <div
+                :class="['h-full rounded-full transition-all', getNodeQuotaStats(node).barClass]"
+                :style="{ width: `${getNodeQuotaStats(node).barWidth}%` }"
+              />
+            </div>
+          </div>
+          <div v-else class="space-y-1 font-mono text-[10px]">
+            <div class="flex items-center justify-between text-neutral-300">
+              <span>周期已用</span>
+              <span>{{ formatBytes(getNodeQuotaStats(node).usedBytes) }} · 不限</span>
+            </div>
+            <div class="text-muted-foreground flex items-center justify-between">
+              <span>↑ {{ formatBytes(node.xrayUpBytes || 0) }}</span>
+              <span>↓ {{ formatBytes(node.xrayDownBytes || 0) }}</span>
+            </div>
+          </div>
+        </router-link>
       </div>
     </div>
 
@@ -369,6 +513,7 @@ import {
   RefreshCw,
   AlertTriangle,
   AlertCircle,
+  Globe,
 } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
@@ -376,6 +521,11 @@ import { toast } from '../utils/toast'
 import { formatBytes } from '../utils/format'
 import api from '../api'
 import { getRealityStatus, type RealitySummaryStatus } from '../api/reality'
+import { getNodeSyncStatus, type NodeItem } from '../api/nodes'
+import { useActiveNode } from '../composables/useActiveNode'
+import { getDesiredStateBadge, getNodeQuotaStats } from './nodes/composables/useNodes'
+
+const { nodesList, loadNodes, refreshNodesNow, startListPolling, stopListPolling } = useActiveNode()
 
 const dashboard = ref<any>(null)
 const refreshing = ref(false)
@@ -383,6 +533,33 @@ const restarting = ref(false)
 const realitySummary = ref<RealitySummaryStatus | null>(null)
 let timer: ReturnType<typeof setInterval> | null = null
 let dashboardPollInFlight = false
+
+const masterInbounds = computed<any[]>(() =>
+  (dashboard.value?.inbounds || []).filter((ib: any) => Number(ib.nodeId || 0) === 0)
+)
+
+const masterInboundCount = computed(() => masterInbounds.value.length)
+
+const masterTrafficUp = computed(() =>
+  masterInbounds.value.reduce((sum, ib) => sum + Number(ib.upBytes || 0), 0)
+)
+
+const masterTrafficDown = computed(() =>
+  masterInbounds.value.reduce((sum, ib) => sum + Number(ib.downBytes || 0), 0)
+)
+
+const onlineNodesCount = computed(() => {
+  const masterOnline = dashboard.value?.metrics?.xrayRunning ? 1 : 0
+  const remoteOnline = nodesList.value.filter((n) => n.online).length
+  return masterOnline + remoteOnline
+})
+
+const getSyncBadge = (node: NodeItem) => {
+  const status = getNodeSyncStatus(node)
+  if (status === 'error') return { label: '同步失败', variant: 'destructive' as const }
+  if (status === 'synced') return { label: '已同步', variant: 'success' as const }
+  return { label: '待同步', variant: 'warning' as const }
+}
 
 const realityAlertCount = computed(() => {
   if (!realitySummary.value) return 0
@@ -411,6 +588,10 @@ const fetchData = async () => {
   } finally {
     refreshing.value = false
   }
+}
+
+const refreshAll = async () => {
+  await Promise.all([fetchData(), refreshNodesNow()])
 }
 
 const pollDashboard = async () => {
@@ -464,12 +645,15 @@ const handleVisibilityChange = () => {
 }
 
 onMounted(() => {
+  void loadNodes()
+  startListPolling()
   pollDashboard()
   timer = setInterval(pollDashboard, 4000)
   document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onUnmounted(() => {
+  stopListPolling()
   if (timer) {
     clearInterval(timer)
     timer = null

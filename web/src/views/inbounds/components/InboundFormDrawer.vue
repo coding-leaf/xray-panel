@@ -1183,7 +1183,6 @@ import { toast } from '../../../utils/toast'
 import { copyText } from '../../../utils/clipboard'
 import api from '../../../api'
 import type { NodeItem } from '../../../api/nodes'
-import { useActiveNode } from '../../../composables/useActiveNode'
 import {
   type InboundItem,
   type InboundFormData,
@@ -1202,8 +1201,6 @@ const props = defineProps<{
   availableOutbounds: string[]
   nodesList?: NodeItem[]
 }>()
-
-const { activeNodeId } = useActiveNode()
 
 const emit = defineEmits<{
   (e: 'update:modelValue', val: boolean): void
@@ -1683,8 +1680,7 @@ const initFormData = () => {
       ? sniff.ipsExcluded.join(', ')
       : ''
   } else {
-    const targetNodeId =
-      props.defaultNodeId !== undefined ? props.defaultNodeId : activeNodeId.value
+    const targetNodeId = props.defaultNodeId !== undefined ? props.defaultNodeId : 0
     const targetNode =
       targetNodeId > 0 ? (props.nodesList || []).find((n) => n.id === targetNodeId) || null : null
     const defaultSubExposed = targetNode ? targetNode.directSubEnabled !== false : true

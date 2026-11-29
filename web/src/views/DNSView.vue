@@ -6,27 +6,27 @@
     >
       <div>
         <div class="flex items-center gap-2 flex-wrap">
-          <h1 class="text-lg font-semibold text-foreground tracking-tight">
+          <h1 v-if="!props.embedded" class="text-lg font-semibold text-foreground tracking-tight">
             DNS 模块显式配置 (DNS)
           </h1>
           <Badge variant="outline" class="text-[10px] font-mono">
             {{ dnsConfig.servers?.length || 0 }} 个上游池
           </Badge>
           <span
-            v-if="isRemoteNode"
+            v-if="isEffectiveRemoteNode && !props.embedded"
             class="px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-300 border border-sky-500/30"
           >
-            远程节点：{{ activeNode?.name || `#${activeNodeId}` }}
+            远程节点：{{ effectiveNode?.name || `#${effectiveNodeId}` }}
           </span>
           <span
             class="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/20"
           >
-            {{ isRemoteNode ? '保存后同步至远端节点' : '修改自动重启核心生效' }}
+            {{ isEffectiveRemoteNode ? '保存后同步至远端节点' : '修改自动重启核心生效' }}
           </span>
         </div>
-        <p class="text-xs text-muted-foreground mt-0.5">
+        <p v-if="!props.embedded" class="text-xs text-muted-foreground mt-0.5">
           {{
-            isRemoteNode
+            isEffectiveRemoteNode
               ? '配置远端节点 Xray 内置 DNS 解析器、DoH 安全域名查询与静态 Hosts，保存校验后将自动同步下发'
               : '配置 Xray 内置 DNS 解析器、DoH 安全域名查询与静态 Hosts，保存后自动落盘并平滑应用'
           }}
@@ -41,14 +41,16 @@
 
     <!-- Remote Node Context Banner -->
     <div
-      v-if="isRemoteNode"
+      v-if="isEffectiveRemoteNode"
       class="px-3 py-2 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
     >
       <div class="flex items-center gap-2 font-mono">
         <Server class="w-3.5 h-3.5 text-sky-400 shrink-0" />
         <span>
-          当前托管远端节点：<strong>{{ activeNode?.name || `#${activeNodeId}` }}</strong>
-          <span v-if="activeNode?.region" class="text-sky-300/80"> ({{ activeNode.region }})</span>
+          当前托管远端节点：<strong>{{ effectiveNode?.name || `#${effectiveNodeId}` }}</strong>
+          <span v-if="effectiveNode?.region" class="text-sky-300/80">
+            ({{ effectiveNode.region }})</span
+          >
         </span>
       </div>
       <span class="text-[11px] text-amber-300/90 font-sans">
@@ -248,7 +250,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { Globe, Server, Layers, Check, Plus, ArrowUp, ArrowDown, Trash2 } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
@@ -256,7 +258,19 @@ import { toast } from '../utils/toast'
 import api from '../api'
 import { useActiveNode } from '../composables/useActiveNode'
 
-const { activeNodeId, activeNode, isRemoteNode } = useActiveNode()
+const props = defineProps<{
+  nodeId?: number
+  embedded?: boolean
+}>()
+
+const { nodesList } = useActiveNode()
+const effectiveNodeId = computed(() => (props.nodeId !== undefined ? props.nodeId : 0))
+const effectiveNode = computed(() =>
+  effectiveNodeId.value > 0
+    ? (nodesList.value.find((n) => n.id === effectiveNodeId.value) ?? null)
+    : null
+)
+const isEffectiveRemoteNode = computed(() => effectiveNodeId.value > 0)
 
 const dnsConfig = ref<any>({
   queryStrategy: 'UseIPv4',
@@ -271,7 +285,7 @@ let fetchDnsSeq = 0
 
 const fetchDNS = async () => {
   const seq = ++fetchDnsSeq
-  const nodeId = activeNodeId.value
+  const nodeId = effectiveNodeId.value
   try {
     const res: any = await api.get(`/dns?nodeId=${nodeId}`)
     if (seq !== fetchDnsSeq) return
@@ -370,8 +384,10 @@ const saveDNS = async () => {
     }
     dnsConfig.value.hosts = hostsMap
 
-    await api.post(`/dns?nodeId=${activeNodeId.value}`, dnsConfig.value)
-    toast.success(isRemoteNode.value ? '远端节点 DNS 配置已保存' : 'DNS 模块配置已保存并生效')
+    await api.post(`/dns?nodeId=${effectiveNodeId.value}`, dnsConfig.value)
+    toast.success(
+      isEffectiveRemoteNode.value ? '远端节点 DNS 配置已保存' : 'DNS 模块配置已保存并生效'
+    )
     await fetchDNS()
   } catch (err: any) {
     toast.error('保存失败：' + err)
@@ -380,7 +396,7 @@ const saveDNS = async () => {
   }
 }
 
-watch(activeNodeId, () => {
+watch(effectiveNodeId, () => {
   fetchDNS()
 })
 

@@ -357,16 +357,17 @@ import { useActiveNode } from '../../../composables/useActiveNode'
 import { matchManagedNodeForOutbound } from '../types'
 
 interface Props {
+  nodeId?: number
   inbounds: any[]
   outbounds: any[]
   allChannels: any[]
 }
 
 const props = defineProps<Props>()
-const { activeNodeId, nodesList } = useActiveNode()
+const { nodesList } = useActiveNode()
 
 const getManagedNode = (ob: any) =>
-  matchManagedNodeForOutbound(ob, nodesList.value, activeNodeId.value)
+  matchManagedNodeForOutbound(ob, nodesList.value, props.nodeId ?? 0)
 
 defineEmits<{
   (e: 'openCreateGateway'): void

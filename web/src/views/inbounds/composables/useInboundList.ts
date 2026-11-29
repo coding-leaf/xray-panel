@@ -1,4 +1,4 @@
-import { ref, computed, watch } from 'vue'
+import { ref, computed } from 'vue'
 import api from '../../../api'
 import { toast } from '../../../utils/toast'
 import {
@@ -231,8 +231,7 @@ export function getAssignedUserEmails(inb: any, usersList: any[] = []): string[]
 }
 
 export function useInboundList() {
-  const { activeNodeId, activeNode, isRemoteNode, nodesList, loadNodes, setActiveNode } =
-    useActiveNode()
+  const { nodesList, loadNodes } = useActiveNode()
 
   const inbounds = ref<InboundItem[]>([])
   const usersList = ref<any[]>([])
@@ -352,10 +351,11 @@ export function useInboundList() {
 
   const fetchAll = async () => {
     try {
+      const defaultOutboundsNodeId = typeof nodeFilter.value === 'number' ? nodeFilter.value : 0
       const [inbRes, uRes, obRes]: any = await Promise.all([
         api.get('/inbounds'),
         api.get('/users'),
-        api.get(`/outbounds?nodeId=${activeNodeId.value}`).catch(() => []),
+        api.get(`/outbounds?nodeId=${defaultOutboundsNodeId}`).catch(() => []),
         loadNodes(),
       ])
       inbounds.value = (inbRes || []).map((ib: any) => {
@@ -382,10 +382,6 @@ export function useInboundList() {
     }
   }
 
-  watch(activeNodeId, (newId) => {
-    fetchOutboundsForNode(newId)
-  })
-
   const deleteInbound = async (id: number): Promise<boolean> => {
     if (!confirm('确定删除该入站节点吗？')) return false
     try {
@@ -400,10 +396,6 @@ export function useInboundList() {
   }
 
   return {
-    activeNodeId,
-    activeNode,
-    isRemoteNode,
-    setActiveNode,
     inbounds,
     usersList,
     nodesList,

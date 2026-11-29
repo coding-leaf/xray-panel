@@ -2,14 +2,16 @@
   <div class="space-y-4">
     <!-- Remote Node Context Banner -->
     <div
-      v-if="isRemoteNode"
+      v-if="isEffectiveRemoteNode"
       class="px-3 py-2 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
     >
       <div class="flex items-center gap-2 font-mono">
         <Server class="w-3.5 h-3.5 text-sky-400 shrink-0" />
         <span>
-          当前托管远端节点：<strong>{{ activeNode?.name || `#${activeNodeId}` }}</strong>
-          <span v-if="activeNode?.region" class="text-sky-300/80"> ({{ activeNode.region }})</span>
+          当前托管远端节点：<strong>{{ effectiveNode?.name || `#${effectiveNodeId}` }}</strong>
+          <span v-if="effectiveNode?.region" class="text-sky-300/80">
+            ({{ effectiveNode.region }})</span
+          >
         </span>
       </div>
       <span class="text-[11px] text-amber-300/90 font-sans">
@@ -48,7 +50,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch, defineAsyncComponent } from 'vue'
+import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
 import { useRoute } from 'vue-router'
 import { Server } from 'lucide-vue-next'
 import { toast } from '../utils/toast'
@@ -62,8 +64,21 @@ const OutboundFormDrawer = defineAsyncComponent(
   () => import('./outbounds/components/OutboundFormDrawer.vue')
 )
 
+const props = defineProps<{
+  nodeId?: number
+  embedded?: boolean
+}>()
+
 const route = useRoute()
-const { activeNodeId, activeNode, isRemoteNode } = useActiveNode()
+const { nodesList } = useActiveNode()
+const effectiveNodeId = computed(() => (props.nodeId !== undefined ? props.nodeId : 0))
+const effectiveNode = computed(() =>
+  effectiveNodeId.value > 0
+    ? (nodesList.value.find((n) => n.id === effectiveNodeId.value) ?? null)
+    : null
+)
+const isEffectiveRemoteNode = computed(() => effectiveNodeId.value > 0)
+
 const outbounds = ref<OutboundItem[]>([])
 const showInspectorDrawer = ref(false)
 const showFormDrawer = ref(false)
@@ -74,7 +89,7 @@ let fetchSeq = 0
 
 const fetchOutbounds = async () => {
   const seq = ++fetchSeq
-  const nodeId = activeNodeId.value
+  const nodeId = effectiveNodeId.value
   try {
     const res = await api.get(`/outbounds?nodeId=${nodeId}`)
     if (seq !== fetchSeq) return
@@ -107,9 +122,9 @@ const openEditDrawer = (ob: OutboundItem) => {
 const saveOutbound = async (payload: OutboundPayload) => {
   saving.value = true
   try {
-    await api.post(`/outbounds?nodeId=${activeNodeId.value}`, payload)
+    await api.post(`/outbounds?nodeId=${effectiveNodeId.value}`, payload)
     showFormDrawer.value = false
-    toast.success(isRemoteNode.value ? '远端节点出站配置已保存' : '出站配置已保存')
+    toast.success(isEffectiveRemoteNode.value ? '远端节点出站配置已保存' : '出站配置已保存')
     await fetchOutbounds()
   } catch (err: any) {
     toast.error('保存失败：' + err)
@@ -121,7 +136,7 @@ const saveOutbound = async (payload: OutboundPayload) => {
 const deleteOutbound = async (tag: string) => {
   if (!confirm(`确定删除出站节点 ${tag} 吗？`)) return
   try {
-    await api.delete(`/outbounds/${encodeURIComponent(tag)}?nodeId=${activeNodeId.value}`)
+    await api.delete(`/outbounds/${encodeURIComponent(tag)}?nodeId=${effectiveNodeId.value}`)
     toast.success('出站节点已删除')
     if (selectedOutbound.value?.tag === tag) {
       showInspectorDrawer.value = false
@@ -159,7 +174,7 @@ watch(
   }
 )
 
-watch(activeNodeId, () => {
+watch(effectiveNodeId, () => {
   showInspectorDrawer.value = false
   showFormDrawer.value = false
   selectedOutbound.value = null

@@ -1,34 +1,59 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import {
+  createRouter,
+  createWebHistory,
+  type RouteLocationNormalized,
+  type RouteRecordRaw,
+} from 'vue-router'
 import { isMockMode } from '../mock'
 
 const LoginView = () => import('../views/LoginView.vue')
 const PortalClaimView = () => import('../views/PortalClaimView.vue')
 const DashboardView = () => import('../views/DashboardView.vue')
-const TopologyView = () => import('../views/TopologyView.vue')
-const InboundsView = () => import('../views/InboundsView.vue')
 const NodesView = () => import('../views/NodesView.vue')
-const OutboundsView = () => import('../views/OutboundsView.vue')
-const RoutingView = () => import('../views/RoutingView.vue')
-const DNSView = () => import('../views/DNSView.vue')
+const NodeWorkbenchView = () => import('../views/NodeWorkbenchView.vue')
+const InboundsView = () => import('../views/InboundsView.vue')
 const UsersView = () => import('../views/UsersView.vue')
-const ConfigView = () => import('../views/ConfigView.vue')
-const LogsView = () => import('../views/LogsView.vue')
+const TopologyView = () => import('../views/TopologyView.vue')
 const SettingsView = () => import('../views/SettingsView.vue')
 
+const redirectToWorkbenchTab = (tab: string) => (to: RouteLocationNormalized) => {
+  const rawId = Array.isArray(to.query.nodeId) ? to.query.nodeId[0] : to.query.nodeId
+  const parsed =
+    rawId !== undefined && rawId !== null && /^\d+$/.test(String(rawId).trim())
+      ? String(rawId).trim()
+      : '0'
+  const restQuery = { ...to.query }
+  delete restQuery.nodeId
+  return { path: `/nodes/${parsed}`, query: { ...restQuery, tab } }
+}
+
 const routes: RouteRecordRaw[] = [
-  { path: '/login', component: LoginView, meta: { layout: 'blank', nodeScoped: false } },
-  { path: '/portal', component: PortalClaimView, meta: { layout: 'blank', nodeScoped: false } },
-  { path: '/', component: DashboardView, meta: { requiresAuth: true, nodeScoped: false } },
-  { path: '/topology', component: TopologyView, meta: { requiresAuth: true, nodeScoped: true } },
-  { path: '/inbounds', component: InboundsView, meta: { requiresAuth: true, nodeScoped: true } },
-  { path: '/nodes', component: NodesView, meta: { requiresAuth: true, nodeScoped: false } },
-  { path: '/outbounds', component: OutboundsView, meta: { requiresAuth: true, nodeScoped: true } },
-  { path: '/routing', component: RoutingView, meta: { requiresAuth: true, nodeScoped: true } },
-  { path: '/dns', component: DNSView, meta: { requiresAuth: true, nodeScoped: true } },
-  { path: '/users', component: UsersView, meta: { requiresAuth: true, nodeScoped: false } },
-  { path: '/config', component: ConfigView, meta: { requiresAuth: true, nodeScoped: true } },
-  { path: '/logs', component: LogsView, meta: { requiresAuth: true, nodeScoped: true } },
-  { path: '/settings', component: SettingsView, meta: { requiresAuth: true, nodeScoped: false } },
+  { path: '/login', component: LoginView, meta: { layout: 'blank' } },
+  { path: '/portal', component: PortalClaimView, meta: { layout: 'blank' } },
+  { path: '/', component: DashboardView, meta: { requiresAuth: true } },
+  { path: '/nodes', component: NodesView, meta: { requiresAuth: true } },
+  { path: '/nodes/:id', component: NodeWorkbenchView, meta: { requiresAuth: true } },
+  { path: '/inbounds', component: InboundsView, meta: { requiresAuth: true } },
+  { path: '/users', component: UsersView, meta: { requiresAuth: true } },
+  { path: '/topology', component: TopologyView, meta: { requiresAuth: true } },
+  { path: '/settings', component: SettingsView, meta: { requiresAuth: true } },
+  { path: '/outbounds', redirect: redirectToWorkbenchTab('outbounds') },
+  { path: '/routing', redirect: redirectToWorkbenchTab('routing') },
+  { path: '/dns', redirect: redirectToWorkbenchTab('dns') },
+  { path: '/config', redirect: redirectToWorkbenchTab('config') },
+  {
+    path: '/logs',
+    redirect: (to) => {
+      const rawType = Array.isArray(to.query.type) ? to.query.type[0] : to.query.type
+      if (rawType === 'audit') {
+        const restQuery = { ...to.query }
+        delete restQuery.type
+        delete restQuery.nodeId
+        return { path: '/settings', query: { ...restQuery, tab: 'audit' } }
+      }
+      return redirectToWorkbenchTab('logs')(to)
+    },
+  },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 

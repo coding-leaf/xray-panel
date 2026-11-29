@@ -5,9 +5,11 @@
       class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-border/60"
     >
       <div>
-        <div class="flex items-center gap-2">
-          <h1 class="text-lg font-semibold text-foreground tracking-tight">托管节点 (Nodes)</h1>
-          <Badge variant="outline" class="text-[10px]"> {{ filteredNodes.length }} 个节点 </Badge>
+        <div class="flex items-center gap-2 flex-wrap">
+          <h1 class="text-lg font-semibold text-foreground tracking-tight">节点工作台 (Nodes)</h1>
+          <Badge variant="outline" class="text-[10px]">
+            1 主控 + {{ filteredNodes.length }} 远端
+          </Badge>
           <Badge
             v-if="summary.errorCount > 0"
             variant="destructive"
@@ -18,12 +20,17 @@
           </Badge>
         </div>
         <p class="text-xs text-muted-foreground mt-0.5">
-          管理分布式 Xray Agent 托管节点、一次性认证 Token 与节点订阅暴露策略
+          统一管理本机主控 Master (#0) 与分布式 Xray Agent 托管节点，点击任意节点直达工作台
         </p>
       </div>
 
       <div class="flex items-center gap-2">
-        <Button variant="secondary" size="sm" :loading="loading" @click="fetchNodes(false)">
+        <Button
+          variant="secondary"
+          size="sm"
+          :loading="loading || masterLoading"
+          @click="handleRefreshAll"
+        >
           <RefreshCw class="w-3.5 h-3.5 mr-1.5" />
           <span>刷新</span>
         </Button>
@@ -38,18 +45,18 @@
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <div class="rounded-lg border border-border bg-card p-3.5 space-y-1">
         <div class="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
-          <span>注册节点总数</span>
+          <span>集群节点总数</span>
           <Server class="w-3.5 h-3.5 text-neutral-400" />
         </div>
-        <div class="text-xl font-semibold font-mono text-foreground">{{ summary.total }}</div>
+        <div class="text-xl font-semibold font-mono text-foreground">{{ summary.total + 1 }}</div>
         <div class="text-[10px] font-mono text-muted-foreground">
-          主控 Master (ID 0) 不计入远端列表
+          含本机 Master (#0) 与 {{ summary.total }} 台远端节点
         </div>
       </div>
 
       <div class="rounded-lg border border-border bg-card p-3.5 space-y-1">
         <div class="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
-          <span>在线心跳 (180s 内)</span>
+          <span>远端在线心跳 (180s 内)</span>
           <Activity class="w-3.5 h-3.5 text-emerald-400" />
         </div>
         <div class="text-xl font-semibold font-mono text-foreground">
@@ -57,13 +64,13 @@
           <span class="text-xs text-muted-foreground font-normal"> / {{ summary.total }}</span>
         </div>
         <div class="text-[10px] font-mono text-muted-foreground">
-          离线节点：{{ Math.max(0, summary.total - summary.onlineCount) }}
+          离线远端：{{ Math.max(0, summary.total - summary.onlineCount) }}
         </div>
       </div>
 
       <div class="rounded-lg border border-border bg-card p-3.5 space-y-1">
         <div class="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
-          <span>活跃可分发</span>
+          <span>活跃可分发远端</span>
           <CheckCircle2 class="w-3.5 h-3.5 text-cyan-400" />
         </div>
         <div class="text-xl font-semibold font-mono text-foreground">{{ summary.activeCount }}</div>
@@ -72,7 +79,7 @@
 
       <div class="rounded-lg border border-border bg-card p-3.5 space-y-1">
         <div class="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
-          <span>累计节点流量</span>
+          <span>远端累计节点流量</span>
           <ArrowUpDown class="w-3.5 h-3.5 text-neutral-400" />
         </div>
         <div class="text-xl font-semibold font-mono text-foreground">
@@ -84,7 +91,7 @@
       </div>
     </div>
 
-    <!-- Filter Bar -->
+    <!-- Filter Bar (Remote Nodes) -->
     <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
       <div class="flex flex-1 flex-wrap sm:flex-nowrap items-center gap-2 max-w-2xl">
         <div class="relative flex-1 min-w-[200px]">
@@ -92,13 +99,14 @@
           <input
             v-model="searchQuery"
             type="text"
-            placeholder="搜索节点名 / 公网 Host / 地区 / Token 前缀..."
+            placeholder="搜索远端节点名 / 公网 Host / 地区 / Token 前缀..."
             class="w-full bg-neutral-950 border border-border text-foreground text-xs rounded-md pl-8 pr-3 h-8 placeholder:text-muted-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
 
         <select
           v-model="onlineFilter"
+          aria-label="按在线状态筛选远端节点"
           class="h-8 bg-neutral-950 border border-border text-foreground text-xs rounded-md px-2.5 font-mono focus:outline-none focus:ring-1 focus:ring-ring shrink-0"
         >
           <option value="all">全部在线状态</option>
@@ -108,6 +116,7 @@
 
         <select
           v-model="stateFilter"
+          aria-label="按调度状态筛选远端节点"
           class="h-8 bg-neutral-950 border border-border text-foreground text-xs rounded-md px-2.5 font-mono focus:outline-none focus:ring-1 focus:ring-ring shrink-0"
         >
           <option value="all">全部调度状态</option>
@@ -168,11 +177,114 @@
           </tr>
         </thead>
         <tbody class="divide-y divide-border/40">
+          <!-- Pinned Master (ID 0) Row -->
+          <tr
+            class="border-b border-border/60 bg-muted/15 transition-colors hover:bg-muted/30 cursor-pointer"
+            @click="openWorkbench(0)"
+          >
+            <!-- 1. Master Identity -->
+            <td class="p-3.5 align-middle">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-mono font-semibold text-foreground text-xs">本机 Master</span>
+                <Badge variant="default" class="text-[10px]">主控 Master</Badge>
+                <Badge variant="outline" class="text-[10px]">本机</Badge>
+              </div>
+              <div
+                class="text-[11px] text-muted-foreground mt-0.5 font-mono flex items-center gap-2"
+              >
+                <span>ID #0</span>
+                <span>·</span>
+                <span>面板所在主机</span>
+              </div>
+            </td>
+
+            <!-- 2. Host -->
+            <td class="p-3.5 align-middle font-mono">
+              <div class="text-foreground text-xs">Local (主控本机)</div>
+            </td>
+
+            <!-- 3. Master Inbounds -->
+            <td class="p-3.5 align-middle">
+              <div class="flex flex-col items-start gap-1.5">
+                <button
+                  type="button"
+                  :class="[
+                    'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border font-medium transition-colors',
+                    masterInboundCount > 0
+                      ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/25 hover:bg-cyan-500/20'
+                      : 'bg-muted/30 text-muted-foreground border-border/50 hover:text-foreground hover:bg-muted/60',
+                  ]"
+                  title="点击直达本机 Master 工作台的「入站网关」标签页"
+                  @click.stop="openWorkbench(0, 'inbounds')"
+                >
+                  <Layers class="w-3 h-3 shrink-0" />
+                  <span>{{ masterInboundCount }} 条入站</span>
+                </button>
+                <Badge variant="outline" class="text-[10px] px-1.5 py-0 text-muted-foreground">
+                  本机直接托管
+                </Badge>
+              </div>
+            </td>
+
+            <!-- 4. Master Core Status -->
+            <td class="p-3.5 align-middle">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <Badge :variant="masterStatusBadge.variant" :dot="true">
+                  {{ masterStatusBadge.label }}
+                </Badge>
+                <Badge variant="outline" class="text-[10px]">主控常驻</Badge>
+              </div>
+            </td>
+
+            <!-- 5. Master Version & Load -->
+            <td class="p-3.5 align-middle font-mono text-[11px]">
+              <div class="flex items-center gap-2 text-foreground">
+                <span>CPU {{ masterCpuPercent.toFixed(1) }}%</span>
+                <span class="text-neutral-600">/</span>
+                <span>MEM {{ masterMemPercent.toFixed(1) }}%</span>
+              </div>
+              <div class="text-[10px] text-muted-foreground mt-0.5 truncate max-w-[190px]">
+                Xray {{ masterXrayVersion }}
+              </div>
+            </td>
+
+            <!-- 6. Master Traffic -->
+            <td class="p-3.5 align-middle font-mono text-[11px] min-w-[190px]">
+              <div class="text-[10px] text-neutral-300 mb-1">本机主控 · 不限周期配额</div>
+              <div class="text-[10px] text-muted-foreground">
+                Xray: ↑ {{ formatBytes(masterUpBytes) }} / ↓ {{ formatBytes(masterDownBytes) }}
+              </div>
+            </td>
+
+            <!-- 7. Master Sync -->
+            <td class="p-3.5 align-middle max-w-[220px]">
+              <div class="space-y-1">
+                <Badge variant="success" :dot="true" class="text-[10px]">本地直管</Badge>
+                <div class="text-[10px] font-mono text-muted-foreground">本地配置实时生效</div>
+              </div>
+            </td>
+
+            <!-- 8. Master Actions (No disable/drain/token/delete) -->
+            <td class="p-3.5 align-middle text-right" @click.stop>
+              <div class="flex items-center justify-end gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  class="h-7 px-2.5 text-[11px]"
+                  @click="openWorkbench(0)"
+                >
+                  进入工作台
+                </Button>
+              </div>
+            </td>
+          </tr>
+
+          <!-- Remote Nodes -->
           <tr
             v-for="node in filteredNodes"
             :key="node.id"
-            @click="openOpsDrawer(node)"
             class="border-b border-border/30 transition-colors hover:bg-muted/25 cursor-pointer"
+            @click="openWorkbench(node.id)"
           >
             <!-- 1. Name, Region, TokenPrefix -->
             <td class="p-3.5 align-middle">
@@ -217,22 +329,20 @@
               <div class="flex flex-col items-start gap-1.5">
                 <button
                   type="button"
-                  @click.stop="openOpsDrawer(node, 'inbounds')"
                   :class="[
                     'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border font-medium transition-colors',
                     (node.inboundCount ?? 0) > 0
                       ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/25 hover:bg-cyan-500/20'
                       : 'bg-muted/30 text-muted-foreground border-border/50 hover:text-foreground hover:bg-muted/60',
                   ]"
-                  title="点击打开该节点的「关联入站」管理面板"
+                  title="点击直达该节点工作台的「入站网关」标签页"
+                  @click.stop="openWorkbench(node.id, 'inbounds')"
                 >
                   <Layers class="w-3 h-3 shrink-0" />
                   <span>{{ node.inboundCount ?? 0 }} 条入站</span>
                 </button>
                 <div
-                  v-if="
-                    node.hasCustomOutbounds || node.hasCustomRouting || node.hasCustomDNS
-                  "
+                  v-if="node.hasCustomOutbounds || node.hasCustomRouting || node.hasCustomDNS"
                   class="flex items-center gap-1 flex-wrap"
                 >
                   <Badge
@@ -283,7 +393,7 @@
               </div>
             </td>
 
-            <!-- 4. Versions + CPU/Mem -->
+            <!-- 5. Versions + CPU/Mem -->
             <td class="p-3.5 align-middle font-mono text-[11px]">
               <div class="flex items-center gap-2 text-foreground">
                 <span>CPU {{ (node.cpuPercent || 0).toFixed(1) }}%</span>
@@ -295,7 +405,7 @@
               </div>
             </td>
 
-            <!-- 5. Traffic & Quota -->
+            <!-- 6. Traffic & Quota -->
             <td class="p-3.5 align-middle font-mono text-[11px] min-w-[190px]">
               <div v-if="getNodeQuotaStats(node).hasLimit" class="mb-1.5">
                 <div class="flex items-center justify-between gap-2 text-[10px]">
@@ -330,7 +440,7 @@
               </div>
             </td>
 
-            <!-- 6. Sync Status -->
+            <!-- 7. Sync Status -->
             <td class="p-3.5 align-middle max-w-[220px]">
               <div v-if="getNodeSyncStatus(node) === 'error'" class="space-y-1">
                 <Badge
@@ -386,16 +496,25 @@
               </div>
             </td>
 
-            <!-- 7. Actions -->
+            <!-- 8. Actions -->
             <td class="p-3.5 align-middle text-right" @click.stop>
               <div class="flex items-center justify-end gap-1.5 flex-wrap">
                 <Button
                   variant="secondary"
                   size="sm"
                   class="h-7 px-2.5 text-[11px]"
-                  @click="openOpsDrawer(node)"
+                  @click="openWorkbench(node.id)"
                 >
-                  运维
+                  工作台
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 px-2 text-[11px]"
+                  title="查看 Agent 安装脚本"
+                  @click="openInstallScriptModal(node)"
+                >
+                  脚本
                 </Button>
                 <Button
                   variant="ghost"
@@ -425,13 +544,13 @@
             </td>
           </tr>
 
-          <!-- Empty State -->
+          <!-- Empty Remote Nodes Hint -->
           <tr v-if="!filteredNodes.length">
-            <td colspan="8" class="p-10 text-center text-muted-foreground">
-              <div class="flex flex-col items-center justify-center gap-2">
-                <Server class="w-8 h-8 text-neutral-600 mb-1" />
+            <td colspan="8" class="p-8 text-center text-muted-foreground">
+              <div class="flex flex-col items-center justify-center gap-1.5">
+                <Server class="w-7 h-7 text-neutral-600 mb-0.5" />
                 <p class="text-xs font-medium text-neutral-300">
-                  {{ nodes.length ? '没有匹配的节点记录' : '暂未注册托管节点' }}
+                  {{ nodes.length ? '没有匹配的远端节点记录' : '暂未注册远端托管节点' }}
                 </p>
                 <p class="text-[11px] text-muted-foreground">
                   {{
@@ -449,11 +568,86 @@
 
     <!-- Mobile Card Stream View (< sm) -->
     <div class="sm:hidden space-y-2.5">
+      <!-- Pinned Master (ID 0) Card -->
+      <div
+        class="rounded-lg border border-border bg-card p-3 space-y-2.5 cursor-pointer"
+        @click="openWorkbench(0)"
+      >
+        <div class="flex items-start justify-between gap-2 pb-2 border-b border-border/50">
+          <div class="min-w-0 flex-1 space-y-1">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="font-mono font-semibold text-foreground text-xs">本机 Master</span>
+              <Badge variant="default" class="text-[10px]">主控 Master</Badge>
+              <Badge variant="outline" class="text-[10px]">本机</Badge>
+            </div>
+            <div class="font-mono text-[11px] text-muted-foreground truncate">
+              Local (主控本机) · #0
+            </div>
+          </div>
+
+          <div class="flex flex-col items-end gap-1 shrink-0">
+            <Badge :variant="masterStatusBadge.variant" :dot="true" class="text-[10px]">
+              {{ masterStatusBadge.label }}
+            </Badge>
+            <Badge variant="success" :dot="true" class="text-[10px]">本地直管</Badge>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            :class="[
+              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border font-medium transition-colors',
+              masterInboundCount > 0
+                ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/25 hover:bg-cyan-500/20'
+                : 'bg-muted/30 text-muted-foreground border-border/50 hover:text-foreground hover:bg-muted/60',
+            ]"
+            title="点击直达本机 Master 工作台的「入站网关」标签页"
+            @click.stop="openWorkbench(0, 'inbounds')"
+          >
+            <Layers class="w-3 h-3 shrink-0" />
+            <span>{{ masterInboundCount }} 条入站</span>
+          </button>
+          <Badge variant="outline" class="text-[10px] px-1.5 py-0 text-muted-foreground">
+            Xray {{ masterXrayVersion }}
+          </Badge>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 text-[11px] font-mono">
+          <div>
+            <span class="text-muted-foreground block text-[10px]">本机系统负载</span>
+            <span class="text-foreground">
+              CPU {{ masterCpuPercent.toFixed(1) }}% · MEM {{ masterMemPercent.toFixed(1) }}%
+            </span>
+          </div>
+          <div>
+            <span class="text-muted-foreground block text-[10px]">本机入站流量</span>
+            <span class="text-foreground block">↑ {{ formatBytes(masterUpBytes) }}</span>
+            <span class="text-muted-foreground block">↓ {{ formatBytes(masterDownBytes) }}</span>
+          </div>
+        </div>
+
+        <div
+          class="pt-2 border-t border-border/40 flex flex-wrap items-center justify-end gap-1.5"
+          @click.stop
+        >
+          <Button
+            variant="secondary"
+            size="sm"
+            class="h-7 px-2.5 text-[11px]"
+            @click="openWorkbench(0)"
+          >
+            进入工作台
+          </Button>
+        </div>
+      </div>
+
+      <!-- Remote Node Cards -->
       <div
         v-for="node in filteredNodes"
         :key="node.id"
-        @click="openOpsDrawer(node)"
         class="rounded-lg border border-border bg-neutral-950 p-3 space-y-2.5 cursor-pointer"
+        @click="openWorkbench(node.id)"
       >
         <div class="flex items-start justify-between gap-2 pb-2 border-b border-border/50">
           <div class="min-w-0 flex-1 space-y-1">
@@ -497,14 +691,14 @@
         <div class="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
-            @click.stop="openOpsDrawer(node, 'inbounds')"
             :class="[
               'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border font-medium transition-colors',
               (node.inboundCount ?? 0) > 0
                 ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/25 hover:bg-cyan-500/20'
                 : 'bg-muted/30 text-muted-foreground border-border/50 hover:text-foreground hover:bg-muted/60',
             ]"
-            title="点击打开该节点的「关联入站」管理面板"
+            title="点击直达该节点工作台的「入站网关」标签页"
+            @click.stop="openWorkbench(node.id, 'inbounds')"
           >
             <Layers class="w-3 h-3 shrink-0" />
             <span>{{ node.inboundCount ?? 0 }} 条入站</span>
@@ -622,9 +816,17 @@
             variant="secondary"
             size="sm"
             class="h-7 px-2.5 text-[11px]"
-            @click="openOpsDrawer(node)"
+            @click="openWorkbench(node.id)"
           >
-            运维
+            工作台
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-7 px-2 text-[11px]"
+            @click="openInstallScriptModal(node)"
+          >
+            脚本
           </Button>
           <Button
             variant="ghost"
@@ -655,33 +857,17 @@
 
       <div
         v-if="!filteredNodes.length"
-        class="p-8 text-center rounded-lg border border-border bg-neutral-950 text-muted-foreground"
+        class="p-6 text-center rounded-lg border border-border bg-neutral-950 text-muted-foreground"
       >
-        <Server class="w-8 h-8 text-neutral-600 mx-auto mb-1.5" />
+        <Server class="w-7 h-7 text-neutral-600 mx-auto mb-1.5" />
         <p class="text-xs font-medium text-neutral-300">
-          {{ nodes.length ? '没有匹配的节点记录' : '暂未注册托管节点' }}
+          {{ nodes.length ? '没有匹配的远端节点记录' : '暂未注册远端托管节点' }}
         </p>
         <p class="text-[11px] text-muted-foreground mt-0.5">
           {{ nodes.length ? '可尝试调整筛选条件' : '点击右上角「新增节点」开始部署' }}
         </p>
       </div>
     </div>
-
-    <!-- Node Operations Workbench Drawer -->
-    <NodeOpsDrawer
-      v-if="showOpsDrawer"
-      v-model="showOpsDrawer"
-      :node="opsNode"
-      :initial-tab="opsInitialTab"
-      :resetting-id="resettingId"
-      :toggling-drain="togglingDrain"
-      @open-install="openInstallScriptModal"
-      @rotate-token="handleRotateToken"
-      @reset-traffic="handleResetTraffic"
-      @toggle-drain="handleToggleDrain"
-      @refresh="refreshNodesNow"
-      @inbounds-changed="refreshNodesNow"
-    />
 
     <!-- Node Form Drawer -->
     <NodeFormDrawer
@@ -708,6 +894,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   Activity,
   AlertTriangle,
@@ -721,6 +908,7 @@ import {
 } from 'lucide-vue-next'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
+import api from '../api'
 import { formatBytes, formatDateTime } from '../utils/format'
 import {
   formatShortHash,
@@ -737,17 +925,15 @@ import {
   useNodes,
 } from './nodes/composables/useNodes'
 
-type NodeOpsTabKey = 'overview' | 'inbounds' | 'logs' | 'config' | 'geodata'
-
-const NodeOpsDrawer = defineAsyncComponent(() => import('./nodes/components/NodeOpsDrawer.vue'))
 const NodeFormDrawer = defineAsyncComponent(() => import('./nodes/components/NodeFormDrawer.vue'))
 const NodeTokenModal = defineAsyncComponent(() => import('./nodes/components/NodeTokenModal.vue'))
 const NodeDeleteModal = defineAsyncComponent(() => import('./nodes/components/NodeDeleteModal.vue'))
 
+const router = useRouter()
+
 const {
   nodes,
   loading,
-  resettingId,
   showDeleteModal,
   deletingNode,
   searchQuery,
@@ -762,19 +948,85 @@ const {
   openDeleteModal,
   closeDeleteModal,
   toggleNodeEnabled,
-  setNodeDesiredState,
-  rotateToken,
-  handleResetTraffic,
 } = useNodes()
 
-const showOpsDrawer = ref(false)
-const opsNodeId = ref<number | null>(null)
-const opsInitialTab = ref<NodeOpsTabKey>('overview')
-const opsNode = computed<NodeItem | null>(() => {
-  if (opsNodeId.value === null) return null
-  return nodes.value.find((n) => n.id === opsNodeId.value) || null
+const masterDashboard = ref<any>(null)
+const masterLoading = ref(false)
+const masterLoaded = ref(false)
+let isUnmounted = false
+let masterReqSeq = 0
+
+const masterInbounds = computed<any[]>(() => {
+  const list = masterDashboard.value?.inbounds
+  if (!Array.isArray(list)) return []
+  return list.filter((inb: any) => Number(inb?.nodeId || 0) === 0 && inb?.tag !== 'api')
 })
-const togglingDrain = ref(false)
+
+const masterInboundCount = computed(() => masterInbounds.value.length)
+
+const masterUpBytes = computed(() =>
+  masterInbounds.value.reduce((sum, inb) => sum + Number(inb?.upBytes || 0), 0)
+)
+
+const masterDownBytes = computed(() =>
+  masterInbounds.value.reduce((sum, inb) => sum + Number(inb?.downBytes || 0), 0)
+)
+
+const masterRunning = computed(() => {
+  if (masterDashboard.value?.metrics?.xrayRunning !== undefined) {
+    return Boolean(masterDashboard.value.metrics.xrayRunning)
+  }
+  return Boolean(masterDashboard.value?.service?.active)
+})
+
+const masterStatusBadge = computed(() => {
+  if (!masterLoaded.value) {
+    return { label: '检测中', variant: 'secondary' as const }
+  }
+  return masterRunning.value
+    ? { label: '核心运行中', variant: 'success' as const }
+    : { label: '核心已停止', variant: 'destructive' as const }
+})
+
+const masterCpuPercent = computed(() =>
+  Number(masterDashboard.value?.metrics?.cpuUsagePercent || 0)
+)
+
+const masterMemPercent = computed(() =>
+  Number(masterDashboard.value?.metrics?.memoryUsagePercent || 0)
+)
+
+const masterXrayVersion = computed(() => masterDashboard.value?.metrics?.xrayVersion || '-')
+
+const fetchMasterDashboard = async () => {
+  const seq = ++masterReqSeq
+  masterLoading.value = true
+  try {
+    const res = await api.get('/dashboard')
+    if (isUnmounted || seq !== masterReqSeq) return
+    masterDashboard.value = res
+    masterLoaded.value = true
+  } catch {
+    if (isUnmounted || seq !== masterReqSeq) return
+    masterLoaded.value = true
+  } finally {
+    if (!isUnmounted && seq === masterReqSeq) {
+      masterLoading.value = false
+    }
+  }
+}
+
+const handleRefreshAll = async () => {
+  await Promise.all([fetchNodes(false), fetchMasterDashboard()])
+}
+
+const openWorkbench = (id: number, tab?: string) => {
+  if (tab) {
+    router.push({ path: `/nodes/${id}`, query: { tab } })
+  } else {
+    router.push(`/nodes/${id}`)
+  }
+}
 
 const showFormDrawer = ref(false)
 const isEditing = ref(false)
@@ -782,12 +1034,6 @@ const editingNode = ref<NodeItem | null>(null)
 
 const showTokenModal = ref(false)
 const tokenModalState = ref<NodeTokenModalState | null>(null)
-
-const openOpsDrawer = (node: NodeItem, tab: NodeOpsTabKey = 'overview') => {
-  opsNodeId.value = node.id
-  opsInitialTab.value = tab
-  showOpsDrawer.value = true
-}
 
 const openCreateDrawer = () => {
   isEditing.value = false
@@ -827,45 +1073,20 @@ const onNodeSaved = async () => {
   await refreshNodesNow()
 }
 
-const onNodeDeleted = async ({ node }: { node: NodeItem }) => {
-  if (opsNodeId.value === node.id) {
-    showOpsDrawer.value = false
-    opsNodeId.value = null
-  }
+const onNodeDeleted = async () => {
   closeDeleteModal()
   await refreshNodesNow()
 }
 
-const handleToggleDrain = async (node: NodeItem) => {
-  if (togglingDrain.value) return
-  const nextState = node.desiredState === 'active' ? 'draining' : 'active'
-  togglingDrain.value = true
-  try {
-    await setNodeDesiredState(node, nextState)
-  } finally {
-    togglingDrain.value = false
-  }
-}
-
-const handleRotateToken = async (node: NodeItem) => {
-  const res = await rotateToken(node)
-  if (!res) return
-  tokenModalState.value = {
-    nodeId: res.nodeId,
-    nodeName: node.name,
-    token: res.token,
-    tokenPrefix: res.tokenPrefix,
-    mode: 'rotated',
-  }
-  showTokenModal.value = true
-}
-
 onMounted(() => {
   void fetchNodes(false)
+  void fetchMasterDashboard()
   startListPolling()
 })
 
 onUnmounted(() => {
+  isUnmounted = true
+  masterReqSeq++
   stopListPolling()
 })
 </script>

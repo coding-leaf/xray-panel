@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify transaction atomicity and safe SQLite tag cleanup without substring corruption"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Verify no swallowed errors and backward-compatible 409/400/404 responses"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify concurrency safety, no N+1 queries, and KISS compliance"}
+{"file": ".trellis/spec/frontend/api-and-dataflow.md", "reason": "Verify frontend API types and mock parity"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify Vite build, vue-tsc check, and frontend safety"}
+{"file": ".trellis/tasks/11-29-multi-node-ux-audit/research/03-backend-contracts-and-coupling.md", "reason": "Cross-check backend contract compliance and backward compatibility"}

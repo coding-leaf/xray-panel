@@ -1,0 +1,6 @@
+{"file": ".trellis/tasks/11-30-docs-slim-and-retrospective/research/spec-audit.md", "reason": "逐文件 .trellis/spec 审计结果、源码冲突证据与隐形坑洞清单"}
+{"file": ".trellis/tasks/11-30-docs-slim-and-retrospective/research/docs-audit.md", "reason": "AGENTS.md、README.md、ARCHITECTURE_AND_LOGIC.md 与 docs/archive 审计结果"}
+{"file": ".trellis/tasks/11-30-docs-slim-and-retrospective/research/retro-audit.md", "reason": "历史提交与任务复盘证据、反复踩坑根因与防复发措施"}
+{"file": ".trellis/spec/backend/index.md", "reason": "后端 spec 索引与模块边界现状基线"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端 spec 索引与零全局 store 基线"}
+{"file": ".trellis/spec/guides/index.md", "reason": "guides 索引现状基线"}

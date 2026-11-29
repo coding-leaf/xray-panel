@@ -1149,3 +1149,25 @@ Completed Milestone 2: added -v/-version to cmd/agent and unified SHA-256 (mawk-
 ### Status
 
 [OK] **Completed**
+
+
+## Session 51: M2 节点工作台化与侧边栏极简收敛
+<!-- trellis-session: v=2 fp=873bf07c5e486a4e -->
+
+**Date**: 2026-11-29
+**Task**: M2 节点工作台化与侧边栏极简收敛
+**Branch**: `master`
+
+### Summary
+
+通过五路零冲突 Swarm 并行完成 M2 重构：侧边栏收敛为 6 入口并取消顶栏全局切换器、旧路由平滑重定向、统一 Master(#0) 与远端节点至 /nodes/:id 7-Tab 工作台、抽离独立 AuditLogsPanel 挂入 /settings?tab=audit、首页新增集群节点摘要卡片、拓扑页内置节点选择器并透传子组件，全套前后端门禁通过并沉淀 Spec。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1a948e1` | feat(multi-node): unify Master and remote nodes into /nodes/:id workbench with 6-item navigation |
+
+### Status
+
+[OK] **Completed**

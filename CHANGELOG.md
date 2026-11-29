@@ -4,6 +4,26 @@
 
 ---
 
+## v2.9.0 (2026-11) - 多节点工作台化重构、删节点依赖级联闭环与跨节点快捷中转互联
+
+- **节点工作台化与 6 入口极简导航收敛 (`web/src/App.vue`, `web/src/router/index.ts`, `web/src/views/NodeWorkbenchView.vue`, `web/src/views/NodesView.vue`)**：
+  - 侧边栏由 11 个平级菜单收敛为 6 个核心入口（`运行监控`、`节点工作台`、`入站总览`、`用户与订阅`、`线路与拓扑`、`系统与审计`），移动底栏同步精简为 4 项；彻底移除易导致上下文迷路的顶栏全局 `activeNodeId` 切换器及 `localStorage` 持久化；
+  - 将 **本机 Master (`#0`)** 与所有远端托管节点统一纳入 `/nodes` 节点矩阵与全页 7-Tab 节点工作台（`/nodes/:id`，内聚 `概览运维 / 入站 / 出站 / 路由 / DNS / 配置与快照 / 运行日志` 及顶部快速切节点下拉框），下线冗余的 `NodeOpsDrawer`；
+  - 旧路由 `/outbounds`、`/routing`、`/dns`、`/config`、`/logs` 自动平滑重定向至 `/nodes/:nodeId?tab=...`（`/logs?type=audit` 重定向至 `/settings?tab=audit`）并透传其余 query 参数，零死链兼容旧书签；
+  - 从 `LogsView.vue` 无损抽离独立组件 `AuditLogsPanel.vue` 挂入 `SettingsView.vue` 的「操作审计日志」Tab；`DashboardView.vue` 新增全集群（Master + 远端）节点健康与流量摘要卡片；`TopologyView.vue` 改用页内节点选择器并透传至拓扑子组件。
+- **删节点依赖预检闭环与入站全节点默认平铺 (`internal/domain`, `internal/adapter/repository`, `internal/service`, `internal/delivery/http`, `web/src/views/nodes/`, `web/src/views/inbounds/`)**：
+  - `GET /admin/nodes` 与 `GET /admin/nodes/:id` 增量补充 `inboundCount` 与 `hasCustomOutbounds/Routing/DNS` 摘要字段（单次预加载无 N+1、温缓存零退化）；
+  - 新增 `GET /admin/nodes/:id/dependencies`（返回关联入站明细、Master 与其他远端节点指向该节点的中转出站断流预警及来源节点名、以及独立配置标记）与 `DELETE /admin/nodes/:id?action=cascade`（单 SQLite 事务内防 `id==0`、原子删除节点与绑定入站并按逗号精确拆集合剔除 `users.inbound_tags`/`inbound_tag` 残留标签，无参删除保持 `409` 向后兼容）；
+  - 新增 `NodeDeleteModal.vue` 替代原生 `confirm`，展示依赖明细、中转断流预警并支持直达节点入站 Tab 或二次勾选确认后一键级联删除；
+  - `InboundsView.vue` 默认全节点平铺（`nodeFilter = 'all'`）并升级为带入站计数的显式节点筛选下拉，彻底消除非当前节点入站被隐式隐藏的盲区，点击节点徽标可直达对应节点工作台。
+- **全向跨节点静态中转互联、出站快捷导入与空入站路由 Bug 修复 (`internal/service`, `web/src/views/outbounds/`, `web/src/views/RoutingView.vue`, `web/src/views/inbounds/`, `web/src/views/topology/`)**：
+  - 根治新装 0 入站远端节点路由添加崩溃：后端 `normalizeRoutingWithInbounds` / `ensureSubRouteRules` / 路由读写保证 `RoutingConfig.Rules` 恒序列化为 `[]`（不再输出 `null`），前端 `RoutingView.vue` 同步加数组兜底、0 入站提示条及保存前未知 `outboundTag` 确认弹窗；
+  - 泛化 `extractStaticRelayClientsFromSources` 支持 **Master → 远端** 与 **远端 A → 远端 B** 全向自动静态凭据注入（兼容 `node.Host` 与 `inb.ExternalHost` 及 IPv6 方括号归一，远端邮箱采用 `relay-auto:n<sourceNodeID>:<tag>@internal` 防碰撞并匹配 Agent 动态同步保护契约），远端出站变更与删节点同步触发全节点缓存失效；
+  - `GET /api/inbounds` 对 REALITY 入站实时派生透出只读 `realityPublicKey`（不落库、不污染编译配置），`InboundDetailDrawer.vue` 补齐 `Public Key (pbk)` 展示与一键复制；
+  - `OutboundFormDrawer.vue` 新增「从托管节点入站快捷导入（中转互联）」生成器（自动填充协议/地址/端口/传输层/REALITY `pbk`/TLS/Flow 并用 CSPRNG 生成随机 UUID/密码），同步补齐随机凭据按钮、gRPC `serviceName` 输入框、修复默认 `xhttp + vision` 误报 Mux 互斥告警与远端节点拓扑「`→ 托管节点`」中转徽章。
+
+---
+
 ## v2.8.2 (2026-11) - 安全基线加固、供应链校验、ListNodes 并发优化与发版 CI 门禁
 
 - **认证安全加固 (`internal/service/auth_service.go`, `internal/pkg/jwt`, `internal/pkg/totp`, `web/src/views/SettingsView.vue`)**：

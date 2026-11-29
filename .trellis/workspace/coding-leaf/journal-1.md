@@ -1127,3 +1127,25 @@ Completed Milestone 2: added -v/-version to cmd/agent and unified SHA-256 (mawk-
 ### Status
 
 [OK] **Completed**
+
+
+## Session 50: M1 多节点 UX 止血闭环（依赖预检、级联删节点、全节点入站与审计日志修复）
+<!-- trellis-session: v=2 fp=015238de10e8e422 -->
+
+**Date**: 2026-11-29
+**Task**: M1 多节点 UX 止血闭环（依赖预检、级联删节点、全节点入站与审计日志修复）
+**Branch**: `master`
+
+### Summary
+
+完成全站多节点 UX 三路审计，落地 M1 止血闭环：新增节点摘要与依赖预检接口、单事务级联删除并精确清理用户标签、删节点依赖弹窗、入站默认全节点平铺、NodeOpsDrawer 关联入站 Tab、远端审计日志防蒸发与独立配置提示，全套门禁通过并沉淀 Spec。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `4a5872e` | feat(multi-node): add node dependency check, cascade delete, all-node inbounds, and audit log preservation |
+
+### Status
+
+[OK] **Completed**

@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 49
-- **Last Active**: 2026-11-28
+- **Total Sessions**: 50
+- **Last Active**: 2026-11-29
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1129 | Active |
+| `journal-1.md` | ~1151 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 50 | 2026-11-29 | M1 多节点 UX 止血闭环（依赖预检、级联删节点、全节点入站与审计日志修复） | `4a5872e` | `master` |
 | 49 | 2026-11-28 | M2 Agent Install Verification, ListNodes Perf, and Release CI Gate | `5200eca` | `master` |
 | 48 | 2026-11-28 | M1 Core Security Hardening (Auth/JWT/TOTP, panel.env, Agent Limiter, Config Perms & CORS) | `5fb60f8` | `master` |
 | 47 | 2026-11-28 | Fix traffic_sync WARN spam, PANEL_HOST default loopback binding, and freedom.domainStrategy migration | `f310956` | `master` |

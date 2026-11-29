@@ -1193,3 +1193,25 @@ Completed Milestone 2: added -v/-version to cmd/agent and unified SHA-256 (mawk-
 ### Status
 
 [OK] **Completed**
+
+
+## Session 53: 文档体系更新、瘦身与历史实现复盘
+<!-- trellis-session: v=2 fp=a2f4c16c39724bd9 -->
+
+**Date**: 2026-11-30
+**Task**: 文档体系更新、瘦身与历史实现复盘
+**Branch**: `master`
+
+### Summary
+
+以源码为唯一权威来源，精简重构 .trellis/spec（15文件/2130行→12文件/411行）、AGENTS.md、README.md 与 docs/ARCHITECTURE_AND_LOGIC.md（升至 v2.9.0），删除 docs/archive/（27文件）并收口 11-19 悬空任务，完成过往实现返工复盘与人类规则解读。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2ed43eb` | docs: slim specs, AGENTS.md, README and architecture doc; remove legacy archive |
+
+### Status
+
+[OK] **Completed**

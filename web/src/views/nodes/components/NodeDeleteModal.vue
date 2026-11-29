@@ -132,12 +132,12 @@
             <AlertTriangle class="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div class="space-y-0.5 min-w-0">
               <div class="font-semibold text-amber-200">
-                中转断流预警：{{ referencingOutbounds.length }} 条本机中转出站指向此节点
+                中转断流预警：{{ referencingOutbounds.length }} 条中转出站指向此节点
               </div>
               <p class="text-[11px] text-amber-200/85 leading-relaxed">
-                以下主控 Master 出站的目标地址匹配该节点 Host（{{
+                以下节点出站的目标地址匹配该节点 Host（{{
                   node.host
-                }}）。删除节点后相关转发链路可能中断，请及时调整或清理对应出站规则。
+                }}）或入站外部域名。删除节点后相关转发链路可能中断，请及时调整或清理对应出站规则。
               </p>
             </div>
           </div>
@@ -145,10 +145,17 @@
           <div class="space-y-1.5 max-h-36 overflow-y-auto">
             <div
               v-for="ob in referencingOutbounds"
-              :key="`${ob.tag}-${ob.targetAddress}-${ob.targetPort}`"
+              :key="`${ob.sourceNodeId ?? 0}-${ob.tag}-${ob.targetAddress}-${ob.targetPort}`"
               class="px-2.5 py-1.5 rounded-md bg-neutral-950/90 border border-amber-500/20 flex items-center justify-between gap-2 font-mono text-[11px]"
             >
-              <div class="flex items-center gap-1.5 min-w-0">
+              <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                <Badge
+                  v-if="formatSourceNodeLabel(ob)"
+                  variant="outline"
+                  class="text-[10px] px-1.5 py-0 shrink-0 text-sky-300 border-sky-500/30 bg-sky-500/10"
+                >
+                  {{ formatSourceNodeLabel(ob) }}
+                </Badge>
                 <span class="font-semibold text-amber-200 truncate">{{ ob.tag }}</span>
                 <Badge variant="warning" class="text-[10px] px-1.5 py-0 uppercase shrink-0">
                   {{ ob.protocol }}
@@ -321,6 +328,17 @@ const formatOutboundTarget = (ob: NodeReferencingOutboundSummary): string => {
   const addr = (ob.targetAddress || '').trim()
   if (!addr) return '-'
   return ob.targetPort > 0 ? `${addr}:${ob.targetPort}` : addr
+}
+
+const formatSourceNodeLabel = (ob: NodeReferencingOutboundSummary): string => {
+  if (ob.sourceNodeName && ob.sourceNodeName.trim()) {
+    return ob.sourceNodeName.trim()
+  }
+  if (ob.sourceNodeId === 0) return '本机 Master'
+  if (typeof ob.sourceNodeId === 'number' && ob.sourceNodeId > 0) {
+    return `节点 #${ob.sourceNodeId}`
+  }
+  return ''
 }
 
 const handleModelUpdate = (val: boolean) => {

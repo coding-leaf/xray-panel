@@ -30,9 +30,10 @@ type Inbound struct {
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 
-	// 内存运行时探测状态 (不入持久化表)
-	LatencyMs int64 `gorm:"-" json:"latencyMs"`
-	IsAlive   bool  `gorm:"-" json:"isAlive"`
+	// 内存运行时探测状态与派生字段 (不入持久化表)
+	LatencyMs        int64  `gorm:"-" json:"latencyMs"`
+	IsAlive          bool   `gorm:"-" json:"isAlive"`
+	RealityPublicKey string `gorm:"-" json:"realityPublicKey,omitempty"`
 }
 
 // IsLocal 判断该入站是否归属主控本机节点 (NodeID == 0)

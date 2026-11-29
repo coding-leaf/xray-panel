@@ -72,46 +72,95 @@ function normalizeMockHost(host: any): string {
   return h.trim().toLowerCase()
 }
 
-function extractMockReferencingOutbounds(nodeHost: string, outbounds: any[]) {
-  const targetHost = normalizeMockHost(nodeHost)
-  if (!targetHost || !Array.isArray(outbounds)) return []
+function enrichMockInbound(ib: any) {
+  if (!ib || typeof ib !== 'object') return ib
+  let realityPublicKey = typeof ib.realityPublicKey === 'string' ? ib.realityPublicKey.trim() : ''
+  if (!realityPublicKey) {
+    try {
+      const stream = JSON.parse(ib.streamSettingsJson || ib.streamSettings || '{}')
+      if (stream?.security === 'reality') {
+        const pk = stream?.realitySettings?.publicKey
+        if (typeof pk === 'string' && pk.trim()) {
+          realityPublicKey = pk.trim()
+        } else if (
+          typeof stream?.realitySettings?.privateKey === 'string' &&
+          stream.realitySettings.privateKey.trim()
+        ) {
+          realityPublicKey = 'FMdWD0uS9lrXUAoMmTP5e2LLD-mk8vO8JTZmAE9vdww'
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return realityPublicKey ? { ...ib, realityPublicKey } : ib
+}
+
+function parseMockNodeOutbounds(rawOutbounds: any): any[] {
+  if (Array.isArray(rawOutbounds)) return rawOutbounds
+  if (typeof rawOutbounds === 'string') {
+    const trimmed = rawOutbounds.trim()
+    if (!trimmed || trimmed === '[]' || trimmed === 'null') return []
+    try {
+      const parsed = JSON.parse(trimmed)
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+function extractMockReferencingOutbounds(
+  targetHosts: string[],
+  sources: Array<{ sourceNodeId: number; sourceNodeName: string; outbounds: any[] }>
+) {
+  const hostSet = new Set(targetHosts.map((h) => normalizeMockHost(h)).filter(Boolean))
+  if (hostSet.size === 0 || !Array.isArray(sources)) return []
   const results: Array<{
     tag: string
     protocol: string
     targetAddress: string
     targetPort: number
+    sourceNodeId: number
+    sourceNodeName: string
   }> = []
   const seen = new Set<string>()
-  for (const ob of outbounds) {
-    if (!ob) continue
-    let settings: any = ob.settings
-    if (!settings && typeof ob.settingsJson === 'string') {
-      const raw = ob.settingsJson.trim()
-      if (!raw || raw === '{}' || raw === 'null') continue
-      try {
-        settings = JSON.parse(raw)
-      } catch {
-        continue
+  for (const src of sources) {
+    if (!src || !Array.isArray(src.outbounds)) continue
+    for (const ob of src.outbounds) {
+      if (!ob) continue
+      let settings: any = ob.settings
+      if (!settings && typeof ob.settingsJson === 'string') {
+        const raw = ob.settingsJson.trim()
+        if (!raw || raw === '{}' || raw === 'null') continue
+        try {
+          settings = JSON.parse(raw)
+        } catch {
+          continue
+        }
       }
-    }
-    if (!settings || typeof settings !== 'object') continue
-    const candidates: Array<{ address?: string; port?: number }> = []
-    if (Array.isArray(settings.vnext)) candidates.push(...settings.vnext)
-    if (Array.isArray(settings.servers)) candidates.push(...settings.servers)
-    for (const ep of candidates) {
-      if (!ep || normalizeMockHost(ep.address) !== targetHost) continue
-      const targetAddress = String(ep.address || '').trim()
-      const targetPort = Number(ep.port || 0)
-      const tag = String(ob.tag || '')
-      const dedupKey = `${tag}|${targetAddress}|${targetPort}`
-      if (seen.has(dedupKey)) continue
-      seen.add(dedupKey)
-      results.push({
-        tag,
-        protocol: String(ob.protocol || ''),
-        targetAddress,
-        targetPort,
-      })
+      if (!settings || typeof settings !== 'object') continue
+      const candidates: Array<{ address?: string; port?: number }> = []
+      if (Array.isArray(settings.vnext)) candidates.push(...settings.vnext)
+      if (Array.isArray(settings.servers)) candidates.push(...settings.servers)
+      for (const ep of candidates) {
+        if (!ep || !hostSet.has(normalizeMockHost(ep.address))) continue
+        const targetAddress = String(ep.address || '').trim()
+        const targetPort = Number(ep.port || 0)
+        const tag = String(ob.tag || '')
+        const dedupKey = `${src.sourceNodeId}|${tag}|${targetAddress}|${targetPort}`
+        if (seen.has(dedupKey)) continue
+        seen.add(dedupKey)
+        results.push({
+          tag,
+          protocol: String(ob.protocol || ''),
+          targetAddress,
+          targetPort,
+          sourceNodeId: src.sourceNodeId,
+          sourceNodeName: src.sourceNodeName,
+        })
+      }
     }
   }
   return results
@@ -258,10 +307,14 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     if (rawNodeId !== '') {
       const nodeId = Number(rawNodeId)
       if (!Number.isNaN(nodeId) && nodeId >= 0) {
-        return delay((state.inbounds || []).filter((ib: any) => Number(ib?.nodeId || 0) === nodeId))
+        return delay(
+          (state.inbounds || [])
+            .filter((ib: any) => Number(ib?.nodeId || 0) === nodeId)
+            .map(enrichMockInbound)
+        )
       }
     }
-    return delay(state.inbounds)
+    return delay((state.inbounds || []).map(enrichMockInbound))
   }
 
   if (cleanUrl.endsWith('/inbounds') && method === 'POST') {
@@ -275,7 +328,7 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     }
     state.inbounds.push(newInbound)
     saveMockState(state)
-    return delay(newInbound)
+    return delay(enrichMockInbound(newInbound))
   }
 
   const inboundIdMatch = cleanUrl.match(/\/inbounds\/(\d+)$/)
@@ -286,7 +339,7 @@ export async function handleMockRequest(url: string, method: string, data?: any)
       if (idx !== -1) {
         state.inbounds[idx] = { ...state.inbounds[idx], ...data }
         saveMockState(state)
-        return delay(state.inbounds[idx])
+        return delay(enrichMockInbound(state.inbounds[idx]))
       }
     }
     if (method === 'DELETE') {
@@ -425,11 +478,23 @@ export async function handleMockRequest(url: string, method: string, data?: any)
 
   // 5. Routing 路由规则
   if (cleanUrl.endsWith('/routing') && method === 'GET') {
-    return delay(state.routing)
+    const routing =
+      state.routing && typeof state.routing === 'object'
+        ? {
+            ...state.routing,
+            domainStrategy: state.routing.domainStrategy || 'IPIfNonMatch',
+            rules: Array.isArray(state.routing.rules) ? state.routing.rules : [],
+          }
+        : { domainStrategy: 'IPIfNonMatch', rules: [] }
+    return delay(routing)
   }
 
   if (cleanUrl.endsWith('/routing') && (method === 'POST' || method === 'PUT')) {
-    state.routing = data
+    state.routing = {
+      ...(data && typeof data === 'object' ? data : {}),
+      domainStrategy: data?.domainStrategy || 'IPIfNonMatch',
+      rules: Array.isArray(data?.rules) ? data.rules : [],
+    }
     saveMockState(state)
     return delay({ success: true })
   }
@@ -1504,18 +1569,37 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     if (!node) {
       return Promise.reject('节点不存在')
     }
-    const boundInbounds = (state.inbounds || [])
-      .filter((ib: any) => Number(ib?.nodeId || 0) === id)
-      .map((ib: any) => ({
-        id: Number(ib.id),
-        tag: String(ib.tag || ''),
-        remark: String(ib.remark || ''),
-        protocol: String(ib.protocol || ''),
-        port: Number(ib.port || 0),
-        enabled: ib.enabled !== false,
-        subExposed: ib.subExposed !== false,
-      }))
-    const referencingOutbounds = extractMockReferencingOutbounds(node.host, state.outbounds || [])
+    const boundInboundRaw = (state.inbounds || []).filter(
+      (ib: any) => Number(ib?.nodeId || 0) === id
+    )
+    const boundInbounds = boundInboundRaw.map((ib: any) => ({
+      id: Number(ib.id),
+      tag: String(ib.tag || ''),
+      remark: String(ib.remark || ''),
+      protocol: String(ib.protocol || ''),
+      port: Number(ib.port || 0),
+      enabled: ib.enabled !== false,
+      subExposed: ib.subExposed !== false,
+    }))
+    const targetHosts = [
+      String(node.host || ''),
+      ...boundInboundRaw.map((ib: any) => String(ib?.externalHost || '')),
+    ]
+    const outboundSources = [
+      {
+        sourceNodeId: 0,
+        sourceNodeName: '本机 Master',
+        outbounds: state.outbounds || [],
+      },
+      ...(state.nodes || [])
+        .filter((n: any) => Number(n?.id || 0) !== id)
+        .map((n: any) => ({
+          sourceNodeId: Number(n.id),
+          sourceNodeName: String(n.name || `节点 #${n.id}`),
+          outbounds: parseMockNodeOutbounds(n?.outboundsJson ?? n?.OutboundsJSON ?? n?.outbounds),
+        })),
+    ]
+    const referencingOutbounds = extractMockReferencingOutbounds(targetHosts, outboundSources)
     const enriched = enrichMockNode(node, state.inbounds)
     return delay({
       nodeId: Number(enriched.id),
@@ -1574,9 +1658,7 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     const boundInbounds = (state.inbounds || []).filter((ib: any) => Number(ib?.nodeId || 0) === id)
     if (action === '') {
       if (boundInbounds.length > 0) {
-        const tags = boundInbounds
-          .map((ib: any) => String(ib?.tag || '').trim())
-          .filter(Boolean)
+        const tags = boundInbounds.map((ib: any) => String(ib?.tag || '').trim()).filter(Boolean)
         const tagSummary = tags.length > 0 ? `: [${tags.join(', ')}]` : ''
         return Promise.reject(
           `cannot delete node: still has ${boundInbounds.length} bound inbound(s)${tagSummary}`

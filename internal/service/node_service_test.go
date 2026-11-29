@@ -2174,3 +2174,293 @@ func TestNodeService_GetNodeDependencies_And_DeleteWithAction(t *testing.T) {
 		t.Fatalf("expected user tags cleaned to jp-2, got inbound_tags=%q inbound_tag=%q", uAfter.InboundTags, uAfter.InboundTag)
 	}
 }
+
+func TestNodeService_CrossNodeStaticRelay_RemoteToRemote_ExternalHost_NoCollision_AndCacheRefresh(t *testing.T) {
+	nodeSvc, configSvc, _, nodeRepo, inboundRepo, _ := setupNodeServiceTestEnv(t)
+	configSvc.WithNodeRepo(nodeRepo).WithNodeCacheInvalidator(nodeSvc)
+	nodeSvc.WithLocalOutboundsProvider(configSvc.ListOutbounds)
+	ctx := context.Background()
+
+	nodeA, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Entry-A", Host: "127.0.0.11"})
+	if err != nil {
+		t.Fatalf("CreateNode A failed: %v", err)
+	}
+	nodeB, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Exit-B", Host: "127.0.0.12"})
+	if err != nil {
+		t.Fatalf("CreateNode B failed: %v", err)
+	}
+	nodeC, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Entry-C", Host: "127.0.0.13"})
+	if err != nil {
+		t.Fatalf("CreateNode C failed: %v", err)
+	}
+
+	falseVal := false
+	if err := inboundRepo.Create(ctx, &domain.Inbound{
+		NodeID:       nodeB.ID,
+		Tag:          "exit-vless",
+		Port:         20443,
+		ExternalPort: 443,
+		ExternalHost: "relay-exit.example.test",
+		Protocol:     "vless",
+		SettingsJSON: `{"clients":[],"decryption":"none"}`,
+		Enabled:      true,
+		SubExposed:   &falseVal,
+	}); err != nil {
+		t.Fatalf("create exit-vless failed: %v", err)
+	}
+	if err := inboundRepo.Create(ctx, &domain.Inbound{
+		NodeID:       nodeB.ID,
+		Tag:          "exit-trojan",
+		Port:         28443,
+		ExternalHost: "[2001:db8::12]",
+		Protocol:     "trojan",
+		SettingsJSON: `{"clients":[]}`,
+		Enabled:      true,
+		SubExposed:   &falseVal,
+	}); err != nil {
+		t.Fatalf("create exit-trojan failed: %v", err)
+	}
+
+	// Baseline sync on Exit-B (no relay outbounds yet)
+	sync0, err := nodeSvc.HandleAgentSync(ctx, nodeB.ID, &domain.AgentSyncRequest{})
+	if err != nil {
+		t.Fatalf("baseline HandleAgentSync failed: %v", err)
+	}
+	hash0 := sync0.ConfigHash
+	if strings.Contains(sync0.ConfigJSON, "relay-auto:") {
+		t.Fatalf("expected no relay-auto clients in baseline config, got: %s", sync0.ConfigJSON)
+	}
+
+	// 1. Master outbound "to-exit" -> Exit-B Host:ExternalPort (443)
+	masterUUID := "11111111-1111-1111-1111-111111111111"
+	if err := configSvc.SaveOutboundByNode(ctx, 0, domain.Outbound{
+		Tag:          "to-exit",
+		Protocol:     "vless",
+		SettingsJSON: fmt.Sprintf(`{"vnext":[{"address":"127.0.0.12","port":443,"users":[{"id":"%s","encryption":"none","flow":"none"}]}]}`, masterUUID),
+	}); err != nil {
+		t.Fatalf("SaveOutboundByNode master failed: %v", err)
+	}
+
+	// 2. Remote A outbound with SAME tag "to-exit" -> Exit-B inbound ExternalHost (case-insensitive)
+	remoteAUUID := "22222222-2222-2222-2222-222222222222"
+	if err := configSvc.SaveOutboundByNode(ctx, nodeA.ID, domain.Outbound{
+		Tag:          "to-exit",
+		Protocol:     "vless",
+		SettingsJSON: fmt.Sprintf(`{"vnext":[{"address":"RELAY-EXIT.EXAMPLE.TEST","port":20443,"users":[{"id":"%s","encryption":"none","flow":"xtls-rprx-vision"}]}]}`, remoteAUUID),
+	}); err != nil {
+		t.Fatalf("SaveOutboundByNode nodeA failed: %v", err)
+	}
+
+	// 3. Self-loop outbound on Exit-B pointing to itself -> MUST be ignored
+	selfUUID := "33333333-3333-3333-3333-333333333333"
+	if err := configSvc.SaveOutboundByNode(ctx, nodeB.ID, domain.Outbound{
+		Tag:          "self-loop",
+		Protocol:     "vless",
+		SettingsJSON: fmt.Sprintf(`{"vnext":[{"address":"127.0.0.12","port":20443,"users":[{"id":"%s","encryption":"none"}]}]}`, selfUUID),
+	}); err != nil {
+		t.Fatalf("SaveOutboundByNode nodeB self-loop failed: %v", err)
+	}
+
+	// 4. Remote C outbound with SAME tag "to-exit" -> Exit-B trojan IPv6 ExternalHost
+	remoteCPass := "remote-c-trojan-secret"
+	if err := configSvc.SaveOutboundByNode(ctx, nodeC.ID, domain.Outbound{
+		Tag:          "to-exit",
+		Protocol:     "trojan",
+		SettingsJSON: fmt.Sprintf(`{"servers":[{"address":"2001:db8::12","port":28443,"password":"%s"}]}`, remoteCPass),
+	}); err != nil {
+		t.Fatalf("SaveOutboundByNode nodeC failed: %v", err)
+	}
+
+	// 5. Exit-B sync must immediately observe refreshed ConfigHash and receive all 3 non-colliding static clients (no self-loop)
+	sync1, err := nodeSvc.HandleAgentSync(ctx, nodeB.ID, &domain.AgentSyncRequest{ConfigHash: hash0})
+	if err != nil {
+		t.Fatalf("HandleAgentSync after remote outbound mutations failed: %v", err)
+	}
+	if sync1.ConfigUnchanged || sync1.ConfigHash == hash0 {
+		t.Fatalf("expected Exit-B ConfigHash to refresh after remote outbound save, hash0=%s hash1=%s", hash0, sync1.ConfigHash)
+	}
+
+	var compiled struct {
+		Inbounds []struct {
+			Tag      string `json:"tag"`
+			Settings struct {
+				Clients []map[string]interface{} `json:"clients"`
+			} `json:"settings"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal([]byte(sync1.ConfigJSON), &compiled); err != nil {
+		t.Fatalf("unmarshal Exit-B compiled config failed: %v", err)
+	}
+	clientsByInbound := make(map[string]map[string]map[string]interface{})
+	for _, inb := range compiled.Inbounds {
+		m := make(map[string]map[string]interface{})
+		for _, cl := range inb.Settings.Clients {
+			if email, ok := cl["email"].(string); ok {
+				m[email] = cl
+			}
+		}
+		clientsByInbound[inb.Tag] = m
+	}
+
+	vlessClients := clientsByInbound["exit-vless"]
+	masterEmail := "relay-auto:to-exit@internal"
+	nodeAEmail := fmt.Sprintf("relay-auto:n%d:to-exit@internal", nodeA.ID)
+	if cl := vlessClients[masterEmail]; cl == nil || cl["id"] != masterUUID || cl["flow"] != nil && cl["flow"] != "" {
+		t.Fatalf("unexpected Master static relay client in exit-vless: %+v", vlessClients)
+	}
+	if cl := vlessClients[nodeAEmail]; cl == nil || cl["id"] != remoteAUUID || cl["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("unexpected Remote-A static relay client in exit-vless: %+v", vlessClients)
+	}
+	if len(vlessClients) != 2 {
+		t.Fatalf("expected exactly 2 static relay clients (no self-loop) in exit-vless, got %d: %+v", len(vlessClients), vlessClients)
+	}
+
+	trojanClients := clientsByInbound["exit-trojan"]
+	nodeCEmail := fmt.Sprintf("relay-auto:n%d:to-exit@internal", nodeC.ID)
+	if cl := trojanClients[nodeCEmail]; cl == nil || cl["password"] != remoteCPass {
+		t.Fatalf("unexpected Remote-C trojan static relay client: %+v", trojanClients)
+	}
+
+	// 6. ConfigService preview (GetNodeCompiledConfigRaw) and ListNodes expected hash must match Agent sync
+	previewRaw, err := configSvc.GetNodeCompiledConfigRaw(ctx, nodeB.ID)
+	if err != nil {
+		t.Fatalf("GetNodeCompiledConfigRaw failed: %v", err)
+	}
+	previewStr := string(previewRaw)
+	if !strings.Contains(previewStr, masterEmail) || !strings.Contains(previewStr, nodeAEmail) || !strings.Contains(previewStr, nodeCEmail) {
+		t.Fatalf("GetNodeCompiledConfigRaw missing expected cross-node static relay clients: %s", previewStr)
+	}
+	selfLoopEmail := fmt.Sprintf("relay-auto:n%d:self-loop@internal", nodeB.ID)
+	if strings.Contains(previewStr, selfLoopEmail) {
+		t.Fatalf("GetNodeCompiledConfigRaw leaked self-loop static client %s: %s", selfLoopEmail, previewStr)
+	}
+
+	// Report sync1.ConfigHash and verify ListNodes computes identical hash (synced)
+	if _, err := nodeSvc.HandleAgentSync(ctx, nodeB.ID, &domain.AgentSyncRequest{ConfigHash: sync1.ConfigHash}); err != nil {
+		t.Fatalf("second sync failed: %v", err)
+	}
+	nodeSvc.InvalidateAll()
+	nodes, err := nodeSvc.ListNodes(ctx)
+	if err != nil {
+		t.Fatalf("ListNodes failed: %v", err)
+	}
+	var foundB *domain.Node
+	for i := range nodes {
+		if nodes[i].ID == nodeB.ID {
+			foundB = &nodes[i]
+			break
+		}
+	}
+	if foundB == nil || foundB.ConfigSyncStatus != domain.NodeSyncStatusSynced || foundB.ExpectedConfigHash != sync1.ConfigHash {
+		t.Fatalf("expected ListNodes to compute matching structural hash (synced) for Exit-B, got %+v", foundB)
+	}
+
+	// 7. Deleting Remote-A's outbound must invalidate Exit-B cache and remove nodeA's static credential
+	if err := configSvc.DeleteOutboundByNode(ctx, nodeA.ID, "to-exit"); err != nil {
+		t.Fatalf("DeleteOutboundByNode nodeA failed: %v", err)
+	}
+	sync2, err := nodeSvc.HandleAgentSync(ctx, nodeB.ID, &domain.AgentSyncRequest{ConfigHash: sync1.ConfigHash})
+	if err != nil {
+		t.Fatalf("HandleAgentSync after nodeA delete failed: %v", err)
+	}
+	if sync2.ConfigUnchanged || sync2.ConfigHash == sync1.ConfigHash {
+		t.Fatalf("expected Exit-B ConfigHash to change after nodeA outbound deletion")
+	}
+	if strings.Contains(sync2.ConfigJSON, nodeAEmail) {
+		t.Fatalf("expected deleted nodeA static relay client %s to be removed, got: %s", nodeAEmail, sync2.ConfigJSON)
+	}
+	if !strings.Contains(sync2.ConfigJSON, masterEmail) {
+		t.Fatalf("expected Master static relay client %s to remain intact, got: %s", masterEmail, sync2.ConfigJSON)
+	}
+}
+
+func TestNodeService_GetNodeDependencies_RemoteAndExternalHostReferences(t *testing.T) {
+	nodeSvc, configSvc, _, nodeRepo, inboundRepo, _ := setupNodeServiceTestEnv(t)
+	configSvc.WithNodeRepo(nodeRepo).WithNodeCacheInvalidator(nodeSvc)
+	ctx := context.Background()
+
+	nodeSvc.WithLocalOutboundsProvider(func(context.Context) ([]domain.Outbound, error) {
+		return []domain.Outbound{
+			{
+				Tag:          "shared-tag",
+				Protocol:     "vless",
+				SettingsJSON: `{"vnext":[{"address":"127.0.0.22","port":443,"users":[{"id":"u-master"}]}]}`,
+			},
+		}, nil
+	})
+
+	nodeA, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Entry-A", Host: "127.0.0.21"})
+	if err != nil {
+		t.Fatalf("CreateNode A failed: %v", err)
+	}
+	nodeB, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Exit-B", Host: "127.0.0.22"})
+	if err != nil {
+		t.Fatalf("CreateNode B failed: %v", err)
+	}
+
+	if err := inboundRepo.Create(ctx, &domain.Inbound{
+		NodeID:       nodeB.ID,
+		Tag:          "b-vless",
+		Port:         20443,
+		ExternalPort: 443,
+		ExternalHost: "cdn-b.example.test",
+		Protocol:     "vless",
+		Enabled:      true,
+	}); err != nil {
+		t.Fatalf("create b-vless failed: %v", err)
+	}
+
+	// Remote A references Exit-B both via nodeB.Host (same tag "shared-tag" as Master) and via inbound ExternalHost
+	if err := nodeRepo.UpdateNodeConfig(
+		ctx,
+		nodeA.ID,
+		`[
+			{"tag":"shared-tag","protocol":"vless","settingsJson":"{\"vnext\":[{\"address\":\"127.0.0.22\",\"port\":443,\"users\":[{\"id\":\"u-a1\"}]}]}"},
+			{"tag":"a-to-b-cdn","protocol":"trojan","settingsJson":"{\"servers\":[{\"address\":\"CDN-B.EXAMPLE.TEST\",\"port\":8443,\"password\":\"p-a2\"}]}"}
+		]`,
+		"",
+		"",
+	); err != nil {
+		t.Fatalf("UpdateNodeConfig nodeA failed: %v", err)
+	}
+	// Exit-B self-reference must be ignored
+	if err := nodeRepo.UpdateNodeConfig(
+		ctx,
+		nodeB.ID,
+		`[{"tag":"self-ref","protocol":"vless","settingsJson":"{\"vnext\":[{\"address\":\"127.0.0.22\",\"port\":443,\"users\":[{\"id\":\"u-self\"}]}]}"}]`,
+		"",
+		"",
+	); err != nil {
+		t.Fatalf("UpdateNodeConfig nodeB failed: %v", err)
+	}
+
+	deps, err := nodeSvc.GetNodeDependencies(ctx, nodeB.ID)
+	if err != nil {
+		t.Fatalf("GetNodeDependencies failed: %v", err)
+	}
+	if len(deps.ReferencingOutbounds) != 3 {
+		t.Fatalf("expected 3 referencing outbounds (1 Master + 2 Entry-A, excluding self), got %d: %+v", len(deps.ReferencingOutbounds), deps.ReferencingOutbounds)
+	}
+
+	// Sorted by SourceNodeID asc, then Tag asc
+	r0 := deps.ReferencingOutbounds[0]
+	if r0.SourceNodeID != 0 || r0.SourceNodeName != "本机 Master" || r0.Tag != "shared-tag" || r0.TargetAddress != "127.0.0.22" {
+		t.Fatalf("unexpected ref[0]: %+v", r0)
+	}
+	r1 := deps.ReferencingOutbounds[1]
+	if r1.SourceNodeID != nodeA.ID || r1.SourceNodeName != "Entry-A" || r1.Tag != "a-to-b-cdn" || !strings.EqualFold(r1.TargetAddress, "cdn-b.example.test") {
+		t.Fatalf("unexpected ref[1]: %+v", r1)
+	}
+	r2 := deps.ReferencingOutbounds[2]
+	if r2.SourceNodeID != nodeA.ID || r2.SourceNodeName != "Entry-A" || r2.Tag != "shared-tag" || r2.TargetAddress != "127.0.0.22" {
+		t.Fatalf("unexpected ref[2]: %+v", r2)
+	}
+
+	rawJSON, err := json.Marshal(deps)
+	if err != nil {
+		t.Fatalf("marshal deps failed: %v", err)
+	}
+	if !strings.Contains(string(rawJSON), `"sourceNodeId":0`) || !strings.Contains(string(rawJSON), `"sourceNodeName":"本机 Master"`) || !strings.Contains(string(rawJSON), `"sourceNodeName":"Entry-A"`) {
+		t.Fatalf("expected sourceNodeId & sourceNodeName in JSON, got %s", string(rawJSON))
+	}
+}

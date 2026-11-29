@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"panel/internal/domain"
+	"panel/internal/pkg/crypto"
 	"panel/internal/pkg/jsonc"
 	"panel/internal/protocol"
 )
@@ -622,6 +623,7 @@ func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, err
 			v := true
 			ib.SubExposed = &v
 		}
+		ib.RealityPublicKey = deriveInboundRealityPublicKey(ib.StreamSettings)
 		if ib.NodeID != 0 {
 			ib.LatencyMs = 0
 			ib.IsAlive = false
@@ -646,6 +648,30 @@ func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, err
 	wg.Wait()
 
 	return list, nil
+}
+
+func deriveInboundRealityPublicKey(streamSettingsJSON string) string {
+	trimmed := strings.TrimSpace(streamSettingsJSON)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return ""
+	}
+	var stream struct {
+		Security        string `json:"security"`
+		RealitySettings *struct {
+			PrivateKey string `json:"privateKey"`
+			PublicKey  string `json:"publicKey"`
+		} `json:"realitySettings"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &stream); err != nil {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(stream.Security), "reality") || stream.RealitySettings == nil {
+		return ""
+	}
+	if priv := strings.TrimSpace(stream.RealitySettings.PrivateKey); priv != "" {
+		return crypto.DerivePublicKeyFromPrivate(priv)
+	}
+	return strings.TrimSpace(stream.RealitySettings.PublicKey)
 }
 
 func (s *ConfigService) isCoreRunning(ctx context.Context) bool {
@@ -912,7 +938,7 @@ func normalizeRoutingWithInbounds(cfg domain.RoutingConfig, inbounds []domain.In
 
 	// 自动过滤内部 api 规则，并对历史遗留堆叠规则进行幂等去重
 	seen := make(map[string]bool)
-	var cleanRules []domain.RoutingRule
+	cleanRules := make([]domain.RoutingRule, 0, len(cfg.Rules))
 	for _, r := range cfg.Rules {
 		if (len(r.InboundTag) > 0 && r.InboundTag[0] == "api") || r.OutboundTag == "api" {
 			continue
@@ -1097,11 +1123,11 @@ func (s *ConfigService) SaveOutboundByNode(ctx context.Context, nodeID uint, out
 	}
 	updatedList := upsertOutboundItem(existingList, outbound)
 
-	localOutbounds, err := s.readLocalOutboundsBestEffortLocked(ctx)
+	relaySources, err := s.collectRelayOutboundSourcesLocked(ctx, nodeID, updatedList, true)
 	if err != nil {
 		return err
 	}
-	staticClients := extractStaticRelayClients(node, nodeInbounds, localOutbounds)
+	staticClients := extractStaticRelayClientsFromSources(node, nodeInbounds, relaySources)
 	if _, err := s.validateRemoteNodeConfig(nodeInbounds, updatedList, routing, dns, users, staticClients); err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
 	}
@@ -1113,7 +1139,7 @@ func (s *ConfigService) SaveOutboundByNode(ctx context.Context, nodeID uint, out
 	if err := s.persistRemoteNodeConfig(ctx, nodeID, string(encoded), node.RoutingJSON, node.DNSJSON); err != nil {
 		return err
 	}
-	s.invalidateNodeCache(nodeID)
+	s.invalidateAllNodeCaches()
 	return nil
 }
 
@@ -1159,11 +1185,11 @@ func (s *ConfigService) DeleteOutboundByNode(ctx context.Context, nodeID uint, t
 		}
 	}
 
-	localOutbounds, err := s.readLocalOutboundsBestEffortLocked(ctx)
+	relaySources, err := s.collectRelayOutboundSourcesLocked(ctx, nodeID, updatedList, true)
 	if err != nil {
 		return err
 	}
-	staticClients := extractStaticRelayClients(node, nodeInbounds, localOutbounds)
+	staticClients := extractStaticRelayClientsFromSources(node, nodeInbounds, relaySources)
 	if _, err := s.validateRemoteNodeConfig(nodeInbounds, updatedList, routing, dns, users, staticClients); err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
 	}
@@ -1175,7 +1201,7 @@ func (s *ConfigService) DeleteOutboundByNode(ctx context.Context, nodeID uint, t
 	if err := s.persistRemoteNodeConfig(ctx, nodeID, string(encoded), node.RoutingJSON, node.DNSJSON); err != nil {
 		return err
 	}
-	s.invalidateNodeCache(nodeID)
+	s.invalidateAllNodeCaches()
 	return nil
 }
 
@@ -1225,7 +1251,14 @@ func (s *ConfigService) GetRoutingConfigByNode(ctx context.Context, nodeID uint)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if nodeID == 0 {
-		return s.getRoutingConfigLocked(ctx)
+		res, err := s.getRoutingConfigLocked(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if res.Rules == nil {
+			res.Rules = make([]domain.RoutingRule, 0)
+		}
+		return res, nil
 	}
 	node, err := s.getNodeForConfigLocked(ctx, nodeID)
 	if err != nil {
@@ -1242,7 +1275,14 @@ func (s *ConfigService) GetRoutingConfigByNode(ctx context.Context, nodeID uint)
 			return nil, fmt.Errorf("read node %d inbounds failed: %w", nodeID, err)
 		}
 	}
-	return normalizeNodeRouting(rawCfg, nodeInbounds)
+	res, err := normalizeNodeRouting(rawCfg, nodeInbounds)
+	if err != nil {
+		return nil, err
+	}
+	if res.Rules == nil {
+		res.Rules = make([]domain.RoutingRule, 0)
+	}
+	return res, nil
 }
 
 func (s *ConfigService) getRoutingConfigLocked(ctx context.Context) (*domain.RoutingConfig, error) {
@@ -1288,13 +1328,19 @@ func (s *ConfigService) SaveRoutingConfigByNode(ctx context.Context, nodeID uint
 	if cfgCopy.DomainStrategy == "" {
 		cfgCopy.DomainStrategy = "IPIfNonMatch"
 	}
+	if cfgCopy.Rules == nil {
+		cfgCopy.Rules = make([]domain.RoutingRule, 0)
+	}
 	ensureSubRouteRules(&cfgCopy, nodeInbounds)
+	if cfgCopy.Rules == nil {
+		cfgCopy.Rules = make([]domain.RoutingRule, 0)
+	}
 
-	localOutbounds, err := s.readLocalOutboundsBestEffortLocked(ctx)
+	relaySources, err := s.collectRelayOutboundSourcesLocked(ctx, 0, nil, false)
 	if err != nil {
 		return err
 	}
-	staticClients := extractStaticRelayClients(node, nodeInbounds, localOutbounds)
+	staticClients := extractStaticRelayClientsFromSources(node, nodeInbounds, relaySources)
 	if _, err := s.validateRemoteNodeConfig(nodeInbounds, outbounds, &cfgCopy, dns, users, staticClients); err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
 	}
@@ -1384,7 +1430,7 @@ func ensureSubRouteRules(routing *domain.RoutingConfig, inbounds []domain.Inboun
 	}
 
 	// 2. 清理已删除/改号的僵尸 SubRoute 纯兜底规则，并就地同步已修改的 OutboundTag 与 AllowedUsers
-	var reconciled []domain.RoutingRule
+	reconciled := make([]domain.RoutingRule, 0, len(routing.Rules))
 	for _, r := range routing.Rules {
 		if r.VlessRoute != "" && len(r.InboundTag) == 1 && isPureSubRouteFallbackRule(r) {
 			inbTag := r.InboundTag[0]
@@ -1520,11 +1566,11 @@ func (s *ConfigService) SaveDNSConfigByNode(ctx context.Context, nodeID uint, cf
 	}
 	normalized := normalizeDNSConfig(*cfg)
 
-	localOutbounds, err := s.readLocalOutboundsBestEffortLocked(ctx)
+	relaySources, err := s.collectRelayOutboundSourcesLocked(ctx, 0, nil, false)
 	if err != nil {
 		return err
 	}
-	staticClients := extractStaticRelayClients(node, nodeInbounds, localOutbounds)
+	staticClients := extractStaticRelayClientsFromSources(node, nodeInbounds, relaySources)
 	if _, err := s.validateRemoteNodeConfig(nodeInbounds, outbounds, routing, normalized, users, staticClients); err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
 	}
@@ -1552,11 +1598,11 @@ func (s *ConfigService) GetNodeCompiledConfigRaw(ctx context.Context, nodeID uin
 	if err != nil {
 		return nil, err
 	}
-	localOutbounds, err := s.readLocalOutboundsBestEffortLocked(ctx)
+	relaySources, err := s.collectRelayOutboundSourcesLocked(ctx, 0, nil, false)
 	if err != nil {
 		return nil, err
 	}
-	staticClients := extractStaticRelayClients(node, nodeInbounds, localOutbounds)
+	staticClients := extractStaticRelayClientsFromSources(node, nodeInbounds, relaySources)
 	return s.validateRemoteNodeConfig(nodeInbounds, outbounds, routing, dns, users, staticClients)
 }
 
@@ -1576,6 +1622,38 @@ func (s *ConfigService) readLocalOutboundsBestEffortLocked(ctx context.Context) 
 		return nil, fmt.Errorf("read local outbounds failed: %w", err)
 	}
 	return outbounds, nil
+}
+
+func (s *ConfigService) collectRelayOutboundSourcesLocked(
+	ctx context.Context,
+	overrideNodeID uint,
+	overrideOutbounds []domain.Outbound,
+	hasOverride bool,
+) ([]RelayOutboundSource, error) {
+	localOutbounds, err := s.readLocalOutboundsBestEffortLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var allNodes []domain.Node
+	if s.nodeRepo != nil {
+		allNodes, err = s.nodeRepo.ListAll(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read nodes for relay sources failed: %w", err)
+		}
+		if hasOverride && overrideNodeID > 0 {
+			encoded, err := json.Marshal(overrideOutbounds)
+			if err != nil {
+				return nil, fmt.Errorf("marshal candidate outbounds for node %d failed: %w", overrideNodeID, err)
+			}
+			for i := range allNodes {
+				if allNodes[i].ID == overrideNodeID {
+					allNodes[i].OutboundsJSON = string(encoded)
+					break
+				}
+			}
+		}
+	}
+	return collectAllRelayOutboundSources(localOutbounds, allNodes), nil
 }
 
 func (s *ConfigService) loadRemoteNodeStateLocked(ctx context.Context, nodeID uint) (

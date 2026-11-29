@@ -385,6 +385,7 @@ func (s *NodeService) ListNodes(ctx context.Context) ([]domain.Node, error) {
 				slog.String("error", localOutboundsErr.Error()),
 			)
 		} else if inboundsErr == nil {
+			relaySources := collectAllRelayOutboundSources(localOutbounds, nodes)
 			var g errgroup.Group
 			g.SetLimit(max(1, min(runtime.GOMAXPROCS(0), 8)))
 			for _, idx := range missed {
@@ -395,7 +396,7 @@ func (s *NodeService) ListNodes(ctx context.Context) ([]domain.Node, error) {
 						ctx,
 						node,
 						inboundsByNode[node.ID],
-						localOutbounds,
+						relaySources,
 						preloadStructEpoch,
 						preloadNodeEpochs[node.ID],
 					)
@@ -764,7 +765,7 @@ func (s *NodeService) notifyStateChange(ctx context.Context, node *domain.Node, 
 	s.stateNotifier(ctx, node, oldState, newState, reason)
 }
 
-// GetNodeDependencies inspects bound inbounds, Master relay outbounds targeting node.Host, and node custom config flags.
+// GetNodeDependencies inspects bound inbounds, Master & remote relay outbounds targeting node.Host or inbound ExternalHost, and node custom config flags.
 func (s *NodeService) GetNodeDependencies(ctx context.Context, id uint) (*domain.NodeDependencies, error) {
 	node, err := s.nodeRepo.GetByID(ctx, id)
 	if err != nil {
@@ -773,12 +774,19 @@ func (s *NodeService) GetNodeDependencies(ctx context.Context, id uint) (*domain
 	node.PopulateConfigFlags()
 
 	boundInbounds := make([]domain.NodeBoundInboundSummary, 0)
+	targetHosts := make(map[string]struct{})
+	if h := normalizeHostForMatch(node.Host); h != "" {
+		targetHosts[strings.ToLower(h)] = struct{}{}
+	}
 	if s.inboundRepo != nil {
 		inbounds, err := s.inboundRepo.FindByNodeID(ctx, id)
 		if err != nil {
 			return nil, fmt.Errorf("list bound inbounds failed: %w", err)
 		}
 		for _, inb := range inbounds {
+			if eh := normalizeHostForMatch(inb.ExternalHost); eh != "" {
+				targetHosts[strings.ToLower(eh)] = struct{}{}
+			}
 			boundInbounds = append(boundInbounds, domain.NodeBoundInboundSummary{
 				ID:         inb.ID,
 				Tag:        inb.Tag,
@@ -792,44 +800,59 @@ func (s *NodeService) GetNodeDependencies(ctx context.Context, id uint) (*domain
 	}
 
 	referencingOutbounds := make([]domain.NodeReferencingOutboundSummary, 0)
-	nodeHost := normalizeHostForMatch(node.Host)
-	if s.localOutboundsProvider != nil && nodeHost != "" {
-		localOutbounds, err := s.localOutboundsProvider(ctx)
-		if err != nil {
-			if !errors.Is(err, domain.ErrNotFound) {
-				slog.Warn("Failed to load local outbounds for node dependencies",
-					slog.Uint64("node_id", uint64(id)),
-					slog.String("error", err.Error()),
-				)
-			}
-		} else {
-			seen := make(map[string]struct{})
-			for _, ob := range localOutbounds {
-				for _, ep := range extractOutboundTargetEndpoints(ob) {
-					if !strings.EqualFold(ep.Address, nodeHost) {
-						continue
-					}
-					key := fmt.Sprintf("%s|%s|%d", ob.Tag, strings.ToLower(ep.Address), ep.Port)
-					if _, dup := seen[key]; dup {
-						continue
-					}
-					seen[key] = struct{}{}
-					referencingOutbounds = append(referencingOutbounds, domain.NodeReferencingOutboundSummary{
-						Tag:           ob.Tag,
-						Protocol:      ep.Protocol,
-						TargetAddress: ep.Address,
-						TargetPort:    ep.Port,
-					})
+	if len(targetHosts) > 0 {
+		var localOutbounds []domain.Outbound
+		if s.localOutboundsProvider != nil {
+			localOutbounds, err = s.localOutboundsProvider(ctx)
+			if err != nil {
+				if !errors.Is(err, domain.ErrNotFound) {
+					slog.Warn("Failed to load local outbounds for node dependencies",
+						slog.Uint64("node_id", uint64(id)),
+						slog.String("error", err.Error()),
+					)
 				}
+				localOutbounds = nil
 			}
-			if len(referencingOutbounds) > 1 {
-				sort.Slice(referencingOutbounds, func(i, j int) bool {
-					if referencingOutbounds[i].Tag != referencingOutbounds[j].Tag {
-						return referencingOutbounds[i].Tag < referencingOutbounds[j].Tag
-					}
-					return referencingOutbounds[i].TargetPort < referencingOutbounds[j].TargetPort
+		}
+		allNodes, err := s.nodeRepo.ListAll(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list nodes for dependencies failed: %w", err)
+		}
+		sources := collectAllRelayOutboundSources(localOutbounds, allNodes)
+		seen := make(map[string]struct{})
+		for _, src := range sources {
+			if src.SourceNodeID == id {
+				continue
+			}
+			for _, ep := range extractOutboundTargetEndpoints(src.Outbound) {
+				if _, matched := targetHosts[strings.ToLower(ep.Address)]; !matched {
+					continue
+				}
+				key := fmt.Sprintf("%d|%s|%s|%d", src.SourceNodeID, src.Outbound.Tag, strings.ToLower(ep.Address), ep.Port)
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+				referencingOutbounds = append(referencingOutbounds, domain.NodeReferencingOutboundSummary{
+					SourceNodeID:   src.SourceNodeID,
+					SourceNodeName: src.SourceNodeName,
+					Tag:            src.Outbound.Tag,
+					Protocol:       ep.Protocol,
+					TargetAddress:  ep.Address,
+					TargetPort:     ep.Port,
 				})
 			}
+		}
+		if len(referencingOutbounds) > 1 {
+			sort.Slice(referencingOutbounds, func(i, j int) bool {
+				if referencingOutbounds[i].SourceNodeID != referencingOutbounds[j].SourceNodeID {
+					return referencingOutbounds[i].SourceNodeID < referencingOutbounds[j].SourceNodeID
+				}
+				if referencingOutbounds[i].Tag != referencingOutbounds[j].Tag {
+					return referencingOutbounds[i].Tag < referencingOutbounds[j].Tag
+				}
+				return referencingOutbounds[i].TargetPort < referencingOutbounds[j].TargetPort
+			})
 		}
 	}
 
@@ -885,6 +908,7 @@ func (s *NodeService) DeleteNodeWithAction(ctx context.Context, id uint, action 
 		}
 		s.invalidateAuthCache()
 		s.purgeNodeMemoryState(id)
+		s.InvalidateAll()
 		return []string{}, nil
 
 	case "cascade":
@@ -900,6 +924,7 @@ func (s *NodeService) DeleteNodeWithAction(ctx context.Context, id uint, action 
 		}
 		s.invalidateAuthCache()
 		s.purgeNodeMemoryState(id)
+		s.InvalidateAll()
 		if len(deletedTags) > 0 {
 			s.InvalidateUsers()
 		}
@@ -1498,7 +1523,7 @@ func waitSingleflight[T any](ctx context.Context, ch <-chan singleflight.Result)
 func prepareNodeCompileInputs(
 	node *domain.Node,
 	nodeInbounds []domain.Inbound,
-	localOutbounds []domain.Outbound,
+	relaySources []RelayOutboundSource,
 ) ([]domain.Outbound, *domain.RoutingConfig, *domain.DNSConfig, []domain.StaticInboundClient, error) {
 	outbounds, err := parseNodeOutbounds(node.OutboundsJSON, false)
 	if err != nil {
@@ -1517,10 +1542,48 @@ func prepareNodeCompileInputs(
 		return nil, nil, nil, nil, fmt.Errorf("parse node %d dns failed: %w", node.ID, err)
 	}
 	var staticClients []domain.StaticInboundClient
-	if len(localOutbounds) > 0 {
-		staticClients = extractStaticRelayClients(node, nodeInbounds, localOutbounds)
+	if len(relaySources) > 0 {
+		staticClients = extractStaticRelayClientsFromSources(node, nodeInbounds, relaySources)
 	}
 	return outbounds, routing, dns, staticClients, nil
+}
+
+func (s *NodeService) loadNodeAndRelaySources(ctx context.Context, nodeID uint, needRelaySources bool) (*domain.Node, []RelayOutboundSource, error) {
+	if !needRelaySources {
+		node, err := s.nodeRepo.GetByID(ctx, nodeID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load node %d failed: %w", nodeID, err)
+		}
+		return node, nil, nil
+	}
+
+	allNodes, err := s.nodeRepo.ListAll(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load nodes for node %d failed: %w", nodeID, err)
+	}
+	var targetNode *domain.Node
+	for i := range allNodes {
+		if allNodes[i].ID == nodeID {
+			n := allNodes[i]
+			targetNode = &n
+			break
+		}
+	}
+	if targetNode == nil {
+		return nil, nil, fmt.Errorf("load node %d failed: %w", nodeID, domain.ErrNotFound)
+	}
+
+	var localOutbounds []domain.Outbound
+	if s.localOutboundsProvider != nil {
+		localOutbounds, err = s.localOutboundsProvider(ctx)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, nil, fmt.Errorf("load local outbounds for node %d relay injection failed: %w", nodeID, err)
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			localOutbounds = nil
+		}
+	}
+	return targetNode, collectAllRelayOutboundSources(localOutbounds, allNodes), nil
 }
 
 func (s *NodeService) getOrBuildStructuralHashPreparsed(
@@ -1574,7 +1637,7 @@ func (s *NodeService) getOrBuildStructuralHashWithInputs(
 	ctx context.Context,
 	node *domain.Node,
 	nodeInbounds []domain.Inbound,
-	localOutbounds []domain.Outbound,
+	relaySources []RelayOutboundSource,
 	startStructEpoch uint64,
 	startNodeEpoch uint64,
 ) (string, error) {
@@ -1592,7 +1655,7 @@ func (s *NodeService) getOrBuildStructuralHashWithInputs(
 	}
 	s.mu.RUnlock()
 
-	outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, localOutbounds)
+	outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, relaySources)
 	if err != nil {
 		return "", err
 	}
@@ -1648,23 +1711,12 @@ func (s *NodeService) getOrBuildStructuralHash(ctx context.Context, nodeID uint)
 			}
 		}
 
-		node, err := s.nodeRepo.GetByID(flightCtx, nodeID)
+		node, relaySources, err := s.loadNodeAndRelaySources(flightCtx, nodeID, len(nodeInbounds) > 0)
 		if err != nil {
-			return "", fmt.Errorf("load node %d failed: %w", nodeID, err)
+			return "", err
 		}
 
-		var localOutbounds []domain.Outbound
-		if s.localOutboundsProvider != nil {
-			localOutbounds, err = s.localOutboundsProvider(flightCtx)
-			if err != nil && !errors.Is(err, domain.ErrNotFound) {
-				return "", fmt.Errorf("load local outbounds for node %d relay injection failed: %w", nodeID, err)
-			}
-			if errors.Is(err, domain.ErrNotFound) {
-				localOutbounds = nil
-			}
-		}
-
-		outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, localOutbounds)
+		outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, relaySources)
 		if err != nil {
 			return "", err
 		}
@@ -1729,23 +1781,12 @@ func (s *NodeService) getOrBuildSnapshot(ctx context.Context, nodeID uint) (*cac
 			}
 		}
 
-		node, err := s.nodeRepo.GetByID(flightCtx, nodeID)
+		node, relaySources, err := s.loadNodeAndRelaySources(flightCtx, nodeID, len(nodeInbounds) > 0)
 		if err != nil {
-			return nil, fmt.Errorf("load node %d failed: %w", nodeID, err)
+			return nil, err
 		}
 
-		var localOutbounds []domain.Outbound
-		if s.localOutboundsProvider != nil {
-			localOutbounds, err = s.localOutboundsProvider(flightCtx)
-			if err != nil && !errors.Is(err, domain.ErrNotFound) {
-				return nil, fmt.Errorf("load local outbounds for node %d relay injection failed: %w", nodeID, err)
-			}
-			if errors.Is(err, domain.ErrNotFound) {
-				localOutbounds = nil
-			}
-		}
-
-		outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, localOutbounds)
+		outbounds, routing, dns, staticClients, err := prepareNodeCompileInputs(node, nodeInbounds, relaySources)
 		if err != nil {
 			return nil, err
 		}
@@ -2374,19 +2415,79 @@ func extractOutboundTargetEndpoints(ob domain.Outbound) []outboundTargetEndpoint
 	return endpoints
 }
 
-// extractStaticRelayClients matches local VLESS/VMess/Trojan outbounds pointing to node.Host and a remote inbound's Port/ExternalPort,
-// preserving each outbound's exact flow value without synthesizing vision flow.
+const localMasterNodeName = "本机 Master"
+
+// RelayOutboundSource associates an outbound with its owning node (0 = local Master, >0 = remote managed node).
+type RelayOutboundSource struct {
+	SourceNodeID   uint
+	SourceNodeName string
+	Outbound       domain.Outbound
+}
+
+func collectAllRelayOutboundSources(localOutbounds []domain.Outbound, allNodes []domain.Node) []RelayOutboundSource {
+	sources := make([]RelayOutboundSource, 0, len(localOutbounds))
+	for _, ob := range localOutbounds {
+		sources = append(sources, RelayOutboundSource{
+			SourceNodeID:   0,
+			SourceNodeName: localMasterNodeName,
+			Outbound:       ob,
+		})
+	}
+	for _, n := range allNodes {
+		if strings.TrimSpace(n.OutboundsJSON) == "" {
+			continue
+		}
+		obs, err := parseNodeOutbounds(n.OutboundsJSON, false)
+		if err != nil {
+			slog.Warn("Failed to parse remote node outbounds for relay source collection",
+				slog.Uint64("source_node_id", uint64(n.ID)),
+				slog.String("source_node_name", n.Name),
+				slog.String("error", err.Error()),
+			)
+			continue
+		}
+		for _, ob := range obs {
+			sources = append(sources, RelayOutboundSource{
+				SourceNodeID:   n.ID,
+				SourceNodeName: n.Name,
+				Outbound:       ob,
+			})
+		}
+	}
+	return sources
+}
+
+// extractStaticRelayClients matches local Master VLESS/VMess/Trojan outbounds pointing to node.Host (or inbound ExternalHost)
+// and a remote inbound's Port/ExternalPort, preserving each outbound's exact flow value without synthesizing vision flow.
 func extractStaticRelayClients(node *domain.Node, nodeInbounds []domain.Inbound, localOutbounds []domain.Outbound) []domain.StaticInboundClient {
-	if node == nil || len(nodeInbounds) == 0 || len(localOutbounds) == 0 {
+	if len(localOutbounds) == 0 {
 		return nil
 	}
-	nodeHost := normalizeHostForMatch(node.Host)
-	if nodeHost == "" {
+	sources := make([]RelayOutboundSource, 0, len(localOutbounds))
+	for _, ob := range localOutbounds {
+		sources = append(sources, RelayOutboundSource{
+			SourceNodeID:   0,
+			SourceNodeName: localMasterNodeName,
+			Outbound:       ob,
+		})
+	}
+	return extractStaticRelayClientsFromSources(node, nodeInbounds, sources)
+}
+
+// extractStaticRelayClientsFromSources matches Master and remote VLESS/VMess/Trojan outbounds pointing to targetNode.Host
+// or target inbound's ExternalHost and Port/ExternalPort, skipping self-loops and prefixing remote client emails by SourceNodeID.
+func extractStaticRelayClientsFromSources(targetNode *domain.Node, targetInbounds []domain.Inbound, sources []RelayOutboundSource) []domain.StaticInboundClient {
+	if targetNode == nil || len(targetInbounds) == 0 || len(sources) == 0 {
 		return nil
 	}
+	nodeHost := normalizeHostForMatch(targetNode.Host)
 
 	var result []domain.StaticInboundClient
-	for _, ob := range localOutbounds {
+	for _, src := range sources {
+		if src.SourceNodeID > 0 && src.SourceNodeID == targetNode.ID {
+			continue
+		}
+		ob := src.Outbound
 		proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
 		if proto != "vless" && proto != "vmess" && proto != "trojan" {
 			continue
@@ -2399,15 +2500,23 @@ func extractStaticRelayClients(node *domain.Node, nodeInbounds []domain.Inbound,
 		if ep.Address == "" || ep.Port <= 0 || ep.CredID == "" {
 			continue
 		}
-		if !strings.EqualFold(ep.Address, nodeHost) {
-			continue
+
+		email := "relay-auto:" + ob.Tag + "@internal"
+		if src.SourceNodeID > 0 {
+			email = fmt.Sprintf("relay-auto:n%d:%s@internal", src.SourceNodeID, ob.Tag)
 		}
 
-		for _, inb := range nodeInbounds {
+		for _, inb := range targetInbounds {
 			if !inb.Enabled || inb.Tag == "api" {
 				continue
 			}
 			if !strings.EqualFold(strings.TrimSpace(inb.Protocol), proto) {
+				continue
+			}
+			extHost := normalizeHostForMatch(inb.ExternalHost)
+			hostMatched := (nodeHost != "" && strings.EqualFold(ep.Address, nodeHost)) ||
+				(extHost != "" && strings.EqualFold(ep.Address, extHost))
+			if !hostMatched {
 				continue
 			}
 			if ep.Port != inb.Port && !(inb.ExternalPort > 0 && ep.Port == inb.ExternalPort) {
@@ -2418,7 +2527,7 @@ func extractStaticRelayClients(node *domain.Node, nodeInbounds []domain.Inbound,
 				Protocol:   proto,
 				ID:         ep.CredID,
 				Flow:       ep.Flow,
-				Email:      "relay-auto:" + ob.Tag + "@internal",
+				Email:      email,
 			})
 		}
 	}

@@ -83,12 +83,19 @@ export interface StreamPipelineUnit {
   outbound: TopologyNode
 }
 
+function normalizeHostForMatch(host: string): string {
+  let h = host.trim()
+  if (h.startsWith('[')) h = h.slice(1)
+  if (h.endsWith(']')) h = h.slice(0, -1)
+  return h.trim().toLowerCase()
+}
+
 export function matchManagedNodeForOutbound(
   ob: any,
   nodesList: NodeItem[],
   activeNodeId: number
 ): NodeItem | null {
-  if (activeNodeId !== 0 || !ob || !Array.isArray(nodesList) || nodesList.length === 0) {
+  if (!ob || !Array.isArray(nodesList) || nodesList.length === 0) {
     return null
   }
   const protocol = String(ob.protocol || '').toLowerCase()
@@ -108,8 +115,15 @@ export function matchManagedNodeForOutbound(
     if (!address || !(port > 0)) {
       return null
     }
-    const normalizedAddr = address.toLowerCase()
-    return nodesList.find((n) => (n.host || '').trim().toLowerCase() === normalizedAddr) || null
+    const normalizedAddr = normalizeHostForMatch(address)
+    if (!normalizedAddr) {
+      return null
+    }
+    return (
+      nodesList.find(
+        (n) => n.id !== activeNodeId && normalizeHostForMatch(n.host || '') === normalizedAddr
+      ) || null
+    )
   } catch {
     return null
   }

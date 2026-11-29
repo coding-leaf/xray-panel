@@ -337,12 +337,14 @@ type NodeBoundInboundSummary struct {
 	SubExposed bool   `json:"subExposed"`
 }
 
-// NodeReferencingOutboundSummary summarizes a local Master relay outbound targeting a managed node's Host.
+// NodeReferencingOutboundSummary summarizes a Master or remote relay outbound targeting a managed node's Host or inbound ExternalHost.
 type NodeReferencingOutboundSummary struct {
-	Tag           string `json:"tag"`
-	Protocol      string `json:"protocol"`
-	TargetAddress string `json:"targetAddress"`
-	TargetPort    int    `json:"targetPort"`
+	SourceNodeID   uint   `json:"sourceNodeId"`
+	SourceNodeName string `json:"sourceNodeName,omitempty"`
+	Tag            string `json:"tag"`
+	Protocol       string `json:"protocol"`
+	TargetAddress  string `json:"targetAddress"`
+	TargetPort     int    `json:"targetPort"`
 }
 
 // NodeDependencies describes resources and risks attached to a managed node before deletion.

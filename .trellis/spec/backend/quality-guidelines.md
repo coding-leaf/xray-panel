@@ -646,3 +646,15 @@ $1 ~ /^[0-9A-Fa-f]{64}$/ && ($2 == asset || $2 == ("*" asset))
 # 通用 POSIX awk / mawk / gawk 全兼容写法
 length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/ && ($2 == asset || $2 == ("*" asset))
 ```
+
+---
+
+## Scenario: 空入站路由非 nil 切片与全向跨节点静态中转凭据契约
+
+### 1. Contracts
+- **面向前端的 JSON 列表切片严禁序列化为 `null`**：`domain.RoutingConfig.Rules`（无 `omitempty`）、`NodeDependencies.BoundInbounds` / `ReferencingOutbounds` 等前端直接 `.push()` / `.map()` 消费的字段，后端在 `normalizeRoutingWithInbounds`、`ensureSubRouteRules`、`GetRoutingConfigByNode`、`SaveRoutingConfigByNode` 等出口必须显式初始化为非 `nil` 空切片（`make([]T, 0)`），避免新装 0 入站远端节点返回 `"rules":null` 触发前端空指针崩溃。
+- **全向跨节点静态中转凭据注入 (`extractStaticRelayClientsFromSources`)**：
+  - 统一收集 Master (`SourceNodeID == 0`) 与所有远端节点出站（跳过 `SourceNodeID == targetNode.ID` 防自环），同时匹配 `targetNode.Host` 与 `inb.ExternalHost`（均经 `normalizeHostForMatch` 去 IPv6 方括号并忽略大小写）；
+  - 静态凭据邮箱必须严格满足 Agent 动态同步保护契约 `HasPrefix("relay-auto:") && HasSuffix("@internal")`（`internal/agent/config_manager.go:251`）：Master 保持 `relay-auto:<tag>@internal`，远端来源采用 `relay-auto:n<sourceNodeID>:<tag>@internal` 防止多入口同名 Tag 碰撞；
+  - 任意节点（含 `nodeID > 0`）执行 `SaveOutboundByNode`、`DeleteOutboundByNode` 或 `DeleteNodeWithAction` 成功后均必须触发 `invalidateAllNodeCaches()`，保障落地节点 `ConfigHash` 实时刷新；`GetNodeDependencies` 须同步扫描 Master 与其他远端节点引用并附带 `sourceNodeId`/`sourceNodeName`。
+- **REALITY 公钥派生透出**：`domain.Inbound.RealityPublicKey`（`gorm:"-" json:"realityPublicKey,omitempty"`）仅在 `ConfigService.ListInbounds` 由私钥实时派生（`crypto.DerivePublicKeyFromPrivate`），不落库、不污染编译配置，异常静默降级返回空串以防阻断列表查询。

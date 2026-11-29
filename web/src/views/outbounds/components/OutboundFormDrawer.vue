@@ -2,10 +2,93 @@
   <Drawer
     v-model="isOpen"
     :title="isEditing ? `编辑出站节点：${form.tag}` : '添加新出站节点'"
-    description="配置将同步回写磁盘 config.json 并平滑重启核心应用"
+    :description="drawerDescription"
     width="w-full sm:max-w-xl md:max-w-2xl"
   >
     <form id="outbound-form" @submit.prevent="handleSubmit" class="space-y-4 text-xs">
+      <!-- 从托管节点入站快捷导入（中转互联，仅新建态展示） -->
+      <div v-if="!isEditing" class="rounded-lg border border-border bg-card overflow-hidden">
+        <button
+          type="button"
+          @click="importExpanded = !importExpanded"
+          class="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-neutral-900/60 transition-colors"
+        >
+          <div class="flex items-center gap-2 min-w-0">
+            <ArrowDownToLine class="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span class="font-medium text-foreground truncate">
+              从托管节点入站快捷导入（中转互联）
+            </span>
+            <span
+              class="px-1.5 py-0.5 rounded bg-neutral-900 border border-border text-[10px] font-mono text-muted-foreground shrink-0"
+            >
+              {{ importLoading ? '加载中...' : `${relayCandidateCount} 可选` }}
+            </span>
+          </div>
+          <component
+            :is="importExpanded ? ChevronUp : ChevronDown"
+            class="w-3.5 h-3.5 text-muted-foreground shrink-0"
+          />
+        </button>
+
+        <div v-if="importExpanded" class="px-3.5 pb-3 pt-2 border-t border-border/60 space-y-2">
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <select
+              v-model="selectedImportInboundId"
+              :disabled="importLoading || relayInboundGroups.length === 0"
+              aria-label="选择目标托管节点入站"
+              class="flex-1 min-w-0 bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono text-xs focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
+            >
+              <option value="">
+                {{
+                  importLoading
+                    ? '正在加载全站节点入站列表...'
+                    : relayInboundGroups.length === 0
+                      ? '暂无可中转的其他节点入站（已排除当前节点）'
+                      : '选择目标节点入站以自动填充中转参数...'
+                }}
+              </option>
+              <optgroup
+                v-for="group in relayInboundGroups"
+                :key="group.nodeId"
+                :label="group.label"
+              >
+                <option v-for="inb in group.inbounds" :key="inb.id" :value="String(inb.id)">
+                  {{ formatInboundOptionLabel(inb) }}
+                </option>
+              </optgroup>
+            </select>
+
+            <button
+              type="button"
+              :disabled="!selectedImportInboundId || importLoading"
+              @click="applySelectedInbound"
+              class="px-3 py-2 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-medium inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+            >
+              <ArrowDownToLine class="w-3.5 h-3.5" />
+              <span>一键填充</span>
+            </button>
+          </div>
+
+          <p
+            v-if="lastImportedNotice"
+            :class="[
+              'text-[11px] leading-relaxed',
+              lastImportedNotice.tone === 'warning'
+                ? 'text-amber-300'
+                : lastImportedNotice.tone === 'info'
+                  ? 'text-sky-300'
+                  : 'text-emerald-400',
+            ]"
+          >
+            {{ lastImportedNotice.text }}
+          </p>
+          <p v-else class="text-[11px] text-muted-foreground leading-relaxed">
+            仅展示其他节点的可中转代理入站（VLESS / VMess / Trojan /
+            Shadowsocks），自动填充连接、传输、REALITY/TLS 与随机凭据。
+          </p>
+        </div>
+      </div>
+
       <SectionCard title="基本标识与协议">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <FormField
@@ -192,14 +275,29 @@
         </div>
 
         <div v-if="['vless', 'vmess', 'trojan'].includes(form.protocol)">
-          <FormField label="UUID / 密码 (Password)" required>
-            <input
-              v-model="form.proxyPassword"
-              type="text"
-              required
-              placeholder="UUID 或密码"
-              class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-ring"
-            />
+          <FormField
+            :label="form.protocol === 'trojan' ? 'Trojan 密码 (Password)' : 'UUID (用户标识)'"
+            required
+          >
+            <div class="flex items-center gap-2">
+              <input
+                v-model="form.proxyPassword"
+                type="text"
+                required
+                :placeholder="
+                  form.protocol === 'trojan' ? '输入或随机生成 Trojan 密码' : '输入或随机生成 UUID'
+                "
+                class="flex-1 min-w-0 bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+              <button
+                type="button"
+                @click="generateProxyCredential"
+                class="px-2.5 py-2 rounded-md bg-neutral-900 hover:bg-neutral-800 border border-border text-foreground text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors"
+              >
+                <RefreshCw class="w-3.5 h-3.5" />
+                <span>随机生成</span>
+              </button>
+            </div>
           </FormField>
         </div>
 
@@ -341,6 +439,9 @@
               "
               class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-40 font-mono"
             >
+              <option v-if="form.vlessFlow === ''" value="" hidden>
+                none (无流控 - 适用于 XHTTP / gRPC / WS 等)
+              </option>
               <option value="xtls-rprx-vision">
                 xtls-rprx-vision (XTLS Vision 极速流控 - 推荐)
               </option>
@@ -356,25 +457,35 @@
             ['vless', 'vmess', 'trojan', 'shadowsocks'].includes(form.protocol) &&
             form.streamNetwork === 'xhttp'
           "
-          class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border/60"
+          class="space-y-3 pt-2 border-t border-border/60"
         >
-          <FormField label="XHTTP 路径 (Path)">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <FormField label="XHTTP 路径 (Path)">
+              <input
+                v-model="form.xhttpPath"
+                type="text"
+                placeholder="/mbqyfa4grswh5ntz"
+                class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+            </FormField>
+            <FormField label="XHTTP 模式 (Mode)">
+              <select
+                v-model="form.xhttpMode"
+                class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
+              >
+                <option value="auto">auto</option>
+                <option value="stream-up">stream-up</option>
+                <option value="stream-one">stream-one</option>
+              </select>
+            </FormField>
+          </div>
+          <FormField label="XHTTP Host 头部 (选填)">
             <input
-              v-model="form.xhttpPath"
+              v-model="form.xhttpHost"
               type="text"
-              placeholder="/mbqyfa4grswh5ntz"
+              placeholder="例如：example.com"
               class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
             />
-          </FormField>
-          <FormField label="XHTTP 模式 (Mode)">
-            <select
-              v-model="form.xhttpMode"
-              class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
-            >
-              <option value="auto">auto</option>
-              <option value="stream-up">stream-up</option>
-              <option value="stream-one">stream-one</option>
-            </select>
           </FormField>
         </div>
 
@@ -425,6 +536,24 @@
               v-model="form.httpupgradeHost"
               type="text"
               placeholder="例如：example.com"
+              class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+          </FormField>
+        </div>
+
+        <!-- gRPC 专用参数 -->
+        <div
+          v-if="
+            ['vless', 'vmess', 'trojan', 'shadowsocks'].includes(form.protocol) &&
+            form.streamNetwork === 'grpc'
+          "
+          class="pt-2 border-t border-border/60"
+        >
+          <FormField label="gRPC 服务名称 (serviceName)" hint="须与对端入站 gRPC serviceName 一致">
+            <input
+              v-model="form.grpcServiceName"
+              type="text"
+              placeholder="xray-grpc"
               class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
             />
           </FormField>
@@ -518,6 +647,14 @@
               </select>
             </FormField>
           </div>
+          <FormField label="TLS ALPN (选填，逗号分隔)">
+            <input
+              v-model="form.tlsAlpn"
+              type="text"
+              placeholder="例如：h2,http/1.1"
+              class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+          </FormField>
         </div>
       </SectionCard>
 
@@ -692,19 +829,35 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { AlertTriangle } from 'lucide-vue-next'
+import { AlertTriangle, ArrowDownToLine, ChevronDown, ChevronUp, RefreshCw } from 'lucide-vue-next'
+import api from '../../../api'
+import { useActiveNode } from '../../../composables/useActiveNode'
 import { toast } from '../../../utils/toast'
 import Drawer from '../../../components/ui/Drawer.vue'
 import Button from '../../../components/ui/Button.vue'
 import FormField from '../../../components/ui/FormField.vue'
 import SectionCard from '../../../components/ui/SectionCard.vue'
-import type { OutboundItem, OutboundFormState, OutboundPayload } from '../types'
-import { createDefaultOutboundForm, populateOutboundForm, sanitizeOutboundPayload } from '../types'
+import type {
+  OutboundItem,
+  OutboundFormState,
+  OutboundPayload,
+  RelayInboundCandidate,
+} from '../types'
+import {
+  buildOutboundFormFromInbound,
+  createDefaultOutboundForm,
+  generateSecurePassword,
+  generateSecureUuid,
+  isRelaySupportedProtocol,
+  populateOutboundForm,
+  sanitizeOutboundPayload,
+} from '../types'
 
 const props = defineProps<{
   modelValue: boolean
   editingOutbound: OutboundItem | null
   outbounds?: OutboundItem[]
+  currentNodeId?: number
   saving: boolean
 }>()
 
@@ -713,7 +866,15 @@ const emit = defineEmits<{
   (e: 'save', payload: OutboundPayload): void
 }>()
 
+const { nodesList, loadNodes } = useActiveNode()
+
 const form = ref<OutboundFormState>(createDefaultOutboundForm())
+const importExpanded = ref(true)
+const importLoading = ref(false)
+const allInbounds = ref<RelayInboundCandidate[]>([])
+const selectedImportInboundId = ref('')
+const lastImportedNotice = ref<{ tone: 'success' | 'warning' | 'info'; text: string } | null>(null)
+let importFetchSeq = 0
 
 const isOpen = computed({
   get: () => props.modelValue,
@@ -721,6 +882,147 @@ const isOpen = computed({
 })
 
 const isEditing = computed(() => !!props.editingOutbound)
+const effectiveCurrentNodeId = computed(() => props.currentNodeId || 0)
+const isRemoteNode = computed(() => effectiveCurrentNodeId.value > 0)
+
+const drawerDescription = computed(() =>
+  isRemoteNode.value
+    ? '保存后将通过 Agent 同步至对应远端托管节点并自动触发中转凭据关联'
+    : '配置将同步回写磁盘 config.json 并平滑重启核心应用'
+)
+
+interface RelayInboundGroup {
+  nodeId: number
+  label: string
+  inbounds: RelayInboundCandidate[]
+}
+
+const relayInboundGroups = computed<RelayInboundGroup[]>(() => {
+  const currentId = effectiveCurrentNodeId.value
+  const nodeMap = new Map(nodesList.value.map((n) => [n.id, n]))
+  const grouped = new Map<number, RelayInboundCandidate[]>()
+
+  for (const inb of allInbounds.value) {
+    const inbNodeId = inb.nodeId || 0
+    if (inbNodeId === currentId) continue
+    if (!isRelaySupportedProtocol(inb.protocol)) continue
+    const list = grouped.get(inbNodeId) || []
+    list.push(inb)
+    grouped.set(inbNodeId, list)
+  }
+
+  const result: RelayInboundGroup[] = []
+  const sortedNodeIds = Array.from(grouped.keys()).sort((a, b) => a - b)
+  for (const nodeId of sortedNodeIds) {
+    const list = grouped.get(nodeId) || []
+    let label = '本机 Master (#0)'
+    if (nodeId > 0) {
+      const node = nodeMap.get(nodeId)
+      if (node) {
+        const regionPart = node.region ? ` (${node.region})` : ''
+        const hostPart = node.host ? ` · ${node.host}` : ''
+        label = `${node.name}${regionPart}${hostPart}`
+      } else {
+        label = `托管节点 #${nodeId}`
+      }
+    }
+    result.push({
+      nodeId,
+      label,
+      inbounds: list,
+    })
+  }
+  return result
+})
+
+const relayCandidateCount = computed(() =>
+  relayInboundGroups.value.reduce((acc, g) => acc + g.inbounds.length, 0)
+)
+
+const formatInboundOptionLabel = (inb: RelayInboundCandidate): string => {
+  const proto = (inb.protocol || '').toUpperCase()
+  const port = inb.externalPort && inb.externalPort > 0 ? inb.externalPort : inb.port
+  const remark = inb.remark ? ` (${inb.remark})` : ''
+  const disabledSuffix = inb.enabled === false ? ' [已停用]' : ''
+  return `[${proto}] ${inb.tag} · :${port}${remark}${disabledSuffix}`
+}
+
+const fetchRelayCandidates = async () => {
+  const seq = ++importFetchSeq
+  importLoading.value = true
+  try {
+    const [inboundsRes] = await Promise.all([api.get('/inbounds'), loadNodes()])
+    if (seq !== importFetchSeq) return
+    allInbounds.value = Array.isArray(inboundsRes) ? inboundsRes : []
+  } catch (err) {
+    if (seq !== importFetchSeq) return
+    console.error('Failed to load relay inbound candidates:', err)
+    allInbounds.value = []
+  } finally {
+    if (seq === importFetchSeq) {
+      importLoading.value = false
+    }
+  }
+}
+
+const resolveUniqueTag = (baseTag: string): string => {
+  const existing = new Set((props.outbounds || []).map((o) => o.tag))
+  if (!existing.has(baseTag)) return baseTag
+  let suffix = 2
+  while (existing.has(`${baseTag}-${suffix}`)) {
+    suffix += 1
+  }
+  return `${baseTag}-${suffix}`
+}
+
+const applySelectedInbound = () => {
+  const targetId = Number(selectedImportInboundId.value)
+  if (!targetId) return
+  const targetInbound = allInbounds.value.find((inb) => inb.id === targetId)
+  if (!targetInbound) {
+    toast.warning('未找到所选目标入站')
+    return
+  }
+
+  const targetNodeId = targetInbound.nodeId || 0
+  const node = targetNodeId > 0 ? nodesList.value.find((n) => n.id === targetNodeId) || null : null
+  const result = buildOutboundFormFromInbound(
+    targetInbound,
+    node ? { id: node.id, name: node.name, host: node.host } : null
+  )
+  result.form.tag = resolveUniqueTag(result.form.tag)
+  form.value = result.form
+
+  if (result.missingAddress) {
+    const msg = result.isMasterTarget
+      ? '已填充目标入站参数，但本机 Master 未配置外部地址，请手动补填公网域名/IP，并确认对应用户凭据已在用户管理中授权'
+      : '已填充目标入站参数，但目标节点未配置公网地址，请手动补填服务器地址；保存后落地节点将自动注入该中转凭据'
+    lastImportedNotice.value = { tone: 'warning', text: msg }
+    toast.warning(msg)
+  } else if (result.isMasterTarget) {
+    const msg =
+      '已填充本机 Master 入站参数，请确认对应中转凭据已在用户管理中授权（或替换为已授权用户的 UUID / 密码）'
+    lastImportedNotice.value = { tone: 'info', text: msg }
+    toast.info(msg)
+  } else if (result.missingRealityPublicKey) {
+    const msg =
+      '已填充目标入站参数，但未获取到 REALITY 公钥 (pbk)，请手动核对 Public Key；保存后落地节点将自动注入该中转凭据'
+    lastImportedNotice.value = { tone: 'warning', text: msg }
+    toast.warning(msg)
+  } else {
+    const msg = '已填充目标入站参数，保存后落地节点将自动注入该中转凭据'
+    lastImportedNotice.value = { tone: 'success', text: msg }
+    toast.success(msg)
+  }
+}
+
+const generateProxyCredential = () => {
+  if (form.value.protocol === 'trojan') {
+    form.value.proxyPassword = generateSecurePassword(24)
+    return
+  }
+  form.value.proxyPassword = generateSecureUuid()
+}
 
 const isProxyProtocol = computed(() =>
   ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks', 'http'].includes(form.value.protocol)
@@ -729,6 +1031,8 @@ const isProxyProtocol = computed(() =>
 const isVisionFlow = computed(
   () =>
     form.value.protocol === 'vless' &&
+    form.value.streamNetwork === 'tcp' &&
+    ['reality', 'tls'].includes(form.value.streamSecurity) &&
     (form.value.vlessFlow === 'xtls-rprx-vision' ||
       form.value.vlessFlow === 'xtls-rprx-vision-udp443')
 )
@@ -852,6 +1156,9 @@ watch(
         form.value = populateOutboundForm(ob)
       } else {
         form.value = createDefaultOutboundForm()
+        selectedImportInboundId.value = ''
+        lastImportedNotice.value = null
+        fetchRelayCandidates()
       }
     }
   },

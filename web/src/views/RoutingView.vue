@@ -65,6 +65,17 @@
       </span>
     </div>
 
+    <!-- Empty Inbound Hint Banner (Remote Node) -->
+    <div
+      v-if="dependenciesLoaded && isEffectiveRemoteNode && availableInboundTags.length === 0"
+      class="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200 text-xs flex items-center gap-2"
+    >
+      <Info class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+      <span>
+        当前节点暂无入站，可先预配全局/出站分流规则；如需按来源入站分流请先在「入站网关」创建入站
+      </span>
+    </div>
+
     <!-- Domain Strategy & Presets Bar -->
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
       <!-- Strategy Selector -->
@@ -975,6 +986,7 @@ import {
   ArrowUp,
   ArrowDown,
   Server,
+  Info,
 } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
@@ -1005,7 +1017,9 @@ export interface RoutingRule {
 
 export interface RoutingConfig {
   domainStrategy: string
+  domainMatcher?: string
   rules: RoutingRule[]
+  balancers?: any[]
 }
 
 export interface RuleFormData {
@@ -1097,9 +1111,11 @@ const availableInboundTags = computed(() => {
 })
 
 let fetchDepSeq = 0
+const dependenciesLoaded = ref(false)
 
 const fetchAllDependencies = async () => {
   const seq = ++fetchDepSeq
+  dependenciesLoaded.value = false
   const nodeQuery = `?nodeId=${effectiveNodeId.value}`
   try {
     const [routeRes, inbRes, outRes]: any = await Promise.all([
@@ -1108,11 +1124,20 @@ const fetchAllDependencies = async () => {
       api.get(`/outbounds${nodeQuery}`),
     ])
     if (seq !== fetchDepSeq) return
-    routingConfig.value = routeRes || { domainStrategy: 'IPIfNonMatch', rules: [] }
+    routingConfig.value = {
+      domainStrategy: routeRes?.domainStrategy || 'IPIfNonMatch',
+      ...(routeRes?.domainMatcher ? { domainMatcher: routeRes.domainMatcher } : {}),
+      rules: Array.isArray(routeRes?.rules) ? routeRes.rules : [],
+      ...(Array.isArray(routeRes?.balancers) ? { balancers: routeRes.balancers } : {}),
+    }
     inboundsList.value = Array.isArray(inbRes) ? inbRes : []
     outboundsList.value = Array.isArray(outRes) ? outRes : []
   } catch (err) {
     console.error(err)
+  } finally {
+    if (seq === fetchDepSeq) {
+      dependenciesLoaded.value = true
+    }
   }
 }
 
@@ -1284,6 +1309,9 @@ const saveRuleInDrawer = () => {
     return
   }
 
+  if (!Array.isArray(routingConfig.value.rules)) {
+    routingConfig.value.rules = []
+  }
   if (isEditingRule.value && editingIndex.value >= 0) {
     routingConfig.value.rules[editingIndex.value] = newRule
   } else {
@@ -1293,6 +1321,7 @@ const saveRuleInDrawer = () => {
 }
 
 const deleteRule = (idx: number) => {
+  if (!Array.isArray(routingConfig.value.rules)) return
   routingConfig.value.rules.splice(idx, 1)
 }
 
@@ -1459,6 +1488,9 @@ const openPresetWizard = (type: string) => {
 }
 
 const confirmInjectPreset = () => {
+  if (!Array.isArray(routingConfig.value.rules)) {
+    routingConfig.value.rules = []
+  }
   for (const r of presetData.value.rules) {
     routingConfig.value.rules.push({
       ...r,
@@ -1483,6 +1515,26 @@ const formatRuleSummary = (rule: any) => {
 }
 
 const saveAllRouting = async () => {
+  if (isEffectiveRemoteNode.value) {
+    const rules = Array.isArray(routingConfig.value.rules) ? routingConfig.value.rules : []
+    const unknownTags = Array.from(
+      new Set(
+        rules
+          .filter(
+            (r) =>
+              !r.balancerTag && typeof r.outboundTag === 'string' && r.outboundTag.trim() !== ''
+          )
+          .map((r) => r.outboundTag!.trim())
+          .filter((tag) => !isKnownOutbound(tag))
+      )
+    )
+    if (unknownTags.length > 0) {
+      const confirmed = confirm(
+        `检测到以下规则引用了当前节点尚不存在的出站 Tag：${unknownTags.join(', ')}\n继续保存可能导致 Agent xray -test 校验失败，确认继续保存吗？`
+      )
+      if (!confirmed) return
+    }
+  }
   saving.value = true
   try {
     await api.post(`/routing?nodeId=${effectiveNodeId.value}`, routingConfig.value)

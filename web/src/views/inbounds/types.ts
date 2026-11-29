@@ -46,6 +46,7 @@ export interface InboundItem {
   downBytes?: number
   enabled?: boolean
   subExposed?: boolean
+  realityPublicKey?: string
   createdAt?: string
   updatedAt?: string
   latencyMs?: number

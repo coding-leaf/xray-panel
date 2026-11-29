@@ -1661,7 +1661,8 @@ func TestConfigService_PerNodeConfigAndCacheInvalidation(t *testing.T) {
 		t.Fatalf("expected error for invalid outbound mux")
 	}
 
-	// 3. Save custom warp-out on remote node -> persisted & cache invalidated, local config untouched
+	// 3. Save custom warp-out on remote node -> persisted & all node caches invalidated (cross-node relay refresh), local config untouched
+	beforeRemoteSaveAll := inv.invalidateAllCnt
 	if err := svc.SaveOutboundByNode(ctx, node.ID, domain.Outbound{
 		Tag:          "warp-out",
 		Protocol:     "wireguard",
@@ -1669,8 +1670,8 @@ func TestConfigService_PerNodeConfigAndCacheInvalidation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveOutboundByNode failed: %v", err)
 	}
-	if len(inv.invalidatedNodes) != 1 || inv.invalidatedNodes[0] != node.ID {
-		t.Fatalf("expected InvalidateNode(%d), got %v", node.ID, inv.invalidatedNodes)
+	if inv.invalidateAllCnt != beforeRemoteSaveAll+1 {
+		t.Fatalf("expected InvalidateAll on remote outbound save, got %d -> %d", beforeRemoteSaveAll, inv.invalidateAllCnt)
 	}
 	localObs, err := svc.ListOutboundsByNode(ctx, 0)
 	if err != nil {
@@ -1730,9 +1731,12 @@ func TestConfigService_PerNodeConfigAndCacheInvalidation(t *testing.T) {
 		t.Fatalf("compiled remote preview missing expected fields: %s", rawStr)
 	}
 
-	// 7. Delete remote & local outbounds
+	// 7. Delete remote & local outbounds (both trigger InvalidateAll for cross-node relay refresh)
 	if err := svc.DeleteOutboundByNode(ctx, node.ID, "warp-out"); err != nil {
 		t.Fatalf("DeleteOutboundByNode remote failed: %v", err)
+	}
+	if inv.invalidateAllCnt != beforeAll+2 {
+		t.Fatalf("expected InvalidateAll on remote outbound delete, got %d -> %d", beforeAll, inv.invalidateAllCnt)
 	}
 	obsAfterDel, _ := svc.ListOutboundsByNode(ctx, node.ID)
 	for _, ob := range obsAfterDel {
@@ -1743,8 +1747,8 @@ func TestConfigService_PerNodeConfigAndCacheInvalidation(t *testing.T) {
 	if err := svc.DeleteOutboundByNode(ctx, 0, "relay-to-us"); err != nil {
 		t.Fatalf("DeleteOutboundByNode local failed: %v", err)
 	}
-	if inv.invalidateAllCnt != beforeAll+2 {
-		t.Fatalf("expected InvalidateAll on local outbound delete")
+	if inv.invalidateAllCnt != beforeAll+3 {
+		t.Fatalf("expected InvalidateAll on local outbound delete, got %d -> %d", beforeAll, inv.invalidateAllCnt)
 	}
 }
 
@@ -1878,6 +1882,197 @@ func TestConfigService_RawConfig_RejectsRemoteInboundTagCollision(t *testing.T) 
 	afterSyncDB, err := inboundRepo.GetByTag(ctx, "jp-remote-vless")
 	if err != nil || afterSyncDB.Port != 18443 || afterSyncDB.NodeID != 2 {
 		t.Fatalf("remote inbound mutated during rejected SyncFromFile: %+v err=%v", afterSyncDB, err)
+	}
+}
+
+func TestConfigService_EmptyInboundRemoteRouting_NeverReturnsNullRules(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "empty_routing_rules.db")
+	db, err := repository.InitSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	nodeRepo := repository.NewNodeRepository(db)
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+	cfgMgr := xray.NewConfigManager(filepath.Join(t.TempDir(), "local_xray.json"), "")
+	compiler := xray.NewXrayCompiler(8080)
+
+	ctx := context.Background()
+	if err := cfgMgr.WriteConfig(ctx, []byte(`{"inbounds":[],"outbounds":[{"tag":"direct","protocol":"freedom"}],"routing":{"domainStrategy":"IPIfNonMatch"}}`)); err != nil {
+		t.Fatalf("WriteConfig failed: %v", err)
+	}
+
+	svc := service.NewConfigService(cfgMgr, nil, inboundRepo, userRepo, snapshotRepo, compiler).
+		WithNodeRepo(nodeRepo)
+
+	node := &domain.Node{
+		Name:        "Empty-Remote-Node",
+		Host:        "127.0.0.1",
+		TokenHash:   "empty-routing-token-hash",
+		TokenPrefix: "empty-rt",
+		Enabled:     true,
+		RoutingJSON: "",
+	}
+	if err := nodeRepo.Create(ctx, node); err != nil {
+		t.Fatalf("create node failed: %v", err)
+	}
+
+	// 1. Fresh remote node with 0 inbounds and empty RoutingJSON must return non-nil [] rules
+	remoteCfg, err := svc.GetRoutingConfigByNode(ctx, node.ID)
+	if err != nil {
+		t.Fatalf("GetRoutingConfigByNode failed: %v", err)
+	}
+	if remoteCfg.Rules == nil || len(remoteCfg.Rules) != 0 {
+		t.Fatalf("expected non-nil empty rules slice, got %#v", remoteCfg.Rules)
+	}
+	rawRemote, err := json.Marshal(remoteCfg)
+	if err != nil {
+		t.Fatalf("marshal remote routing failed: %v", err)
+	}
+	if !strings.Contains(string(rawRemote), `"rules":[]`) || strings.Contains(string(rawRemote), `"rules":null`) {
+		t.Fatalf("expected JSON to contain \"rules\":[], got %s", string(rawRemote))
+	}
+
+	// 2. Saving a routing config with nil Rules must persist "rules":[] (not null)
+	if err := svc.SaveRoutingConfigByNode(ctx, node.ID, &domain.RoutingConfig{
+		DomainStrategy: "IPIfNonMatch",
+		Rules:          nil,
+	}); err != nil {
+		t.Fatalf("SaveRoutingConfigByNode with nil rules failed: %v", err)
+	}
+	storedNode, err := nodeRepo.GetByID(ctx, node.ID)
+	if err != nil {
+		t.Fatalf("GetByID failed: %v", err)
+	}
+	if !strings.Contains(storedNode.RoutingJSON, `"rules":[]`) || strings.Contains(storedNode.RoutingJSON, `"rules":null`) {
+		t.Fatalf("expected persisted RoutingJSON to contain \"rules\":[], got %s", storedNode.RoutingJSON)
+	}
+
+	// 3. Master (nodeID=0) with 0 inbounds and omitted rules must also return "rules":[]
+	localCfg, err := svc.GetRoutingConfigByNode(ctx, 0)
+	if err != nil {
+		t.Fatalf("GetRoutingConfigByNode(0) failed: %v", err)
+	}
+	if localCfg.Rules == nil {
+		t.Fatalf("expected non-nil rules for Master, got nil")
+	}
+	rawLocal, err := json.Marshal(localCfg)
+	if err != nil {
+		t.Fatalf("marshal local routing failed: %v", err)
+	}
+	if !strings.Contains(string(rawLocal), `"rules":[]`) {
+		t.Fatalf("expected Master JSON to contain \"rules\":[], got %s", string(rawLocal))
+	}
+}
+
+func TestConfigService_ListInbounds_DerivesRealityPublicKey(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "reality_pbk.db")
+	db, err := repository.InitSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+	compiler := xray.NewXrayCompiler(8080)
+	svc := service.NewConfigService(nil, nil, inboundRepo, userRepo, snapshotRepo, compiler)
+
+	kp, err := svc.GenerateRealityKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateRealityKeyPair failed: %v", err)
+	}
+
+	ctx := context.Background()
+	falseVal := false
+	inboundsToCreate := []*domain.Inbound{
+		{
+			NodeID:         0,
+			Tag:            "local-reality",
+			Port:           24443,
+			Listen:         "127.0.0.1",
+			Protocol:       "vless",
+			StreamSettings: fmt.Sprintf(`{"network":"tcp","security":"reality","realitySettings":{"privateKey":"%s","shortIds":["abcd"]}}`, kp.PrivateKey),
+			Enabled:        false, // disabled to skip TCP dial wait
+		},
+		{
+			NodeID:         5,
+			Tag:            "remote-reality-hidden",
+			Port:           24444,
+			Listen:         "0.0.0.0",
+			Protocol:       "vless",
+			StreamSettings: fmt.Sprintf(`{"network":"xhttp","security":"reality","realitySettings":{"privateKey":"%s","shortIds":["ef01"]}}`, kp.PrivateKey),
+			Enabled:        true,
+			SubExposed:     &falseVal,
+		},
+		{
+			NodeID:         5,
+			Tag:            "remote-tls",
+			Port:           24445,
+			Listen:         "0.0.0.0",
+			Protocol:       "trojan",
+			StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.test"}}`,
+			Enabled:        true,
+		},
+		{
+			NodeID:         5,
+			Tag:            "remote-bad-reality",
+			Port:           24446,
+			Listen:         "0.0.0.0",
+			Protocol:       "vless",
+			StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"privateKey":"not-a-valid-key"}}`,
+			Enabled:        true,
+		},
+	}
+	for _, ib := range inboundsToCreate {
+		if err := inboundRepo.Create(ctx, ib); err != nil {
+			t.Fatalf("create inbound %s failed: %v", ib.Tag, err)
+		}
+	}
+
+	list, err := svc.ListInbounds(ctx)
+	if err != nil {
+		t.Fatalf("ListInbounds failed: %v", err)
+	}
+	byTag := make(map[string]domain.Inbound, len(list))
+	for _, ib := range list {
+		byTag[ib.Tag] = ib
+	}
+
+	if got := byTag["local-reality"].RealityPublicKey; got != kp.PublicKey {
+		t.Fatalf("expected local-reality pbk=%q, got %q", kp.PublicKey, got)
+	}
+	if got := byTag["remote-reality-hidden"].RealityPublicKey; got != kp.PublicKey {
+		t.Fatalf("expected remote-reality-hidden pbk=%q, got %q", kp.PublicKey, got)
+	}
+	if got := byTag["remote-tls"].RealityPublicKey; got != "" {
+		t.Fatalf("expected empty pbk for tls inbound, got %q", got)
+	}
+	if got := byTag["remote-bad-reality"].RealityPublicKey; got != "" {
+		t.Fatalf("expected empty pbk for invalid privateKey, got %q", got)
+	}
+
+	rawRemote, err := json.Marshal(byTag["remote-reality-hidden"])
+	if err != nil {
+		t.Fatalf("marshal remote reality inbound failed: %v", err)
+	}
+	if !strings.Contains(string(rawRemote), fmt.Sprintf(`"realityPublicKey":"%s"`, kp.PublicKey)) {
+		t.Fatalf("expected JSON to include derived realityPublicKey, got %s", string(rawRemote))
+	}
+	rawTLS, err := json.Marshal(byTag["remote-tls"])
+	if err != nil {
+		t.Fatalf("marshal tls inbound failed: %v", err)
+	}
+	if strings.Contains(string(rawTLS), "realityPublicKey") {
+		t.Fatalf("expected realityPublicKey to be omitted for non-reality inbound, got %s", string(rawTLS))
 	}
 }
 

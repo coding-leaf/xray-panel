@@ -235,6 +235,24 @@
         <!-- Public Key & ShortIDs -->
         <div class="space-y-1.5 font-mono text-[11px]">
           <div
+            class="p-2 rounded bg-neutral-900/80 border border-border/40 flex items-center justify-between gap-2"
+          >
+            <div class="min-w-0 pr-2">
+              <span class="block text-[10px] text-muted-foreground">Public Key (pbk)</span>
+              <span class="text-foreground break-all">{{ realityPublicKey || '-' }}</span>
+            </div>
+            <Button
+              v-if="realityPublicKey"
+              variant="ghost"
+              size="sm"
+              class="h-6 px-2 text-[10px] shrink-0"
+              @click="copyText(realityPublicKey)"
+            >
+              <Copy class="w-3 h-3 mr-1" />
+              复制
+            </Button>
+          </div>
+          <div
             class="p-2 rounded bg-neutral-900/80 border border-border/40 flex items-center justify-between"
           >
             <div class="min-w-0 pr-2">
@@ -483,6 +501,14 @@ const emit = defineEmits<{
   (e: 'checkReality'): void
   (e: 'logs', inb: InboundItem): void
 }>()
+
+const realityPublicKey = computed(() => {
+  if (!props.inbound) return ''
+  return (
+    props.inbound.realityPublicKey?.trim() ||
+    getInboundRealityField(props.inbound, 'publicKey').trim()
+  )
+})
 
 const inboundRealityStatus = computed(() => {
   if (!props.inbound) return null

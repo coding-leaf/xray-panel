@@ -43,6 +43,7 @@
       v-model="showFormDrawer"
       :editing-outbound="editingOutbound"
       :outbounds="outbounds"
+      :current-node-id="effectiveNodeId"
       :saving="saving"
       @save="saveOutbound"
     />

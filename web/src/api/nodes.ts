@@ -66,6 +66,8 @@ export interface NodeReferencingOutboundSummary {
   protocol: string
   targetAddress: string
   targetPort: number
+  sourceNodeId?: number
+  sourceNodeName?: string
 }
 
 export interface NodeDependencies {

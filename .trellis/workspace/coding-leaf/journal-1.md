@@ -1171,3 +1171,25 @@ Completed Milestone 2: added -v/-version to cmd/agent and unified SHA-256 (mawk-
 ### Status
 
 [OK] **Completed**
+
+
+## Session 52: 远端空入站路由修复与跨节点快捷中转互联
+<!-- trellis-session: v=2 fp=fa4bbe2d45d39f9c -->
+
+**Date**: 2026-11-29
+**Task**: 远端空入站路由修复与跨节点快捷中转互联
+**Branch**: `master`
+
+### Summary
+
+根治新装 0 入站远端节点路由 rules:null 崩溃 Bug；泛化后端静态中转凭据注入支持 Remote→Remote 与 ExternalHost 及全节点缓存失效；入站接口派生透出 realityPublicKey；出站表单新增「从托管节点入站快捷导入」生成器与随机凭据/gRPC serviceName 修复，补齐入站详情公钥展示与远端拓扑中转徽章，全套门禁通过并沉淀 Spec。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `cc5b214` | feat(relay): fix empty-inbound null routing rules, enable all-node static relay, and add outbound quick import |
+
+### Status
+
+[OK] **Completed**

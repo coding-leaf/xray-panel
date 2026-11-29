@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 51
+- **Total Sessions**: 52
 - **Last Active**: 2026-11-29
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1173 | Active |
+| `journal-1.md` | ~1195 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 52 | 2026-11-29 | 远端空入站路由修复与跨节点快捷中转互联 | `cc5b214` | `master` |
 | 51 | 2026-11-29 | M2 节点工作台化与侧边栏极简收敛 | `1a948e1` | `master` |
 | 50 | 2026-11-29 | M1 多节点 UX 止血闭环（依赖预检、级联删节点、全节点入站与审计日志修复） | `4a5872e` | `master` |
 | 49 | 2026-11-28 | M2 Agent Install Verification, ListNodes Perf, and Release CI Gate | `5200eca` | `master` |

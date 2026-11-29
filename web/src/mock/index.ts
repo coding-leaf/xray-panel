@@ -54,6 +54,113 @@ interface MockNodeCommandRecord {
 
 const mockNodeCommands = new Map<string, MockNodeCommandRecord>()
 
+function hasNonEmptyMockConfig(raw: any): boolean {
+  if (typeof raw === 'boolean') return raw
+  if (Array.isArray(raw)) return raw.length > 0
+  if (raw && typeof raw === 'object') return Object.keys(raw).length > 0
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return trimmed !== '' && trimmed !== '[]' && trimmed !== '{}' && trimmed !== 'null'
+  }
+  return false
+}
+
+function normalizeMockHost(host: any): string {
+  let h = String(host || '').trim()
+  if (h.startsWith('[')) h = h.slice(1)
+  if (h.endsWith(']')) h = h.slice(0, -1)
+  return h.trim().toLowerCase()
+}
+
+function extractMockReferencingOutbounds(nodeHost: string, outbounds: any[]) {
+  const targetHost = normalizeMockHost(nodeHost)
+  if (!targetHost || !Array.isArray(outbounds)) return []
+  const results: Array<{
+    tag: string
+    protocol: string
+    targetAddress: string
+    targetPort: number
+  }> = []
+  const seen = new Set<string>()
+  for (const ob of outbounds) {
+    if (!ob) continue
+    let settings: any = ob.settings
+    if (!settings && typeof ob.settingsJson === 'string') {
+      const raw = ob.settingsJson.trim()
+      if (!raw || raw === '{}' || raw === 'null') continue
+      try {
+        settings = JSON.parse(raw)
+      } catch {
+        continue
+      }
+    }
+    if (!settings || typeof settings !== 'object') continue
+    const candidates: Array<{ address?: string; port?: number }> = []
+    if (Array.isArray(settings.vnext)) candidates.push(...settings.vnext)
+    if (Array.isArray(settings.servers)) candidates.push(...settings.servers)
+    for (const ep of candidates) {
+      if (!ep || normalizeMockHost(ep.address) !== targetHost) continue
+      const targetAddress = String(ep.address || '').trim()
+      const targetPort = Number(ep.port || 0)
+      const tag = String(ob.tag || '')
+      const dedupKey = `${tag}|${targetAddress}|${targetPort}`
+      if (seen.has(dedupKey)) continue
+      seen.add(dedupKey)
+      results.push({
+        tag,
+        protocol: String(ob.protocol || ''),
+        targetAddress,
+        targetPort,
+      })
+    }
+  }
+  return results
+}
+
+function enrichMockNode(node: any, inbounds: any[]) {
+  const nodeId = Number(node?.id || 0)
+  const inboundCount = Array.isArray(inbounds)
+    ? inbounds.filter((ib: any) => Number(ib?.nodeId || 0) === nodeId).length
+    : 0
+  const rawOutbounds = node?.outboundsJson ?? node?.OutboundsJSON ?? node?.outbounds
+  const rawRouting = node?.routingJson ?? node?.RoutingJSON ?? node?.routing
+  const rawDNS = node?.dnsJson ?? node?.DNSJSON ?? node?.dns
+  return {
+    ...node,
+    inboundCount,
+    hasCustomOutbounds:
+      rawOutbounds !== undefined
+        ? hasNonEmptyMockConfig(rawOutbounds)
+        : Boolean(node?.hasCustomOutbounds),
+    hasCustomRouting:
+      rawRouting !== undefined
+        ? hasNonEmptyMockConfig(rawRouting)
+        : Boolean(node?.hasCustomRouting),
+    hasCustomDNS:
+      rawDNS !== undefined ? hasNonEmptyMockConfig(rawDNS) : Boolean(node?.hasCustomDNS),
+  }
+}
+
+function removeDeletedTagsFromMockUsers(users: any[], deletedTags: string[]) {
+  if (!Array.isArray(users) || deletedTags.length === 0) return
+  const deletedSet = new Set(deletedTags)
+  for (const user of users) {
+    if (!user) continue
+    const rawList = Array.isArray(user.inboundTags)
+      ? user.inboundTags.map((t: any) => String(t || '').trim())
+      : typeof user.inboundTags === 'string'
+        ? user.inboundTags.split(',').map((t: string) => t.trim())
+        : []
+    const remaining = rawList.filter((t: string) => t !== '' && !deletedSet.has(t))
+    if (Array.isArray(user.inboundTags) || typeof user.inboundTags === 'string') {
+      user.inboundTags = remaining.join(',')
+    }
+    if (typeof user.inboundTag === 'string' && deletedSet.has(user.inboundTag.trim())) {
+      user.inboundTag = remaining[0] || ''
+    }
+  }
+}
+
 export async function handleMockRequest(url: string, method: string, data?: any): Promise<any> {
   const cleanUrl = url.split('?')[0]
   const state = loadMockState()
@@ -146,6 +253,14 @@ export async function handleMockRequest(url: string, method: string, data?: any)
 
   // 3. Inbounds 入站网关
   if (cleanUrl.endsWith('/inbounds') && method === 'GET') {
+    const urlObj = new URL(url, 'http://localhost')
+    const rawNodeId = (urlObj.searchParams.get('nodeId') || '').trim()
+    if (rawNodeId !== '') {
+      const nodeId = Number(rawNodeId)
+      if (!Number.isNaN(nodeId) && nodeId >= 0) {
+        return delay((state.inbounds || []).filter((ib: any) => Number(ib?.nodeId || 0) === nodeId))
+      }
+    }
     return delay(state.inbounds)
   }
 
@@ -1266,7 +1381,7 @@ export async function handleMockRequest(url: string, method: string, data?: any)
   }
 
   if (cleanUrl.endsWith('/admin/nodes') && method === 'GET') {
-    return delay(state.nodes)
+    return delay(state.nodes.map((n: any) => enrichMockNode(n, state.inbounds)))
   }
 
   if (cleanUrl.endsWith('/admin/nodes') && method === 'POST') {
@@ -1317,7 +1432,7 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     }
     state.nodes.push(created)
     saveMockState(state)
-    return delay({ ...created, token })
+    return delay({ ...enrichMockNode(created, state.inbounds), token })
   }
 
   const nodeRotateMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/rotate-token$/)
@@ -1355,7 +1470,7 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     }
     node.updatedAt = new Date().toISOString()
     saveMockState(state)
-    return delay(node)
+    return delay(enrichMockNode(node, state.inbounds))
   }
 
   const nodeInstallScriptMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/install-script$/)
@@ -1382,14 +1497,46 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     return delay({ nodeId: id, script })
   }
 
-  const nodeItemMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)$/)
+  const nodeDepsMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/dependencies\/?$/)
+  if (nodeDepsMatch && method === 'GET') {
+    const id = parseInt(nodeDepsMatch[1], 10)
+    const node = state.nodes.find((n: any) => n.id === id)
+    if (!node) {
+      return Promise.reject('节点不存在')
+    }
+    const boundInbounds = (state.inbounds || [])
+      .filter((ib: any) => Number(ib?.nodeId || 0) === id)
+      .map((ib: any) => ({
+        id: Number(ib.id),
+        tag: String(ib.tag || ''),
+        remark: String(ib.remark || ''),
+        protocol: String(ib.protocol || ''),
+        port: Number(ib.port || 0),
+        enabled: ib.enabled !== false,
+        subExposed: ib.subExposed !== false,
+      }))
+    const referencingOutbounds = extractMockReferencingOutbounds(node.host, state.outbounds || [])
+    const enriched = enrichMockNode(node, state.inbounds)
+    return delay({
+      nodeId: Number(enriched.id),
+      nodeName: String(enriched.name || ''),
+      canDelete: boundInbounds.length === 0,
+      boundInbounds,
+      referencingOutbounds,
+      hasCustomOutbounds: enriched.hasCustomOutbounds,
+      hasCustomRouting: enriched.hasCustomRouting,
+      hasCustomDNS: enriched.hasCustomDNS,
+    })
+  }
+
+  const nodeItemMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/?$/)
   if (nodeItemMatch && method === 'GET') {
     const id = parseInt(nodeItemMatch[1], 10)
     const node = state.nodes.find((n: any) => n.id === id)
     if (!node) {
       return Promise.reject('节点不存在')
     }
-    return delay(node)
+    return delay(enrichMockNode(node, state.inbounds))
   }
 
   if (nodeItemMatch && method === 'PUT') {
@@ -1410,22 +1557,44 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     }
     state.nodes[idx] = updated
     saveMockState(state)
-    return delay(updated)
+    return delay(enrichMockNode(updated, state.inbounds))
   }
 
   if (nodeItemMatch && method === 'DELETE') {
     const id = parseInt(nodeItemMatch[1], 10)
-    const bound = (state.inbounds || []).some((ib: any) => Number(ib.nodeId || 0) === id)
-    if (bound) {
-      return Promise.reject('cannot delete node: still has bound inbounds')
+    const urlObj = new URL(url, 'http://localhost')
+    const action = (urlObj.searchParams.get('action') || '').trim()
+    if (action !== '' && action !== 'cascade') {
+      return Promise.reject(`unsupported delete action "${action}"`)
     }
     const idx = state.nodes.findIndex((n: any) => n.id === id)
     if (idx === -1) {
       return Promise.reject('节点不存在')
     }
+    const boundInbounds = (state.inbounds || []).filter((ib: any) => Number(ib?.nodeId || 0) === id)
+    if (action === '') {
+      if (boundInbounds.length > 0) {
+        const tags = boundInbounds
+          .map((ib: any) => String(ib?.tag || '').trim())
+          .filter(Boolean)
+        const tagSummary = tags.length > 0 ? `: [${tags.join(', ')}]` : ''
+        return Promise.reject(
+          `cannot delete node: still has ${boundInbounds.length} bound inbound(s)${tagSummary}`
+        )
+      }
+      state.nodes.splice(idx, 1)
+      saveMockState(state)
+      return delay({ message: 'node deleted', deletedInboundTags: [] })
+    }
+
+    const deletedInboundTags = boundInbounds
+      .map((ib: any) => String(ib?.tag || '').trim())
+      .filter(Boolean)
+    state.inbounds = (state.inbounds || []).filter((ib: any) => Number(ib?.nodeId || 0) !== id)
+    removeDeletedTagsFromMockUsers(state.users, deletedInboundTags)
     state.nodes.splice(idx, 1)
     saveMockState(state)
-    return delay({ message: 'deleted' })
+    return delay({ message: 'node deleted', deletedInboundTags })
   }
 
   if (cleanUrl.endsWith('/geodata/progress') && method === 'GET') {

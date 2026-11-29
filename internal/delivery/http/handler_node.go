@@ -120,14 +120,37 @@ func (h *NodeHandler) Update(c *gin.Context) {
 	c.JSON(http.StatusOK, node)
 }
 
+func (h *NodeHandler) Dependencies(c *gin.Context) {
+	id, ok := parseUintIDParam(c, "id")
+	if !ok {
+		return
+	}
+	deps, err := h.nodeSvc.GetNodeDependencies(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, deps)
+}
+
 func (h *NodeHandler) Delete(c *gin.Context) {
 	id, ok := parseUintIDParam(c, "id")
 	if !ok {
 		return
 	}
-	if err := h.nodeSvc.DeleteNode(c.Request.Context(), id); err != nil {
+	action := strings.TrimSpace(c.Query("action"))
+	deletedTags, err := h.nodeSvc.DeleteNodeWithAction(c.Request.Context(), id, action)
+	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
+			return
+		}
+		if errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		if errors.Is(err, domain.ErrNodeHasInbounds) {
@@ -138,8 +161,22 @@ func (h *NodeHandler) Delete(c *gin.Context) {
 		return
 	}
 
-	h.auditSvc.RecordFromGin(c, auditActionNodeDelete, strconv.FormatUint(uint64(id), 10), fmt.Sprintf("删除节点 ID: %d", id), "SUCCESS")
-	c.JSON(http.StatusOK, gin.H{"message": "node deleted"})
+	if deletedTags == nil {
+		deletedTags = []string{}
+	}
+	detail := fmt.Sprintf("删除节点 ID: %d", id)
+	if action == "cascade" {
+		if len(deletedTags) > 0 {
+			detail = fmt.Sprintf("级联删除节点 ID: %d (同步删除入站: %s)", id, strings.Join(deletedTags, ", "))
+		} else {
+			detail = fmt.Sprintf("级联删除节点 ID: %d", id)
+		}
+	}
+	h.auditSvc.RecordFromGin(c, auditActionNodeDelete, strconv.FormatUint(uint64(id), 10), detail, "SUCCESS")
+	c.JSON(http.StatusOK, gin.H{
+		"message":            "node deleted",
+		"deletedInboundTags": deletedTags,
+	})
 }
 
 func (h *NodeHandler) RotateToken(c *gin.Context) {

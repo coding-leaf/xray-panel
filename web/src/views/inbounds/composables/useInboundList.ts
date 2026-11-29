@@ -241,7 +241,7 @@ export function useInboundList() {
   const realitySummary = ref<RealitySummaryStatus | null>(null)
   const searchQuery = ref('')
   const protocolFilter = ref('all')
-  const showAllNodes = ref(false)
+  const nodeFilter = ref<'all' | number>('all')
 
   const nodeMap = computed<Record<number, NodeItem>>(() => {
     const map: Record<number, NodeItem> = {}
@@ -251,10 +251,19 @@ export function useInboundList() {
     return map
   })
 
+  const inboundCountByNode = computed<Record<number, number>>(() => {
+    const counts: Record<number, number> = {}
+    for (const ib of inbounds.value) {
+      const nid = Number(ib.nodeId || 0)
+      counts[nid] = (counts[nid] || 0) + 1
+    }
+    return counts
+  })
+
   const filteredInbounds = computed(() => {
     return inbounds.value.filter((ib) => {
-      // Node filter (follows global activeNodeId unless showAllNodes is toggled)
-      if (!showAllNodes.value && (ib.nodeId || 0) !== activeNodeId.value) {
+      // Explicit node filter (defaults to 'all' so all nodes' inbounds are visible)
+      if (nodeFilter.value !== 'all' && (ib.nodeId || 0) !== nodeFilter.value) {
         return false
       }
       // Protocol filter
@@ -374,7 +383,6 @@ export function useInboundList() {
   }
 
   watch(activeNodeId, (newId) => {
-    showAllNodes.value = false
     fetchOutboundsForNode(newId)
   })
 
@@ -400,12 +408,13 @@ export function useInboundList() {
     usersList,
     nodesList,
     nodeMap,
+    inboundCountByNode,
     availableOutbounds,
     checkingReality,
     realitySummary,
     searchQuery,
     protocolFilter,
-    showAllNodes,
+    nodeFilter,
     filteredInbounds,
     realityAlertCount,
     fetchAll,

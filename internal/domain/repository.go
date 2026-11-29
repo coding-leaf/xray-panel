@@ -116,6 +116,7 @@ type NodeRepository interface {
 	Update(ctx context.Context, node *Node) error
 	UpdateHeartbeat(ctx context.Context, nodeID uint, req *AgentSyncRequest, seenAt time.Time) error
 	Delete(ctx context.Context, id uint) error
+	DeleteCascade(ctx context.Context, id uint) ([]string, error)
 	GetByID(ctx context.Context, id uint) (*Node, error)
 	GetByTokenHash(ctx context.Context, tokenHash string) (*Node, error)
 	ListAll(ctx context.Context) ([]Node, error)

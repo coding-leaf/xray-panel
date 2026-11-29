@@ -51,4 +51,5 @@
 
 4. **高频历史表容量自裁剪与级联清理**：
    - `audit_logs`、`config_snapshots`（原子写计数器定期保留最新 100 条）与 `traffic_logs`（`TrafficSyncJob` 每日低频触发 `PruneBefore` 保留最近 180 天）必须具备自动裁剪上界，防止小磁盘 VPS 上 `panel.db` 无限膨胀；
-   - 删除用户（`DeleteUser` / `BatchDelete`）确认成功后，必须同步清理关联 `tickets`（`DeleteByUserID`）与 `traffic_logs`（`DeleteByUser` 按 `user_id` 或 `user_email`），防止同名邮箱重建用户串用旧历史流量。
+   - 删除用户（`DeleteUser` / `BatchDelete`）确认成功后，必须同步清理关联 `tickets`（`DeleteByUserID`）与 `traffic_logs`（`DeleteByUser` 按 `user_id` 或 `user_email`），防止同名邮箱重建用户串用旧历史流量；
+   - 托管节点级联删除（`GORMNodeRepository.DeleteCascade`，`internal/adapter/repository/node_repo.go`）必须在单个事务内拒绝 `id == 0`（保护主控 Master）、原子删除关联 `inbounds`、`node_traffic_batches`、`node_traffic_dailies` 与节点本身，并**按逗号精确拆分为集合**过滤 `users.inbound_tags` / 兼容列 `inbound_tag`（严禁 `LIKE` 子串替换误伤同名包含前缀的 Tag，且仅定向 `Updates` 标签列以保护流量计数器）。

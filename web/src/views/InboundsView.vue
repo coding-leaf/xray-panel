@@ -11,23 +11,32 @@
             {{ filteredInbounds.length }} 个节点
           </Badge>
           <span
-            v-if="showAllNodes"
-            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono bg-neutral-900 text-muted-foreground border border-border"
+            v-if="nodeFilter === 'all'"
+            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-300 border border-sky-500/30"
           >
-            <span>跨节点总览：全部节点</span>
-            <button
-              type="button"
-              @click="showAllNodes = false"
-              class="text-sky-400 hover:text-sky-300 underline"
-            >
-              切回当前节点
-            </button>
+            跨节点总览：全部节点 ({{ inbounds.length }})
           </span>
           <span
-            v-else-if="isRemoteNode"
-            class="px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-300 border border-sky-500/30"
+            v-else
+            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono border"
+            :class="
+              nodeFilter > 0
+                ? 'bg-sky-500/10 text-sky-300 border-sky-500/30'
+                : 'bg-neutral-900 text-muted-foreground border-border'
+            "
           >
-            托管节点：{{ activeNode?.name || `#${activeNodeId}` }}
+            <span>
+              筛选节点：{{
+                nodeFilter === 0 ? '本机 Master' : nodeMap[nodeFilter]?.name || `#${nodeFilter}`
+              }}
+            </span>
+            <button
+              type="button"
+              @click="resetNodeFilter"
+              class="text-sky-400 hover:text-sky-300 underline"
+            >
+              查看全部
+            </button>
           </span>
         </div>
         <p class="text-xs text-muted-foreground mt-0.5">
@@ -68,25 +77,19 @@
           />
         </div>
 
-        <!-- Show All Nodes Toggle -->
-        <button
-          type="button"
-          :aria-pressed="showAllNodes"
-          @click="showAllNodes = !showAllNodes"
-          class="h-8 px-2.5 rounded-md border text-xs font-mono shrink-0 transition-colors flex items-center gap-1.5"
-          :class="
-            showAllNodes
-              ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
-              : 'bg-neutral-950 border-border text-muted-foreground hover:text-foreground hover:bg-muted/40'
-          "
-          title="切换查看全部节点的入站总览，关闭时跟随顶栏当前节点"
+        <!-- Node Filter Dropdown -->
+        <select
+          v-model="nodeFilter"
+          @change="onNodeFilterChange"
+          aria-label="按归属节点筛选"
+          class="h-8 bg-neutral-950 border border-border text-foreground text-xs rounded-md px-2.5 font-mono focus:outline-none focus:ring-1 focus:ring-ring shrink-0"
         >
-          <span
-            class="w-1.5 h-1.5 rounded-full"
-            :class="showAllNodes ? 'bg-sky-400' : 'bg-neutral-600'"
-          ></span>
-          <span>查看全部节点</span>
-        </button>
+          <option value="all">全部节点 ({{ inbounds.length }})</option>
+          <option :value="0">本机 Master ({{ inboundCountByNode[0] || 0 }})</option>
+          <option v-for="n in nodesList" :key="n.id" :value="n.id">
+            {{ n.name }} ({{ inboundCountByNode[n.id] || 0 }})
+          </option>
+        </select>
 
         <!-- Protocol Filter -->
         <select
@@ -146,7 +149,7 @@
       v-model="showFormDrawer"
       :is-editing="isEditing"
       :initial-data="selectedInbound"
-      :default-node-id="activeNodeId"
+      :default-node-id="createDefaultNodeId"
       :users-list="usersList"
       :available-outbounds="availableOutbounds"
       :nodes-list="nodesList"
@@ -156,7 +159,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch, defineAsyncComponent } from 'vue'
+import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Plus, AlertTriangle, ShieldCheck, Search } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
@@ -180,25 +183,62 @@ const isEditing = ref(false)
 
 const {
   activeNodeId,
-  activeNode,
-  isRemoteNode,
-  setActiveNode,
   inbounds,
   usersList,
   nodesList,
   nodeMap,
+  inboundCountByNode,
   availableOutbounds,
   checkingReality,
   realitySummary,
   searchQuery,
   protocolFilter,
-  showAllNodes,
+  nodeFilter,
   filteredInbounds,
   realityAlertCount,
   fetchAll,
+  fetchOutboundsForNode,
   triggerRealityCheck,
   deleteInbound,
 } = useInboundList()
+
+const createDefaultNodeId = computed(() =>
+  typeof nodeFilter.value === 'number' ? nodeFilter.value : activeNodeId.value
+)
+
+const parseNodeIdQuery = (raw: unknown): 'all' | number | null => {
+  const val = Array.isArray(raw) ? raw[0] : raw
+  if (typeof val !== 'string') return null
+  const trimmed = val.trim()
+  if (!trimmed) return null
+  if (trimmed === 'all') return 'all'
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed)
+    if (Number.isInteger(parsed) && parsed >= 0) {
+      return parsed
+    }
+  }
+  return null
+}
+
+const syncNodeFilterToRoute = () => {
+  const nextQuery = { ...route.query }
+  if (nodeFilter.value === 'all') {
+    delete nextQuery.nodeId
+  } else {
+    nextQuery.nodeId = String(nodeFilter.value)
+  }
+  router.replace({ query: nextQuery })
+}
+
+const onNodeFilterChange = () => {
+  syncNodeFilterToRoute()
+}
+
+const resetNodeFilter = () => {
+  nodeFilter.value = 'all'
+  syncNodeFilterToRoute()
+}
 
 const inspectInbound = (inb: InboundItem) => {
   selectedInbound.value = inb
@@ -207,7 +247,6 @@ const inspectInbound = (inb: InboundItem) => {
 
 const viewLogs = (inb: InboundItem) => {
   const targetNodeId = Number(inb.nodeId || 0)
-  setActiveNode(targetNodeId)
   router.push({
     path: '/logs',
     query: {
@@ -219,6 +258,7 @@ const viewLogs = (inb: InboundItem) => {
 }
 
 const openCreateDrawer = () => {
+  void fetchOutboundsForNode(createDefaultNodeId.value)
   isEditing.value = false
   selectedInbound.value = null
   showInspectorDrawer.value = false
@@ -226,6 +266,7 @@ const openCreateDrawer = () => {
 }
 
 const editInbound = (inb: InboundItem) => {
+  void fetchOutboundsForNode(Number(inb.nodeId || 0))
   selectedInbound.value = inb
   isEditing.value = true
   showInspectorDrawer.value = false
@@ -268,6 +309,19 @@ onMounted(async () => {
   await fetchAll()
   checkRouteQuery()
 })
+
+watch(
+  () => route.query.nodeId,
+  (rawNodeId, oldRawNodeId) => {
+    const parsed = parseNodeIdQuery(rawNodeId)
+    if (parsed !== null) {
+      nodeFilter.value = parsed
+    } else if (oldRawNodeId !== undefined) {
+      nodeFilter.value = 'all'
+    }
+  },
+  { immediate: true }
+)
 
 watch(
   () => [route.query.edit, route.query.action, route.query.create],

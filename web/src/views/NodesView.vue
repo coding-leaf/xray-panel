@@ -138,6 +138,11 @@
             <th
               class="h-9 px-3.5 text-left align-middle font-mono text-[11px] font-medium text-muted-foreground uppercase tracking-wider"
             >
+              入站与配置
+            </th>
+            <th
+              class="h-9 px-3.5 text-left align-middle font-mono text-[11px] font-medium text-muted-foreground uppercase tracking-wider"
+            >
               在线与调度状态
             </th>
             <th
@@ -207,7 +212,55 @@
               </div>
             </td>
 
-            <!-- 3. Online + LastSeen + DesiredState -->
+            <!-- 3. Bound Inbounds & Independent Config Badges -->
+            <td class="p-3.5 align-middle">
+              <div class="flex flex-col items-start gap-1.5">
+                <button
+                  type="button"
+                  @click.stop="openOpsDrawer(node, 'inbounds')"
+                  :class="[
+                    'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border font-medium transition-colors',
+                    (node.inboundCount ?? 0) > 0
+                      ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/25 hover:bg-cyan-500/20'
+                      : 'bg-muted/30 text-muted-foreground border-border/50 hover:text-foreground hover:bg-muted/60',
+                  ]"
+                  title="点击打开该节点的「关联入站」管理面板"
+                >
+                  <Layers class="w-3 h-3 shrink-0" />
+                  <span>{{ node.inboundCount ?? 0 }} 条入站</span>
+                </button>
+                <div
+                  v-if="
+                    node.hasCustomOutbounds || node.hasCustomRouting || node.hasCustomDNS
+                  "
+                  class="flex items-center gap-1 flex-wrap"
+                >
+                  <Badge
+                    v-if="node.hasCustomOutbounds"
+                    variant="outline"
+                    class="text-[10px] px-1.5 py-0 border-cyan-500/30 text-cyan-300 bg-cyan-500/5"
+                  >
+                    独立出站
+                  </Badge>
+                  <Badge
+                    v-if="node.hasCustomRouting"
+                    variant="outline"
+                    class="text-[10px] px-1.5 py-0 border-violet-500/30 text-violet-300 bg-violet-500/5"
+                  >
+                    独立路由
+                  </Badge>
+                  <Badge
+                    v-if="node.hasCustomDNS"
+                    variant="outline"
+                    class="text-[10px] px-1.5 py-0 border-amber-500/30 text-amber-300 bg-amber-500/5"
+                  >
+                    独立DNS
+                  </Badge>
+                </div>
+              </div>
+            </td>
+
+            <!-- 4. Online + LastSeen + DesiredState -->
             <td class="p-3.5 align-middle">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <Badge
@@ -364,7 +417,7 @@
                   variant="ghost"
                   size="sm"
                   class="h-7 px-2 text-[11px] text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
-                  @click="handleRemoveNode(node)"
+                  @click="openDeleteModal(node)"
                 >
                   删除
                 </Button>
@@ -374,7 +427,7 @@
 
           <!-- Empty State -->
           <tr v-if="!filteredNodes.length">
-            <td colspan="7" class="p-10 text-center text-muted-foreground">
+            <td colspan="8" class="p-10 text-center text-muted-foreground">
               <div class="flex flex-col items-center justify-center gap-2">
                 <Server class="w-8 h-8 text-neutral-600 mb-1" />
                 <p class="text-xs font-medium text-neutral-300">
@@ -439,6 +492,44 @@
               {{ getAutoStateReasonBadge(node.autoStateReason)!.label }}
             </Badge>
           </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            @click.stop="openOpsDrawer(node, 'inbounds')"
+            :class="[
+              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border font-medium transition-colors',
+              (node.inboundCount ?? 0) > 0
+                ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/25 hover:bg-cyan-500/20'
+                : 'bg-muted/30 text-muted-foreground border-border/50 hover:text-foreground hover:bg-muted/60',
+            ]"
+            title="点击打开该节点的「关联入站」管理面板"
+          >
+            <Layers class="w-3 h-3 shrink-0" />
+            <span>{{ node.inboundCount ?? 0 }} 条入站</span>
+          </button>
+          <Badge
+            v-if="node.hasCustomOutbounds"
+            variant="outline"
+            class="text-[10px] px-1.5 py-0 border-cyan-500/30 text-cyan-300 bg-cyan-500/5"
+          >
+            独立出站
+          </Badge>
+          <Badge
+            v-if="node.hasCustomRouting"
+            variant="outline"
+            class="text-[10px] px-1.5 py-0 border-violet-500/30 text-violet-300 bg-violet-500/5"
+          >
+            独立路由
+          </Badge>
+          <Badge
+            v-if="node.hasCustomDNS"
+            variant="outline"
+            class="text-[10px] px-1.5 py-0 border-amber-500/30 text-amber-300 bg-amber-500/5"
+          >
+            独立DNS
+          </Badge>
         </div>
 
         <div class="text-[11px] font-mono">
@@ -555,7 +646,7 @@
             variant="ghost"
             size="sm"
             class="h-7 px-2 text-[11px] text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
-            @click="handleRemoveNode(node)"
+            @click="openDeleteModal(node)"
           >
             删除
           </Button>
@@ -581,6 +672,7 @@
       v-if="showOpsDrawer"
       v-model="showOpsDrawer"
       :node="opsNode"
+      :initial-tab="opsInitialTab"
       :resetting-id="resettingId"
       :toggling-drain="togglingDrain"
       @open-install="openInstallScriptModal"
@@ -588,6 +680,7 @@
       @reset-traffic="handleResetTraffic"
       @toggle-drain="handleToggleDrain"
       @refresh="refreshNodesNow"
+      @inbounds-changed="refreshNodesNow"
     />
 
     <!-- Node Form Drawer -->
@@ -602,6 +695,14 @@
 
     <!-- One-time Token & Install Script Modal -->
     <NodeTokenModal v-if="showTokenModal" v-model="showTokenModal" :modal-state="tokenModalState" />
+
+    <!-- Smart Node Delete Confirmation Modal -->
+    <NodeDeleteModal
+      v-if="showDeleteModal"
+      v-model="showDeleteModal"
+      :node="deletingNode"
+      @deleted="onNodeDeleted"
+    />
   </div>
 </template>
 
@@ -612,6 +713,7 @@ import {
   AlertTriangle,
   ArrowUpDown,
   CheckCircle2,
+  Layers,
   Plus,
   RefreshCw,
   Search,
@@ -635,14 +737,19 @@ import {
   useNodes,
 } from './nodes/composables/useNodes'
 
+type NodeOpsTabKey = 'overview' | 'inbounds' | 'logs' | 'config' | 'geodata'
+
 const NodeOpsDrawer = defineAsyncComponent(() => import('./nodes/components/NodeOpsDrawer.vue'))
 const NodeFormDrawer = defineAsyncComponent(() => import('./nodes/components/NodeFormDrawer.vue'))
 const NodeTokenModal = defineAsyncComponent(() => import('./nodes/components/NodeTokenModal.vue'))
+const NodeDeleteModal = defineAsyncComponent(() => import('./nodes/components/NodeDeleteModal.vue'))
 
 const {
   nodes,
   loading,
   resettingId,
+  showDeleteModal,
+  deletingNode,
   searchQuery,
   stateFilter,
   onlineFilter,
@@ -652,7 +759,8 @@ const {
   refreshNodesNow,
   startListPolling,
   stopListPolling,
-  removeNode,
+  openDeleteModal,
+  closeDeleteModal,
   toggleNodeEnabled,
   setNodeDesiredState,
   rotateToken,
@@ -661,6 +769,7 @@ const {
 
 const showOpsDrawer = ref(false)
 const opsNodeId = ref<number | null>(null)
+const opsInitialTab = ref<NodeOpsTabKey>('overview')
 const opsNode = computed<NodeItem | null>(() => {
   if (opsNodeId.value === null) return null
   return nodes.value.find((n) => n.id === opsNodeId.value) || null
@@ -674,8 +783,9 @@ const editingNode = ref<NodeItem | null>(null)
 const showTokenModal = ref(false)
 const tokenModalState = ref<NodeTokenModalState | null>(null)
 
-const openOpsDrawer = (node: NodeItem) => {
+const openOpsDrawer = (node: NodeItem, tab: NodeOpsTabKey = 'overview') => {
   opsNodeId.value = node.id
+  opsInitialTab.value = tab
   showOpsDrawer.value = true
 }
 
@@ -717,12 +827,13 @@ const onNodeSaved = async () => {
   await refreshNodesNow()
 }
 
-const handleRemoveNode = async (node: NodeItem) => {
-  const deleted = await removeNode(node)
-  if (deleted && opsNodeId.value === node.id) {
+const onNodeDeleted = async ({ node }: { node: NodeItem }) => {
+  if (opsNodeId.value === node.id) {
     showOpsDrawer.value = false
     opsNodeId.value = null
   }
+  closeDeleteModal()
+  await refreshNodesNow()
 }
 
 const handleToggleDrain = async (node: NodeItem) => {

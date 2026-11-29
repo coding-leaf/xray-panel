@@ -3,16 +3,18 @@
     <!-- Remote Node Context Banner -->
     <div
       v-if="isRemoteNode"
-      class="px-3 py-2 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-200 text-xs font-mono flex items-center justify-between gap-2"
+      class="px-3 py-2 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
     >
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2 font-mono">
         <Server class="w-3.5 h-3.5 text-sky-400 shrink-0" />
         <span>
           当前托管远端节点：<strong>{{ activeNode?.name || `#${activeNodeId}` }}</strong>
           <span v-if="activeNode?.region" class="text-sky-300/80"> ({{ activeNode.region }})</span>
         </span>
       </div>
-      <span class="text-[11px] text-sky-300/80 hidden sm:inline">保存后自动编译并同步至该节点</span>
+      <span class="text-[11px] text-amber-300/90 font-sans">
+        当前为远端节点独立配置，<strong>不继承主控 Master</strong>（留空将使用 Xray 默认回退行为）
+      </span>
     </div>
 
     <!-- Main Outbound Table -->

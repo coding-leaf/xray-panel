@@ -2,6 +2,7 @@ package http_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -481,5 +482,220 @@ func TestNodeCommandsHTTP_OwnershipAuthAndLifecycle(t *testing.T) {
 		snap.Status != domain.NodeCommandStatusSucceeded || snap.LogResult == nil ||
 		len(snap.LogResult.Lines) != 1 || snap.LogResult.Lines[0] != "hello-from-agent" {
 		t.Fatalf("unexpected polled command snapshot: %+v", snap)
+	}
+}
+
+func TestNodeDependenciesAndCascadeDeleteHTTP(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "http_node_deps_test.db")
+	db, err := repository.InitSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() {
+			_ = sqlDB.Close()
+		})
+	}
+
+	nodeRepo := repository.NewNodeRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	inboundRepo := repository.NewInboundRepository(db)
+	trafficLogRepo := repository.NewGormTrafficLogRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+	auditLogRepo := repository.NewGormAuditLogRepository(db)
+
+	compiler := xray.NewXrayCompiler(8080)
+	configMgr := xray.NewConfigManager(filepath.Join(t.TempDir(), "xray_config.json"), "")
+
+	nodeSvc := service.NewNodeService(nodeRepo, inboundRepo, userRepo, compiler).
+		WithLocalOutboundsProvider(func(context.Context) ([]domain.Outbound, error) {
+			return []domain.Outbound{
+				{
+					Tag:          "relay-to-jp",
+					Protocol:     "vless",
+					SettingsJSON: `{"vnext":[{"address":"203.0.113.55","port":443,"users":[{"id":"relay-u1"}]}]}`,
+				},
+			}, nil
+		})
+	configSvc := service.NewConfigService(configMgr, nil, inboundRepo, userRepo, snapshotRepo, compiler).
+		WithNodeCacheInvalidator(nodeSvc).
+		WithNodeRepo(nodeRepo)
+	userSvc := service.NewUserService(userRepo, inboundRepo, trafficLogRepo, nil, configSvc).
+		WithNodeCacheInvalidator(nodeSvc)
+	auditSvc := service.NewAuditLogService(auditLogRepo)
+
+	jwtSecret := "unit-test-jwt-secret-deps"
+	adminJWT, err := middleware.GenerateToken("admin", jwtSecret, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateToken failed: %v", err)
+	}
+
+	handlers := &deliveryHTTP.Handlers{
+		Sub:       deliveryHTTP.NewSubHandler(nil),
+		User:      deliveryHTTP.NewUserHandler(userSvc, nil, auditSvc),
+		Inbound:   deliveryHTTP.NewInboundHandler(configSvc, auditSvc),
+		AuditLog:  deliveryHTTP.NewAuditLogHandler(auditSvc),
+		Node:      deliveryHTTP.NewNodeHandler(nodeSvc, auditSvc),
+		Agent:     deliveryHTTP.NewAgentHandler(nodeSvc),
+		AgentAuth: deliveryHTTP.AgentAuth(nodeSvc),
+	}
+	router := deliveryHTTP.SetupRouter(handlers, jwtSecret, nil)
+
+	// 1. Create two nodes: target with dependencies, and empty node
+	createTarget := doJSONReq(t, router, http.MethodPost, "/api/admin/nodes", adminJWT, map[string]interface{}{
+		"name": "JP-Deps",
+		"host": "203.0.113.55",
+	})
+	if createTarget.Code != http.StatusCreated {
+		t.Fatalf("create target node failed: %d %s", createTarget.Code, createTarget.Body.String())
+	}
+	var targetNode domain.CreateNodeResponse
+	_ = json.Unmarshal(createTarget.Body.Bytes(), &targetNode)
+
+	createEmpty := doJSONReq(t, router, http.MethodPost, "/api/admin/nodes", adminJWT, map[string]interface{}{
+		"name": "Empty-Deps",
+		"host": "198.51.100.77",
+	})
+	if createEmpty.Code != http.StatusCreated {
+		t.Fatalf("create empty node failed: %d %s", createEmpty.Code, createEmpty.Body.String())
+	}
+	var emptyNode domain.CreateNodeResponse
+	_ = json.Unmarshal(createEmpty.Body.Bytes(), &emptyNode)
+
+	ctx := context.Background()
+	if err := nodeRepo.UpdateNodeConfig(ctx, targetNode.ID, `[{"tag":"direct","protocol":"freedom"}]`, `{}`, `{"servers":["1.1.1.1"]}`); err != nil {
+		t.Fatalf("UpdateNodeConfig failed: %v", err)
+	}
+	if err := inboundRepo.Create(ctx, &domain.Inbound{
+		NodeID:   targetNode.ID,
+		Tag:      "jp",
+		Remark:   "Tokyo Edge",
+		Port:     443,
+		Protocol: "vless",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("create remote inbound failed: %v", err)
+	}
+	if err := inboundRepo.Create(ctx, &domain.Inbound{
+		NodeID:   0,
+		Tag:      "jp-2",
+		Remark:   "Master Backup",
+		Port:     8443,
+		Protocol: "vless",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("create master inbound failed: %v", err)
+	}
+	if err := userRepo.Create(ctx, &domain.User{
+		UUID:        "33333333-3333-3333-3333-333333333301",
+		Email:       "http-cascade@example.test",
+		SubToken:    "sub-http-cascade",
+		InboundTag:  "jp",
+		InboundTags: "jp,jp-2",
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+
+	// 2. GET /api/admin/nodes and GET /api/admin/nodes/:id include summary fields
+	listRes := doJSONReq(t, router, http.MethodGet, "/api/admin/nodes", adminJWT, nil)
+	if listRes.Code != http.StatusOK {
+		t.Fatalf("list nodes failed: %d %s", listRes.Code, listRes.Body.String())
+	}
+	var listed []domain.Node
+	_ = json.Unmarshal(listRes.Body.Bytes(), &listed)
+	var foundTarget *domain.Node
+	for i := range listed {
+		if listed[i].ID == targetNode.ID {
+			foundTarget = &listed[i]
+		}
+	}
+	if foundTarget == nil || foundTarget.InboundCount != 1 ||
+		!foundTarget.HasCustomOutbounds || foundTarget.HasCustomRouting || !foundTarget.HasCustomDNS {
+		t.Fatalf("unexpected listed target summary: %+v", foundTarget)
+	}
+
+	getRes := doJSONReq(t, router, http.MethodGet, fmt.Sprintf("/api/admin/nodes/%d", targetNode.ID), adminJWT, nil)
+	if getRes.Code != http.StatusOK {
+		t.Fatalf("get node failed: %d %s", getRes.Code, getRes.Body.String())
+	}
+	var gotTarget domain.Node
+	_ = json.Unmarshal(getRes.Body.Bytes(), &gotTarget)
+	if gotTarget.InboundCount != 1 || !gotTarget.HasCustomOutbounds || gotTarget.HasCustomRouting || !gotTarget.HasCustomDNS {
+		t.Fatalf("unexpected get target summary: %+v", gotTarget)
+	}
+
+	// 3. GET /api/admin/nodes/:id/dependencies
+	depRes := doJSONReq(t, router, http.MethodGet, fmt.Sprintf("/api/admin/nodes/%d/dependencies", targetNode.ID), adminJWT, nil)
+	if depRes.Code != http.StatusOK {
+		t.Fatalf("get dependencies failed: %d %s", depRes.Code, depRes.Body.String())
+	}
+	var deps domain.NodeDependencies
+	_ = json.Unmarshal(depRes.Body.Bytes(), &deps)
+	if deps.CanDelete || len(deps.BoundInbounds) != 1 || deps.BoundInbounds[0].Tag != "jp" ||
+		len(deps.ReferencingOutbounds) != 1 || deps.ReferencingOutbounds[0].Tag != "relay-to-jp" ||
+		!deps.HasCustomOutbounds || deps.HasCustomRouting || !deps.HasCustomDNS {
+		t.Fatalf("unexpected dependencies payload: %+v", deps)
+	}
+
+	// Empty node dependencies must serialize empty arrays [] (never null)
+	emptyDepRes := doJSONReq(t, router, http.MethodGet, fmt.Sprintf("/api/admin/nodes/%d/dependencies", emptyNode.ID), adminJWT, nil)
+	if emptyDepRes.Code != http.StatusOK {
+		t.Fatalf("get empty dependencies failed: %d %s", emptyDepRes.Code, emptyDepRes.Body.String())
+	}
+	if !strings.Contains(emptyDepRes.Body.String(), `"boundInbounds":[]`) ||
+		!strings.Contains(emptyDepRes.Body.String(), `"referencingOutbounds":[]`) {
+		t.Fatalf("expected non-null empty arrays, got %s", emptyDepRes.Body.String())
+	}
+
+	// 404 & 400 checks on dependencies endpoint
+	if res := doJSONReq(t, router, http.MethodGet, "/api/admin/nodes/99999/dependencies", adminJWT, nil); res.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing node dependencies, got %d", res.Code)
+	}
+	if res := doJSONReq(t, router, http.MethodGet, "/api/admin/nodes/abc/dependencies", adminJWT, nil); res.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid node id dependencies, got %d", res.Code)
+	}
+
+	// 4. DELETE action validation & 409 backward compatibility
+	if res := doJSONReq(t, router, http.MethodDelete, fmt.Sprintf("/api/admin/nodes/%d?action=unknown", targetNode.ID), adminJWT, nil); res.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid delete action, got %d: %s", res.Code, res.Body.String())
+	}
+	conflictRes := doJSONReq(t, router, http.MethodDelete, fmt.Sprintf("/api/admin/nodes/%d", targetNode.ID), adminJWT, nil)
+	if conflictRes.Code != http.StatusConflict || !strings.Contains(conflictRes.Body.String(), "jp") {
+		t.Fatalf("expected 409 mentioning jp on default delete, got %d: %s", conflictRes.Code, conflictRes.Body.String())
+	}
+
+	// 5. DELETE ?action=cascade succeeds, returns deletedInboundTags, cleans user tags, and records audit log
+	cascadeRes := doJSONReq(t, router, http.MethodDelete, fmt.Sprintf("/api/admin/nodes/%d?action=cascade", targetNode.ID), adminJWT, nil)
+	if cascadeRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cascade delete, got %d: %s", cascadeRes.Code, cascadeRes.Body.String())
+	}
+	var delPayload struct {
+		Message            string   `json:"message"`
+		DeletedInboundTags []string `json:"deletedInboundTags"`
+	}
+	_ = json.Unmarshal(cascadeRes.Body.Bytes(), &delPayload)
+	if delPayload.Message != "node deleted" || len(delPayload.DeletedInboundTags) != 1 || delPayload.DeletedInboundTags[0] != "jp" {
+		t.Fatalf("unexpected cascade delete payload: %+v", delPayload)
+	}
+
+	// Deleted node -> 404; user tags cleaned to jp-2
+	if res := doJSONReq(t, router, http.MethodGet, fmt.Sprintf("/api/admin/nodes/%d", targetNode.ID), adminJWT, nil); res.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after cascade delete, got %d", res.Code)
+	}
+	uAfter, err := userRepo.GetByEmail(ctx, "http-cascade@example.test")
+	if err != nil || uAfter.InboundTags != "jp-2" || uAfter.InboundTag != "jp-2" {
+		t.Fatalf("expected user inbound tags cleaned to jp-2, got (%q, %q) err=%v", uAfter.InboundTags, uAfter.InboundTag, err)
+	}
+
+	// Audit log contains cascade delete detail with deleted inbound tag
+	logs, _, err := auditLogRepo.List(ctx, 0, 20, "NODE_DELETE", "", "")
+	if err != nil || len(logs) == 0 || !strings.Contains(logs[0].Details, "jp") {
+		t.Fatalf("expected NODE_DELETE audit log mentioning jp, got %+v err=%v", logs, err)
+	}
+
+	// Missing node cascade delete -> 404
+	if res := doJSONReq(t, router, http.MethodDelete, "/api/admin/nodes/99999?action=cascade", adminJWT, nil); res.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 deleting missing node with cascade, got %d", res.Code)
 	}
 }

@@ -220,6 +220,7 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 				{
 					adminNodes.GET("", handlers.Node.List)
 					adminNodes.GET("/:id", handlers.Node.Get)
+					adminNodes.GET("/:id/dependencies", handlers.Node.Dependencies)
 					adminNodes.POST("", handlers.Node.Create)
 					adminNodes.PUT("/:id", handlers.Node.Update)
 					adminNodes.DELETE("/:id", handlers.Node.Delete)

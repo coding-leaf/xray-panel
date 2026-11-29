@@ -351,6 +351,25 @@ func (s *NodeService) ListNodes(ctx context.Context) ([]domain.Node, error) {
 		s.mu.RUnlock()
 	}
 
+	var inboundsByNode map[uint][]domain.Inbound
+	var inboundsErr error
+	if len(nodes) > 0 && s.inboundRepo != nil {
+		allInbounds, err := s.inboundRepo.ListAll(ctx)
+		if err != nil {
+			inboundsErr = err
+			slog.Warn("Failed to preload inbounds for node list",
+				slog.String("error", err.Error()),
+			)
+		} else {
+			inboundsByNode = make(map[uint][]domain.Inbound, len(nodes))
+			for _, inb := range allInbounds {
+				if inb.NodeID != 0 {
+					inboundsByNode[inb.NodeID] = append(inboundsByNode[inb.NodeID], inb)
+				}
+			}
+		}
+	}
+
 	if len(missed) > 0 {
 		var localOutbounds []domain.Outbound
 		var localOutboundsErr error
@@ -365,53 +384,33 @@ func (s *NodeService) ListNodes(ctx context.Context) ([]domain.Node, error) {
 			slog.Warn("Failed to preload local outbounds for node list",
 				slog.String("error", localOutboundsErr.Error()),
 			)
-		} else {
-			var inboundsByNode map[uint][]domain.Inbound
-			var inboundsErr error
-			if s.inboundRepo != nil {
-				allInbounds, err := s.inboundRepo.ListAll(ctx)
-				if err != nil {
-					inboundsErr = err
-					slog.Warn("Failed to preload inbounds for node list",
-						slog.String("error", err.Error()),
+		} else if inboundsErr == nil {
+			var g errgroup.Group
+			g.SetLimit(max(1, min(runtime.GOMAXPROCS(0), 8)))
+			for _, idx := range missed {
+				idx := idx
+				g.Go(func() error {
+					node := &nodes[idx]
+					h, err := s.getOrBuildStructuralHashWithInputs(
+						ctx,
+						node,
+						inboundsByNode[node.ID],
+						localOutbounds,
+						preloadStructEpoch,
+						preloadNodeEpochs[node.ID],
 					)
-				} else {
-					inboundsByNode = make(map[uint][]domain.Inbound, len(missed))
-					for _, inb := range allInbounds {
-						if inb.NodeID != 0 {
-							inboundsByNode[inb.NodeID] = append(inboundsByNode[inb.NodeID], inb)
-						}
-					}
-				}
-			}
-			if inboundsErr == nil {
-				var g errgroup.Group
-				g.SetLimit(max(1, min(runtime.GOMAXPROCS(0), 8)))
-				for _, idx := range missed {
-					idx := idx
-					g.Go(func() error {
-						node := &nodes[idx]
-						h, err := s.getOrBuildStructuralHashWithInputs(
-							ctx,
-							node,
-							inboundsByNode[node.ID],
-							localOutbounds,
-							preloadStructEpoch,
-							preloadNodeEpochs[node.ID],
+					if err != nil {
+						slog.Warn("Failed to resolve expected config hash for node",
+							slog.Uint64("node_id", uint64(node.ID)),
+							slog.String("error", err.Error()),
 						)
-						if err != nil {
-							slog.Warn("Failed to resolve expected config hash for node",
-								slog.Uint64("node_id", uint64(node.ID)),
-								slog.String("error", err.Error()),
-							)
-							return nil
-						}
-						hashes[idx] = h
 						return nil
-					})
-				}
-				_ = g.Wait()
+					}
+					hashes[idx] = h
+					return nil
+				})
 			}
+			_ = g.Wait()
 		}
 	}
 
@@ -419,6 +418,10 @@ func (s *NodeService) ListNodes(ctx context.Context) ([]domain.Node, error) {
 	for i := range nodes {
 		nodes[i].RefreshOnline(now)
 		nodes[i].RefreshSyncStatus(hashes[i])
+		nodes[i].PopulateConfigFlags()
+		if inboundsByNode != nil {
+			nodes[i].InboundCount = len(inboundsByNode[nodes[i].ID])
+		}
 	}
 	return nodes, nil
 }
@@ -430,6 +433,18 @@ func (s *NodeService) GetNode(ctx context.Context, id uint) (*domain.Node, error
 	}
 	node.RefreshOnline(time.Now())
 	node.RefreshSyncStatus(s.resolveExpectedConfigHash(ctx, node.ID))
+	node.PopulateConfigFlags()
+	if s.inboundRepo != nil {
+		count, err := s.nodeRepo.CountInbounds(ctx, node.ID)
+		if err != nil {
+			slog.Warn("Failed to count inbounds for node",
+				slog.Uint64("node_id", uint64(node.ID)),
+				slog.String("error", err.Error()),
+			)
+		} else {
+			node.InboundCount = int(count)
+		}
+	}
 	return node, nil
 }
 
@@ -749,25 +764,150 @@ func (s *NodeService) notifyStateChange(ctx context.Context, node *domain.Node, 
 	s.stateNotifier(ctx, node, oldState, newState, reason)
 }
 
-func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
-	if _, err := s.nodeRepo.GetByID(ctx, id); err != nil {
-		return err
-	}
-
-	count, err := s.nodeRepo.CountInbounds(ctx, id)
+// GetNodeDependencies inspects bound inbounds, Master relay outbounds targeting node.Host, and node custom config flags.
+func (s *NodeService) GetNodeDependencies(ctx context.Context, id uint) (*domain.NodeDependencies, error) {
+	node, err := s.nodeRepo.GetByID(ctx, id)
 	if err != nil {
-		return fmt.Errorf("count bound inbounds failed: %w", err)
+		return nil, err
 	}
-	if count > 0 {
-		return fmt.Errorf("%w: node %d still has %d bound inbound(s)", domain.ErrNodeHasInbounds, id, count)
+	node.PopulateConfigFlags()
+
+	boundInbounds := make([]domain.NodeBoundInboundSummary, 0)
+	if s.inboundRepo != nil {
+		inbounds, err := s.inboundRepo.FindByNodeID(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("list bound inbounds failed: %w", err)
+		}
+		for _, inb := range inbounds {
+			boundInbounds = append(boundInbounds, domain.NodeBoundInboundSummary{
+				ID:         inb.ID,
+				Tag:        inb.Tag,
+				Remark:     inb.Remark,
+				Protocol:   inb.Protocol,
+				Port:       inb.Port,
+				Enabled:    inb.Enabled,
+				SubExposed: inb.IsSubExposed(),
+			})
+		}
 	}
 
-	if err := s.nodeRepo.Delete(ctx, id); err != nil {
-		return err
+	referencingOutbounds := make([]domain.NodeReferencingOutboundSummary, 0)
+	nodeHost := normalizeHostForMatch(node.Host)
+	if s.localOutboundsProvider != nil && nodeHost != "" {
+		localOutbounds, err := s.localOutboundsProvider(ctx)
+		if err != nil {
+			if !errors.Is(err, domain.ErrNotFound) {
+				slog.Warn("Failed to load local outbounds for node dependencies",
+					slog.Uint64("node_id", uint64(id)),
+					slog.String("error", err.Error()),
+				)
+			}
+		} else {
+			seen := make(map[string]struct{})
+			for _, ob := range localOutbounds {
+				for _, ep := range extractOutboundTargetEndpoints(ob) {
+					if !strings.EqualFold(ep.Address, nodeHost) {
+						continue
+					}
+					key := fmt.Sprintf("%s|%s|%d", ob.Tag, strings.ToLower(ep.Address), ep.Port)
+					if _, dup := seen[key]; dup {
+						continue
+					}
+					seen[key] = struct{}{}
+					referencingOutbounds = append(referencingOutbounds, domain.NodeReferencingOutboundSummary{
+						Tag:           ob.Tag,
+						Protocol:      ep.Protocol,
+						TargetAddress: ep.Address,
+						TargetPort:    ep.Port,
+					})
+				}
+			}
+			if len(referencingOutbounds) > 1 {
+				sort.Slice(referencingOutbounds, func(i, j int) bool {
+					if referencingOutbounds[i].Tag != referencingOutbounds[j].Tag {
+						return referencingOutbounds[i].Tag < referencingOutbounds[j].Tag
+					}
+					return referencingOutbounds[i].TargetPort < referencingOutbounds[j].TargetPort
+				})
+			}
+		}
 	}
-	s.invalidateAuthCache()
-	s.purgeNodeMemoryState(id)
-	return nil
+
+	return &domain.NodeDependencies{
+		NodeID:               node.ID,
+		NodeName:             node.Name,
+		CanDelete:            len(boundInbounds) == 0,
+		BoundInbounds:        boundInbounds,
+		ReferencingOutbounds: referencingOutbounds,
+		HasCustomOutbounds:   node.HasCustomOutbounds,
+		HasCustomRouting:     node.HasCustomRouting,
+		HasCustomDNS:         node.HasCustomDNS,
+	}, nil
+}
+
+func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
+	_, err := s.DeleteNodeWithAction(ctx, id, "")
+	return err
+}
+
+// DeleteNodeWithAction deletes a managed node. When action is empty it rejects deletion with ErrNodeHasInbounds (409)
+// if bound inbounds exist; when action == "cascade" it atomically removes bound inbounds and user tag references.
+func (s *NodeService) DeleteNodeWithAction(ctx context.Context, id uint, action string) ([]string, error) {
+	act := strings.TrimSpace(action)
+	switch act {
+	case "":
+		if _, err := s.nodeRepo.GetByID(ctx, id); err != nil {
+			return nil, err
+		}
+		count, err := s.nodeRepo.CountInbounds(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("count bound inbounds failed: %w", err)
+		}
+		if count > 0 {
+			if s.inboundRepo != nil {
+				if inbounds, inbErr := s.inboundRepo.FindByNodeID(ctx, id); inbErr == nil && len(inbounds) > 0 {
+					tags := make([]string, 0, len(inbounds))
+					for _, inb := range inbounds {
+						if tag := strings.TrimSpace(inb.Tag); tag != "" {
+							tags = append(tags, tag)
+						}
+					}
+					if len(tags) > 0 {
+						return nil, fmt.Errorf("%w: node %d still has %d bound inbound(s): [%s]", domain.ErrNodeHasInbounds, id, count, strings.Join(tags, ", "))
+					}
+				}
+			}
+			return nil, fmt.Errorf("%w: node %d still has %d bound inbound(s)", domain.ErrNodeHasInbounds, id, count)
+		}
+
+		if err := s.nodeRepo.Delete(ctx, id); err != nil {
+			return nil, err
+		}
+		s.invalidateAuthCache()
+		s.purgeNodeMemoryState(id)
+		return []string{}, nil
+
+	case "cascade":
+		if _, err := s.nodeRepo.GetByID(ctx, id); err != nil {
+			return nil, err
+		}
+		deletedTags, err := s.nodeRepo.DeleteCascade(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if deletedTags == nil {
+			deletedTags = []string{}
+		}
+		s.invalidateAuthCache()
+		s.purgeNodeMemoryState(id)
+		if len(deletedTags) > 0 {
+			s.InvalidateUsers()
+		}
+		return deletedTags, nil
+
+	default:
+		return nil, fmt.Errorf("%w: unsupported delete action %q", domain.ErrInvalidInput, act)
+	}
 }
 
 func (s *NodeService) RotateToken(ctx context.Context, id uint) (*domain.RotateTokenResponse, error) {
@@ -2147,6 +2287,93 @@ func normalizeHostForMatch(host string) string {
 	return strings.TrimSpace(h)
 }
 
+type outboundTargetEndpoint struct {
+	Protocol string
+	Address  string
+	Port     int
+	CredID   string
+	Flow     string
+}
+
+func extractOutboundTargetEndpoints(ob domain.Outbound) []outboundTargetEndpoint {
+	proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
+	settingsStr := strings.TrimSpace(ob.SettingsJSON)
+	if settingsStr == "" || settingsStr == "{}" || settingsStr == "null" {
+		return nil
+	}
+
+	var settings struct {
+		Address string `json:"address"`
+		Port    int    `json:"port"`
+		Vnext   []struct {
+			Address string `json:"address"`
+			Port    int    `json:"port"`
+			Users   []struct {
+				ID   string `json:"id"`
+				Flow string `json:"flow"`
+			} `json:"users"`
+		} `json:"vnext"`
+		Servers []struct {
+			Address  string `json:"address"`
+			Port     int    `json:"port"`
+			Password string `json:"password"`
+		} `json:"servers"`
+	}
+	if err := json.Unmarshal([]byte(settingsStr), &settings); err != nil {
+		return nil
+	}
+
+	var endpoints []outboundTargetEndpoint
+	switch proto {
+	case "vless", "vmess":
+		for _, v := range settings.Vnext {
+			addr := normalizeHostForMatch(v.Address)
+			if addr == "" {
+				continue
+			}
+			var credID, flow string
+			if len(v.Users) > 0 {
+				credID = strings.TrimSpace(v.Users[0].ID)
+				if proto == "vless" {
+					flow = strings.TrimSpace(v.Users[0].Flow)
+					if strings.EqualFold(flow, "none") {
+						flow = ""
+					}
+				}
+			}
+			endpoints = append(endpoints, outboundTargetEndpoint{
+				Protocol: proto,
+				Address:  addr,
+				Port:     v.Port,
+				CredID:   credID,
+				Flow:     flow,
+			})
+		}
+	case "trojan", "shadowsocks", "socks", "http":
+		for _, srv := range settings.Servers {
+			addr := normalizeHostForMatch(srv.Address)
+			if addr == "" {
+				continue
+			}
+			endpoints = append(endpoints, outboundTargetEndpoint{
+				Protocol: proto,
+				Address:  addr,
+				Port:     srv.Port,
+				CredID:   strings.TrimSpace(srv.Password),
+			})
+		}
+	default:
+		if addr := normalizeHostForMatch(settings.Address); addr != "" {
+			endpoints = append(endpoints, outboundTargetEndpoint{
+				Protocol: proto,
+				Address:  addr,
+				Port:     settings.Port,
+			})
+		}
+	}
+	return endpoints
+}
+
 // extractStaticRelayClients matches local VLESS/VMess/Trojan outbounds pointing to node.Host and a remote inbound's Port/ExternalPort,
 // preserving each outbound's exact flow value without synthesizing vision flow.
 func extractStaticRelayClients(node *domain.Node, nodeInbounds []domain.Inbound, localOutbounds []domain.Outbound) []domain.StaticInboundClient {
@@ -2164,62 +2391,15 @@ func extractStaticRelayClients(node *domain.Node, nodeInbounds []domain.Inbound,
 		if proto != "vless" && proto != "vmess" && proto != "trojan" {
 			continue
 		}
-		settingsStr := strings.TrimSpace(ob.SettingsJSON)
-		if settingsStr == "" || settingsStr == "{}" || settingsStr == "null" {
+		endpoints := extractOutboundTargetEndpoints(ob)
+		if len(endpoints) == 0 {
 			continue
 		}
-
-		var settings struct {
-			Vnext []struct {
-				Address string `json:"address"`
-				Port    int    `json:"port"`
-				Users   []struct {
-					ID   string `json:"id"`
-					Flow string `json:"flow"`
-				} `json:"users"`
-			} `json:"vnext"`
-			Servers []struct {
-				Address  string `json:"address"`
-				Port     int    `json:"port"`
-				Password string `json:"password"`
-			} `json:"servers"`
-		}
-		if err := json.Unmarshal([]byte(settingsStr), &settings); err != nil {
+		ep := endpoints[0]
+		if ep.Address == "" || ep.Port <= 0 || ep.CredID == "" {
 			continue
 		}
-
-		var addr string
-		var port int
-		var credID string
-		var flow string
-
-		switch proto {
-		case "vless", "vmess":
-			if len(settings.Vnext) == 0 || len(settings.Vnext[0].Users) == 0 {
-				continue
-			}
-			addr = normalizeHostForMatch(settings.Vnext[0].Address)
-			port = settings.Vnext[0].Port
-			credID = strings.TrimSpace(settings.Vnext[0].Users[0].ID)
-			if proto == "vless" {
-				flow = strings.TrimSpace(settings.Vnext[0].Users[0].Flow)
-				if strings.EqualFold(flow, "none") {
-					flow = ""
-				}
-			}
-		case "trojan":
-			if len(settings.Servers) == 0 {
-				continue
-			}
-			addr = normalizeHostForMatch(settings.Servers[0].Address)
-			port = settings.Servers[0].Port
-			credID = strings.TrimSpace(settings.Servers[0].Password)
-		}
-
-		if addr == "" || port <= 0 || credID == "" {
-			continue
-		}
-		if !strings.EqualFold(addr, nodeHost) {
+		if !strings.EqualFold(ep.Address, nodeHost) {
 			continue
 		}
 
@@ -2230,14 +2410,14 @@ func extractStaticRelayClients(node *domain.Node, nodeInbounds []domain.Inbound,
 			if !strings.EqualFold(strings.TrimSpace(inb.Protocol), proto) {
 				continue
 			}
-			if port != inb.Port && !(inb.ExternalPort > 0 && port == inb.ExternalPort) {
+			if ep.Port != inb.Port && !(inb.ExternalPort > 0 && ep.Port == inb.ExternalPort) {
 				continue
 			}
 			result = append(result, domain.StaticInboundClient{
 				InboundTag: inb.Tag,
 				Protocol:   proto,
-				ID:         credID,
-				Flow:       flow,
+				ID:         ep.CredID,
+				Flow:       ep.Flow,
 				Email:      "relay-auto:" + ob.Tag + "@internal",
 			})
 		}

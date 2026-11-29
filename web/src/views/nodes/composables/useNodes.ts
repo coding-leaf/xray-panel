@@ -1,6 +1,5 @@
 import { ref, computed } from 'vue'
 import {
-  deleteNode,
   resetNodeTraffic,
   rotateNodeToken,
   updateNode,
@@ -154,6 +153,8 @@ export function useNodes() {
   } = useActiveNode()
 
   const resettingId = ref<number | null>(null)
+  const showDeleteModal = ref(false)
+  const deletingNode = ref<NodeItem | null>(null)
   const searchQuery = ref('')
   const stateFilter = ref<'all' | NodeDesiredState>('all')
   const onlineFilter = ref<'all' | 'online' | 'offline'>('all')
@@ -215,25 +216,14 @@ export function useNodes() {
     }
   }
 
-  const removeNode = async (node: NodeItem): Promise<boolean> => {
-    if (!confirm(`确定删除节点「${node.name}」吗？删除后对应 Agent 将立即失去同步权限。`)) {
-      return false
-    }
-    try {
-      await deleteNode(node.id)
-      toast.success(`节点「${node.name}」已删除`)
-      await refreshNodesNow()
-      return true
-    } catch (err: any) {
-      if (isBoundInboundsError(err)) {
-        toast.error(
-          `无法删除节点「${node.name}」：仍存在关联的入站规则，请先在「入站网关」中解绑或删除对应入站`
-        )
-      } else {
-        toast.error('删除失败：' + (err?.message || err))
-      }
-      return false
-    }
+  const openDeleteModal = (node: NodeItem) => {
+    deletingNode.value = node
+    showDeleteModal.value = true
+  }
+
+  const closeDeleteModal = () => {
+    showDeleteModal.value = false
+    deletingNode.value = null
   }
 
   const toggleNodeEnabled = async (node: NodeItem): Promise<boolean> => {
@@ -315,6 +305,8 @@ export function useNodes() {
     nodes,
     loading,
     resettingId,
+    showDeleteModal,
+    deletingNode,
     searchQuery,
     stateFilter,
     onlineFilter,
@@ -324,7 +316,8 @@ export function useNodes() {
     refreshNodesNow,
     startListPolling,
     stopListPolling,
-    removeNode,
+    openDeleteModal,
+    closeDeleteModal,
     toggleNodeEnabled,
     setNodeDesiredState,
     rotateToken,

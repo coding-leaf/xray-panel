@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -694,5 +695,172 @@ func TestNodeRepo_DirectSubEnabledRoundTrip(t *testing.T) {
 	gotDef, _ := nodeRepo.GetByID(ctx, defaultNode.ID)
 	if !gotDef.IsDirectSubEnabled() {
 		t.Fatalf("expected omitted DirectSubEnabled to default to true")
+	}
+}
+
+func TestNodeRepo_DeleteCascade_ExactTagCleanupAndAtomicity(t *testing.T) {
+	nodeRepo, userRepo, inboundRepo, _ := setupNodeTestRepos(t)
+	ctx := context.Background()
+
+	target := &domain.Node{
+		Name:         "Tokyo-Cascade",
+		Host:         "127.0.0.1",
+		Region:       "JP",
+		TokenHash:    "9999999999999999999999999999999999999999999999999999999999999991",
+		Enabled:      true,
+		DesiredState: domain.NodeStateActive,
+	}
+	other := &domain.Node{
+		Name:         "Tokyo-Survivor",
+		Host:         "127.0.0.2",
+		Region:       "JP",
+		TokenHash:    "9999999999999999999999999999999999999999999999999999999999999992",
+		Enabled:      true,
+		DesiredState: domain.NodeStateActive,
+	}
+	if err := nodeRepo.Create(ctx, target); err != nil {
+		t.Fatalf("create target node failed: %v", err)
+	}
+	if err := nodeRepo.Create(ctx, other); err != nil {
+		t.Fatalf("create other node failed: %v", err)
+	}
+
+	inbounds := []*domain.Inbound{
+		{NodeID: target.ID, Tag: "jp", Port: 20001, Protocol: "vless", Enabled: true},
+		{NodeID: target.ID, Tag: "jp-extra", Port: 20002, Protocol: "trojan", Enabled: true},
+		{NodeID: other.ID, Tag: "jp-2", Port: 20003, Protocol: "vless", Enabled: true},
+		{NodeID: other.ID, Tag: "my-jp", Port: 20004, Protocol: "vmess", Enabled: true},
+		{NodeID: 0, Tag: "local-jp", Port: 20005, Protocol: "vless", Enabled: true},
+	}
+	for _, inb := range inbounds {
+		if err := inboundRepo.Create(ctx, inb); err != nil {
+			t.Fatalf("create inbound %s failed: %v", inb.Tag, err)
+		}
+	}
+
+	// Seed traffic batches & dailies on both nodes (using each node's own inbound tag)
+	seedPairs := []struct {
+		node *domain.Node
+		tag  string
+	}{
+		{node: target, tag: "jp"},
+		{node: other, tag: "jp-2"},
+	}
+	for _, pair := range seedPairs {
+		applied, _, err := nodeRepo.ApplyNodeTrafficBatch(ctx, pair.node.ID, &domain.AgentTrafficBatch{
+			BatchID: fmt.Sprintf("cascade-batch-%d", pair.node.ID),
+			Inbounds: []domain.AgentInboundTrafficDelta{
+				{Tag: pair.tag, UpBytes: 100, DownBytes: 200},
+			},
+		}, "2026-11-29")
+		if err != nil || !applied {
+			t.Fatalf("seed traffic batch for node %d failed: applied=%v err=%v", pair.node.ID, applied, err)
+		}
+	}
+
+	users := []*domain.User{
+		{
+			UUID: "11111111-1111-1111-1111-111111111101", Email: "multi-keep@example.test",
+			SubToken: "sub-multi-keep", InboundTag: "jp", InboundTags: "jp,jp-2,local-jp",
+			UpBytes: 1234, DownBytes: 5678, Enabled: true,
+		},
+		{
+			UUID: "11111111-1111-1111-1111-111111111102", Email: "all-removed@example.test",
+			SubToken: "sub-all-removed", InboundTag: "jp-extra", InboundTags: "jp, jp-extra",
+			Enabled: true,
+		},
+		{
+			UUID: "11111111-1111-1111-1111-111111111103", Email: "legacy-only@example.test",
+			SubToken: "sub-legacy-only", InboundTag: "jp", InboundTags: "",
+			Enabled: true,
+		},
+		{
+			UUID: "11111111-1111-1111-1111-111111111104", Email: "prefix-safe@example.test",
+			SubToken: "sub-prefix-safe", InboundTag: "jp-2", InboundTags: "jp-2,my-jp,local-jp",
+			Enabled: true,
+		},
+		{
+			UUID: "11111111-1111-1111-1111-111111111105", Email: "keep-legacy@example.test",
+			SubToken: "sub-keep-legacy", InboundTag: "local-jp", InboundTags: "jp,local-jp",
+			Enabled: true,
+		},
+	}
+	for _, u := range users {
+		if err := userRepo.Create(ctx, u); err != nil {
+			t.Fatalf("create user %s failed: %v", u.Email, err)
+		}
+	}
+
+	// Guard: id == 0 must return ErrNotFound and NEVER delete Master inbounds
+	if _, err := nodeRepo.DeleteCascade(ctx, 0); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for DeleteCascade(0), got %v", err)
+	}
+	if _, err := inboundRepo.GetByTag(ctx, "local-jp"); err != nil {
+		t.Fatalf("Master inbound must remain intact after DeleteCascade(0): %v", err)
+	}
+
+	// Execute cascade delete on target node
+	deletedTags, err := nodeRepo.DeleteCascade(ctx, target.ID)
+	if err != nil {
+		t.Fatalf("DeleteCascade failed: %v", err)
+	}
+	if len(deletedTags) != 2 || deletedTags[0] != "jp" || deletedTags[1] != "jp-extra" {
+		t.Fatalf("expected deletedTags=[jp jp-extra], got %v", deletedTags)
+	}
+
+	// Target node & its inbounds & traffic tables must be gone
+	if _, err := nodeRepo.GetByID(ctx, target.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected target node deleted, got %v", err)
+	}
+	remainingTargetInb, err := inboundRepo.FindByNodeID(ctx, target.ID)
+	if err != nil || len(remainingTargetInb) != 0 {
+		t.Fatalf("expected 0 remaining target inbounds, got %d err=%v", len(remainingTargetInb), err)
+	}
+	if dailies, err := nodeRepo.ListRecentDailyTraffic(ctx, target.ID, 7); err != nil || len(dailies) != 0 {
+		t.Fatalf("expected 0 target traffic dailies, got %d err=%v", len(dailies), err)
+	}
+
+	// Other node & Master inbounds & other node traffic must remain intact
+	if _, err := nodeRepo.GetByID(ctx, other.ID); err != nil {
+		t.Fatalf("other node must remain intact: %v", err)
+	}
+	remainingOtherInb, err := inboundRepo.FindByNodeID(ctx, other.ID)
+	if err != nil || len(remainingOtherInb) != 2 {
+		t.Fatalf("expected 2 remaining other inbounds, got %d err=%v", len(remainingOtherInb), err)
+	}
+	if _, err := inboundRepo.GetByTag(ctx, "local-jp"); err != nil {
+		t.Fatalf("Master inbound local-jp must remain intact: %v", err)
+	}
+	if dailies, err := nodeRepo.ListRecentDailyTraffic(ctx, other.ID, 7); err != nil || len(dailies) != 1 {
+		t.Fatalf("expected 1 survivor traffic daily, got %d err=%v", len(dailies), err)
+	}
+
+	// Verify exact tag cleanup on all 5 users (no LIKE substring damage!)
+	assertUserTags := func(email, wantTags, wantLegacy string) {
+		t.Helper()
+		u, err := userRepo.GetByEmail(ctx, email)
+		if err != nil {
+			t.Fatalf("GetByEmail(%s) failed: %v", email, err)
+		}
+		if u.InboundTags != wantTags || u.InboundTag != wantLegacy {
+			t.Fatalf("user %s tags mismatch: got (inbound_tags=%q, inbound_tag=%q), want (%q, %q)",
+				email, u.InboundTags, u.InboundTag, wantTags, wantLegacy)
+		}
+	}
+	assertUserTags("multi-keep@example.test", "jp-2,local-jp", "jp-2")
+	assertUserTags("all-removed@example.test", "", "")
+	assertUserTags("legacy-only@example.test", "", "")
+	assertUserTags("prefix-safe@example.test", "jp-2,my-jp,local-jp", "jp-2")
+	assertUserTags("keep-legacy@example.test", "local-jp", "local-jp")
+
+	// Verify traffic counters on updated user were NOT clobbered
+	uMulti, err := userRepo.GetByEmail(ctx, "multi-keep@example.test")
+	if err != nil || uMulti.UpBytes != 1234 || uMulti.DownBytes != 5678 {
+		t.Fatalf("expected traffic counters preserved (1234/5678), got (%d/%d) err=%v", uMulti.UpBytes, uMulti.DownBytes, err)
+	}
+
+	// Deleting missing node must return ErrNotFound
+	if _, err := nodeRepo.DeleteCascade(ctx, 999999); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound deleting missing node, got %v", err)
 	}
 }

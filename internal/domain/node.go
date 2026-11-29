@@ -150,6 +150,25 @@ type Node struct {
 	CycleUsedBytes     int64  `gorm:"-" json:"cycleUsedBytes"`     // 动态计算当前周期已用计费流量
 	ExpectedConfigHash string `gorm:"-" json:"expectedConfigHash"` // Master 期望节点运行的配置哈希
 	ConfigSyncStatus   string `gorm:"-" json:"configSyncStatus"`   // 动态判定: "synced" | "pending" | "error"
+	InboundCount       int    `gorm:"-" json:"inboundCount"`       // 动态统计: 该节点关联的入站总数
+	HasCustomOutbounds bool   `gorm:"-" json:"hasCustomOutbounds"` // 动态判定: 是否存在有效节点专属出站配置
+	HasCustomRouting   bool   `gorm:"-" json:"hasCustomRouting"`   // 动态判定: 是否存在有效节点专属路由配置
+	HasCustomDNS       bool   `gorm:"-" json:"hasCustomDNS"`       // 动态判定: 是否存在有效节点专属 DNS 配置
+}
+
+func hasNonEmptyConfigJSON(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed != "" && trimmed != "[]" && trimmed != "{}" && trimmed != "null"
+}
+
+// PopulateConfigFlags populates transient HasCustomOutbounds/Routing/DNS flags from persisted JSON blobs.
+func (n *Node) PopulateConfigFlags() {
+	if n == nil {
+		return
+	}
+	n.HasCustomOutbounds = hasNonEmptyConfigJSON(n.OutboundsJSON)
+	n.HasCustomRouting = hasNonEmptyConfigJSON(n.RoutingJSON)
+	n.HasCustomDNS = hasNonEmptyConfigJSON(n.DNSJSON)
 }
 
 // IsDirectSubEnabled reports whether direct user subscriptions are allowed on this node (defaults to true when nil).
@@ -225,6 +244,7 @@ func (n *Node) RefreshOnline(now time.Time) {
 // RefreshComputed populates all transient computed fields on Node.
 func (n *Node) RefreshComputed(now time.Time) {
 	n.RefreshOnline(now)
+	n.PopulateConfigFlags()
 }
 
 // RefreshSyncStatus updates transient ExpectedConfigHash and ConfigSyncStatus fields.
@@ -304,6 +324,37 @@ type UpdateNodeDTO struct {
 	WarnThresholdPct  *int     `json:"warnThresholdPct"`
 	DrainThresholdPct *int     `json:"drainThresholdPct"`
 	BreakThresholdPct *int     `json:"breakThresholdPct"`
+}
+
+// NodeBoundInboundSummary summarizes a single inbound bound to a managed node for deletion preflight.
+type NodeBoundInboundSummary struct {
+	ID         uint   `json:"id"`
+	Tag        string `json:"tag"`
+	Remark     string `json:"remark"`
+	Protocol   string `json:"protocol"`
+	Port       int    `json:"port"`
+	Enabled    bool   `json:"enabled"`
+	SubExposed bool   `json:"subExposed"`
+}
+
+// NodeReferencingOutboundSummary summarizes a local Master relay outbound targeting a managed node's Host.
+type NodeReferencingOutboundSummary struct {
+	Tag           string `json:"tag"`
+	Protocol      string `json:"protocol"`
+	TargetAddress string `json:"targetAddress"`
+	TargetPort    int    `json:"targetPort"`
+}
+
+// NodeDependencies describes resources and risks attached to a managed node before deletion.
+type NodeDependencies struct {
+	NodeID               uint                             `json:"nodeId"`
+	NodeName             string                           `json:"nodeName"`
+	CanDelete            bool                             `json:"canDelete"`
+	BoundInbounds        []NodeBoundInboundSummary        `json:"boundInbounds"`
+	ReferencingOutbounds []NodeReferencingOutboundSummary `json:"referencingOutbounds"`
+	HasCustomOutbounds   bool                             `json:"hasCustomOutbounds"`
+	HasCustomRouting     bool                             `json:"hasCustomRouting"`
+	HasCustomDNS         bool                             `json:"hasCustomDNS"`
 }
 
 // RotateTokenResponse returns the newly issued one-time plaintext token for a node.

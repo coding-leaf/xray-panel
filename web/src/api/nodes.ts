@@ -45,6 +45,38 @@ export interface NodeItem {
   createdAt: string
   updatedAt: string
   online: boolean
+  inboundCount?: number
+  hasCustomOutbounds?: boolean
+  hasCustomRouting?: boolean
+  hasCustomDNS?: boolean
+}
+
+export interface NodeBoundInboundSummary {
+  id: number
+  tag: string
+  remark: string
+  protocol: string
+  port: number
+  enabled: boolean
+  subExposed: boolean
+}
+
+export interface NodeReferencingOutboundSummary {
+  tag: string
+  protocol: string
+  targetAddress: string
+  targetPort: number
+}
+
+export interface NodeDependencies {
+  nodeId: number
+  nodeName: string
+  canDelete: boolean
+  boundInbounds: NodeBoundInboundSummary[]
+  referencingOutbounds: NodeReferencingOutboundSummary[]
+  hasCustomOutbounds: boolean
+  hasCustomRouting: boolean
+  hasCustomDNS: boolean
 }
 
 export interface CreateNodePayload {
@@ -197,8 +229,18 @@ export const updateNode = async (id: number, payload: UpdateNodePayload): Promis
   return api.put<NodeItem>(`/admin/nodes/${id}`, payload)
 }
 
-export const deleteNode = async (id: number): Promise<{ message: string }> => {
-  return api.delete<{ message: string }>(`/admin/nodes/${id}`)
+export const getNodeDependencies = async (id: number): Promise<NodeDependencies> => {
+  return api.get<NodeDependencies>(`/admin/nodes/${id}/dependencies`)
+}
+
+export const deleteNode = async (
+  id: number,
+  action?: 'cascade'
+): Promise<{ message: string; deletedInboundTags?: string[] }> => {
+  const query = action === 'cascade' ? '?action=cascade' : ''
+  return api.delete<{ message: string; deletedInboundTags?: string[] }>(
+    `/admin/nodes/${id}${query}`
+  )
 }
 
 export const rotateNodeToken = async (id: number): Promise<RotateTokenResult> => {

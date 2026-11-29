@@ -1745,6 +1745,7 @@ type spyNodeRepository struct {
 	domain.NodeRepository
 	listAllCalls        atomic.Int64
 	getByTokenHashCalls atomic.Int64
+	countInboundsCalls  atomic.Int64
 }
 
 func (s *spyNodeRepository) ListAll(ctx context.Context) ([]domain.Node, error) {
@@ -1755,6 +1756,11 @@ func (s *spyNodeRepository) ListAll(ctx context.Context) ([]domain.Node, error) 
 func (s *spyNodeRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*domain.Node, error) {
 	s.getByTokenHashCalls.Add(1)
 	return s.NodeRepository.GetByTokenHash(ctx, tokenHash)
+}
+
+func (s *spyNodeRepository) CountInbounds(ctx context.Context, nodeID uint) (int64, error) {
+	s.countInboundsCalls.Add(1)
+	return s.NodeRepository.CountInbounds(ctx, nodeID)
 }
 
 func TestNodeService_AuthenticateAgent_SnapshotCacheAndInvalidation(t *testing.T) {
@@ -1896,5 +1902,275 @@ func TestNodeService_AuthenticateAgent_SnapshotCacheAndInvalidation(t *testing.T
 	}
 	if spyRepo.getByTokenHashCalls.Load() != 0 {
 		t.Fatalf("expected 0 GetByTokenHash calls throughout test, got %d", spyRepo.getByTokenHashCalls.Load())
+	}
+}
+
+func TestNodeService_SummaryFlagsAndInboundCounts(t *testing.T) {
+	_, _, _, baseNodeRepo, inboundRepo, userRepo := setupNodeServiceTestEnv(t)
+	spyRepo := &spyNodeRepository{NodeRepository: baseNodeRepo}
+	compiler := xray.NewXrayCompiler(8080)
+	nodeSvc := service.NewNodeService(spyRepo, inboundRepo, userRepo, compiler)
+	ctx := context.Background()
+
+	// Verify PopulateConfigFlags edge cases directly
+	n := &domain.Node{OutboundsJSON: " [] ", RoutingJSON: "{}", DNSJSON: " null "}
+	n.PopulateConfigFlags()
+	if n.HasCustomOutbounds || n.HasCustomRouting || n.HasCustomDNS {
+		t.Fatalf("expected empty/placeholder JSON blobs to yield false flags, got %+v", n)
+	}
+
+	nodeA, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Node-A", Host: "127.0.0.1"})
+	if err != nil {
+		t.Fatalf("CreateNode A failed: %v", err)
+	}
+	nodeB, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Node-B", Host: "127.0.0.2"})
+	if err != nil {
+		t.Fatalf("CreateNode B failed: %v", err)
+	}
+
+	if err := baseNodeRepo.UpdateNodeConfig(
+		ctx,
+		nodeA.ID,
+		`[{"tag":"direct","protocol":"freedom"}]`,
+		`{"domainStrategy":"AsIs","rules":[]}`,
+		`{"servers":["1.1.1.1"]}`,
+	); err != nil {
+		t.Fatalf("UpdateNodeConfig A failed: %v", err)
+	}
+	if err := baseNodeRepo.UpdateNodeConfig(ctx, nodeB.ID, "[]", "{}", "null"); err != nil {
+		t.Fatalf("UpdateNodeConfig B failed: %v", err)
+	}
+
+	for i, tag := range []string{"a-in-1", "a-in-2"} {
+		if err := inboundRepo.Create(ctx, &domain.Inbound{
+			NodeID:   nodeA.ID,
+			Tag:      tag,
+			Port:     21000 + i,
+			Protocol: "vless",
+			Enabled:  true,
+		}); err != nil {
+			t.Fatalf("create inbound %s failed: %v", tag, err)
+		}
+	}
+
+	// Cold ListNodes + warm ListNodes must populate InboundCount & flags without N+1 CountInbounds calls
+	for pass := 0; pass < 2; pass++ {
+		list, err := nodeSvc.ListNodes(ctx)
+		if err != nil {
+			t.Fatalf("ListNodes pass %d failed: %v", pass, err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("expected 2 nodes, got %d", len(list))
+		}
+		byID := map[uint]domain.Node{list[0].ID: list[0], list[1].ID: list[1]}
+		gotA := byID[nodeA.ID]
+		gotB := byID[nodeB.ID]
+		if gotA.InboundCount != 2 || !gotA.HasCustomOutbounds || !gotA.HasCustomRouting || !gotA.HasCustomDNS {
+			t.Fatalf("pass %d: unexpected Node-A summary: count=%d flags=(%v,%v,%v)",
+				pass, gotA.InboundCount, gotA.HasCustomOutbounds, gotA.HasCustomRouting, gotA.HasCustomDNS)
+		}
+		if gotB.InboundCount != 0 || gotB.HasCustomOutbounds || gotB.HasCustomRouting || gotB.HasCustomDNS {
+			t.Fatalf("pass %d: unexpected Node-B summary: count=%d flags=(%v,%v,%v)",
+				pass, gotB.InboundCount, gotB.HasCustomOutbounds, gotB.HasCustomRouting, gotB.HasCustomDNS)
+		}
+	}
+	if spyRepo.countInboundsCalls.Load() != 0 {
+		t.Fatalf("expected ListNodes not to issue N+1 CountInbounds queries, got %d", spyRepo.countInboundsCalls.Load())
+	}
+
+	// GetNode must also populate InboundCount and config flags
+	gotA, err := nodeSvc.GetNode(ctx, nodeA.ID)
+	if err != nil {
+		t.Fatalf("GetNode A failed: %v", err)
+	}
+	if gotA.InboundCount != 2 || !gotA.HasCustomOutbounds || !gotA.HasCustomRouting || !gotA.HasCustomDNS {
+		t.Fatalf("unexpected GetNode A summary: count=%d flags=(%v,%v,%v)",
+			gotA.InboundCount, gotA.HasCustomOutbounds, gotA.HasCustomRouting, gotA.HasCustomDNS)
+	}
+	gotB, err := nodeSvc.GetNode(ctx, nodeB.ID)
+	if err != nil {
+		t.Fatalf("GetNode B failed: %v", err)
+	}
+	if gotB.InboundCount != 0 || gotB.HasCustomOutbounds || gotB.HasCustomRouting || gotB.HasCustomDNS {
+		t.Fatalf("unexpected GetNode B summary: count=%d flags=(%v,%v,%v)",
+			gotB.InboundCount, gotB.HasCustomOutbounds, gotB.HasCustomRouting, gotB.HasCustomDNS)
+	}
+}
+
+func TestNodeService_GetNodeDependencies_And_DeleteWithAction(t *testing.T) {
+	nodeSvc, _, _, nodeRepo, inboundRepo, userRepo := setupNodeServiceTestEnv(t)
+	ctx := context.Background()
+
+	nodeSvc.WithLocalOutboundsProvider(func(context.Context) ([]domain.Outbound, error) {
+		return []domain.Outbound{
+			{Tag: "direct", Protocol: "freedom", SettingsJSON: `{}`},
+			{
+				Tag:          "relay-vless",
+				Protocol:     "vless",
+				SettingsJSON: `{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"u1","flow":""}]}]}`,
+			},
+			{
+				Tag:          "relay-trojan",
+				Protocol:     "trojan",
+				SettingsJSON: `{"servers":[{"address":"[203.0.113.10]","port":8443,"password":"p1"}]}`,
+			},
+			{
+				Tag:          "relay-ss",
+				Protocol:     "shadowsocks",
+				SettingsJSON: `{"servers":[{"address":"203.0.113.10","port":9000,"password":"p2"}]}`,
+			},
+			{
+				Tag:          "other-relay",
+				Protocol:     "vless",
+				SettingsJSON: `{"vnext":[{"address":"198.51.100.99","port":443,"users":[{"id":"u2"}]}]}`,
+			},
+		}, nil
+	})
+
+	created, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{
+		Name: "JP-Relay-Exit",
+		Host: "203.0.113.10",
+	})
+	if err != nil {
+		t.Fatalf("CreateNode failed: %v", err)
+	}
+	emptyNode, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{
+		Name: "Empty-Node",
+		Host: "198.51.100.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateNode empty failed: %v", err)
+	}
+
+	if err := nodeRepo.UpdateNodeConfig(
+		ctx,
+		created.ID,
+		`[{"tag":"warp","protocol":"socks"}]`,
+		`{}`,
+		`{"servers":["8.8.8.8"]}`,
+	); err != nil {
+		t.Fatalf("UpdateNodeConfig failed: %v", err)
+	}
+
+	falseVal := false
+	trueVal := true
+	if err := inboundRepo.Create(ctx, &domain.Inbound{
+		NodeID:     created.ID,
+		Tag:        "jp",
+		Remark:     "Tokyo Direct",
+		Port:       443,
+		Protocol:   "vless",
+		Enabled:    true,
+		SubExposed: &trueVal,
+	}); err != nil {
+		t.Fatalf("create jp inbound failed: %v", err)
+	}
+	if err := inboundRepo.Create(ctx, &domain.Inbound{
+		NodeID:     created.ID,
+		Tag:        "jp-relay",
+		Remark:     "Tokyo Relay Only",
+		Port:       8443,
+		Protocol:   "trojan",
+		Enabled:    true,
+		SubExposed: &falseVal,
+	}); err != nil {
+		t.Fatalf("create jp-relay inbound failed: %v", err)
+	}
+	if err := inboundRepo.Create(ctx, &domain.Inbound{
+		NodeID:   0,
+		Tag:      "jp-2",
+		Port:     10443,
+		Protocol: "vless",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("create master jp-2 inbound failed: %v", err)
+	}
+	if err := userRepo.Create(ctx, &domain.User{
+		UUID:        "22222222-2222-2222-2222-222222222201",
+		Email:       "dep-user@example.test",
+		SubToken:    "sub-dep-user",
+		InboundTag:  "jp",
+		InboundTags: "jp,jp-2",
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+
+	// 1. Dependencies on busy node
+	deps, err := nodeSvc.GetNodeDependencies(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetNodeDependencies failed: %v", err)
+	}
+	if deps.NodeID != created.ID || deps.NodeName != "JP-Relay-Exit" || deps.CanDelete {
+		t.Fatalf("unexpected dependency header: %+v", deps)
+	}
+	if !deps.HasCustomOutbounds || deps.HasCustomRouting || !deps.HasCustomDNS {
+		t.Fatalf("unexpected custom flags: out=%v routing=%v dns=%v",
+			deps.HasCustomOutbounds, deps.HasCustomRouting, deps.HasCustomDNS)
+	}
+	if len(deps.BoundInbounds) != 2 || deps.BoundInbounds[0].Tag != "jp" || !deps.BoundInbounds[0].SubExposed ||
+		deps.BoundInbounds[1].Tag != "jp-relay" || deps.BoundInbounds[1].SubExposed {
+		t.Fatalf("unexpected boundInbounds: %+v", deps.BoundInbounds)
+	}
+	if len(deps.ReferencingOutbounds) != 3 ||
+		deps.ReferencingOutbounds[0].Tag != "relay-ss" ||
+		deps.ReferencingOutbounds[1].Tag != "relay-trojan" ||
+		deps.ReferencingOutbounds[2].Tag != "relay-vless" {
+		t.Fatalf("unexpected referencingOutbounds: %+v", deps.ReferencingOutbounds)
+	}
+
+	// 2. Dependencies on empty node must serialize slices as [] (never null)
+	emptyDeps, err := nodeSvc.GetNodeDependencies(ctx, emptyNode.ID)
+	if err != nil {
+		t.Fatalf("GetNodeDependencies empty failed: %v", err)
+	}
+	if !emptyDeps.CanDelete {
+		t.Fatalf("expected CanDelete=true on empty node")
+	}
+	rawJSON, err := json.Marshal(emptyDeps)
+	if err != nil {
+		t.Fatalf("marshal emptyDeps failed: %v", err)
+	}
+	if !strings.Contains(string(rawJSON), `"boundInbounds":[]`) ||
+		!strings.Contains(string(rawJSON), `"referencingOutbounds":[]`) {
+		t.Fatalf("expected non-null empty arrays in JSON, got %s", string(rawJSON))
+	}
+
+	// 3. Missing node returns ErrNotFound
+	if _, err := nodeSvc.GetNodeDependencies(ctx, 999999); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing node dependencies, got %v", err)
+	}
+
+	// 4. Invalid delete action returns ErrInvalidInput
+	if _, err := nodeSvc.DeleteNodeWithAction(ctx, created.ID, "rebind"); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for unsupported action, got %v", err)
+	}
+
+	// 5. Default delete (action=="") rejects with ErrNodeHasInbounds and includes conflict tags
+	if _, err := nodeSvc.DeleteNodeWithAction(ctx, created.ID, ""); !errors.Is(err, domain.ErrNodeHasInbounds) ||
+		!strings.Contains(err.Error(), "jp") || !strings.Contains(err.Error(), "jp-relay") {
+		t.Fatalf("expected ErrNodeHasInbounds mentioning jp & jp-relay, got %v", err)
+	}
+
+	// 6. Warm agent auth cache, then cascade delete must invalidate auth cache and clean user tags
+	if _, err := nodeSvc.AuthenticateAgent(ctx, created.Token); err != nil {
+		t.Fatalf("AuthenticateAgent before cascade delete failed: %v", err)
+	}
+	deletedTags, err := nodeSvc.DeleteNodeWithAction(ctx, created.ID, "cascade")
+	if err != nil {
+		t.Fatalf("DeleteNodeWithAction cascade failed: %v", err)
+	}
+	if len(deletedTags) != 2 || deletedTags[0] != "jp" || deletedTags[1] != "jp-relay" {
+		t.Fatalf("expected deletedTags=[jp jp-relay], got %v", deletedTags)
+	}
+	if _, err := nodeSvc.AuthenticateAgent(ctx, created.Token); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected auth cache invalidated immediately after cascade delete, got %v", err)
+	}
+	uAfter, err := userRepo.GetByEmail(ctx, "dep-user@example.test")
+	if err != nil {
+		t.Fatalf("GetByEmail after cascade failed: %v", err)
+	}
+	if uAfter.InboundTags != "jp-2" || uAfter.InboundTag != "jp-2" {
+		t.Fatalf("expected user tags cleaned to jp-2, got inbound_tags=%q inbound_tag=%q", uAfter.InboundTags, uAfter.InboundTag)
 	}
 }

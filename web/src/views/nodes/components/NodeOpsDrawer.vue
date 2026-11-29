@@ -13,7 +13,7 @@
       <div
         role="tablist"
         aria-label="节点运维功能标签"
-        class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-lg bg-neutral-900 border border-border"
+        class="grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1 rounded-lg bg-neutral-900 border border-border"
       >
         <button
           v-for="tab in tabs"
@@ -22,7 +22,7 @@
           role="tab"
           :aria-selected="activeTab === tab.key"
           @click="activeTab = tab.key"
-          class="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors"
+          class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-colors"
           :class="
             activeTab === tab.key
               ? 'bg-card text-foreground border border-border shadow-xs'
@@ -30,7 +30,13 @@
           "
         >
           <component :is="tab.icon" class="w-3.5 h-3.5 shrink-0" />
-          <span>{{ tab.label }}</span>
+          <span class="truncate">{{ tab.label }}</span>
+          <span
+            v-if="tab.key === 'inbounds' && inboundsDisplayCount !== null"
+            class="px-1.5 py-0 rounded text-[10px] font-mono bg-muted text-foreground"
+          >
+            {{ inboundsDisplayCount }}
+          </span>
         </button>
       </div>
 
@@ -120,6 +126,37 @@
               </div>
               <div>
                 Token 前缀：<span class="text-foreground">{{ node.tokenPrefix || '-' }}*</span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap pt-1">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-cyan-500/25 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 text-[10px] font-mono transition-colors"
+                  @click="activeTab = 'inbounds'"
+                >
+                  <Layers class="w-3 h-3" />
+                  <span>{{ inboundsDisplayCount ?? 0 }} 条关联入站</span>
+                </button>
+                <Badge
+                  v-if="node.hasCustomOutbounds"
+                  variant="outline"
+                  class="text-[10px] px-1.5 py-0 border-cyan-500/30 text-cyan-300 bg-cyan-500/5"
+                >
+                  独立出站
+                </Badge>
+                <Badge
+                  v-if="node.hasCustomRouting"
+                  variant="outline"
+                  class="text-[10px] px-1.5 py-0 border-violet-500/30 text-violet-300 bg-violet-500/5"
+                >
+                  独立路由
+                </Badge>
+                <Badge
+                  v-if="node.hasCustomDNS"
+                  variant="outline"
+                  class="text-[10px] px-1.5 py-0 border-amber-500/30 text-amber-300 bg-amber-500/5"
+                >
+                  独立DNS
+                </Badge>
               </div>
             </div>
             <div
@@ -247,7 +284,167 @@
         </div>
       </div>
 
-      <!-- Tab 2: 快速日志 -->
+      <!-- Tab 2: 关联入站 -->
+      <div v-else-if="activeTab === 'inbounds'" class="space-y-3">
+        <div
+          class="p-3 rounded-lg bg-card border border-border flex flex-wrap items-center justify-between gap-2"
+        >
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-semibold text-foreground flex items-center gap-1.5">
+              <Layers class="w-3.5 h-3.5 text-cyan-400" />
+              <span>节点关联入站</span>
+            </span>
+            <Badge variant="outline" class="text-[10px]">
+              {{ nodeInbounds.length }} 条
+            </Badge>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              :loading="inboundsLoading"
+              @click="fetchNodeInbounds"
+            >
+              <RefreshCw
+                class="w-3.5 h-3.5 mr-1.5"
+                :class="{ 'animate-spin': inboundsLoading }"
+              />
+              <span>刷新</span>
+            </Button>
+          </div>
+
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <Button type="button" variant="ghost" size="sm" @click="jumpToNodeInbounds">
+              <ExternalLink class="w-3.5 h-3.5 mr-1" />
+              <span>入站页筛选</span>
+            </Button>
+            <Button type="button" variant="default" size="sm" @click="openCreateInbound">
+              <Plus class="w-3.5 h-3.5 mr-1" />
+              <span>新建入站</span>
+            </Button>
+          </div>
+        </div>
+
+        <div
+          v-if="inboundsError"
+          class="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-[11px] font-mono flex items-center justify-between gap-2"
+        >
+          <span class="break-all">{{ inboundsError }}</span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            class="shrink-0"
+            @click="fetchNodeInbounds"
+          >
+            重试
+          </Button>
+        </div>
+
+        <div
+          v-if="inboundsLoading && !inboundsLoaded"
+          class="rounded-lg border border-border bg-neutral-950 p-8 text-center text-muted-foreground font-mono text-[11px]"
+        >
+          正在加载该节点的关联入站...
+        </div>
+
+        <div
+          v-else-if="nodeInbounds.length > 0"
+          class="rounded-lg border border-border bg-neutral-950 divide-y divide-border/50 overflow-hidden"
+        >
+          <div
+            v-for="ib in nodeInbounds"
+            :key="ib.id"
+            class="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-muted/20 transition-colors"
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-semibold text-foreground text-xs truncate">
+                  {{ ib.remark || ib.tag }}
+                </span>
+                <span
+                  v-if="ib.remark && ib.remark !== ib.tag"
+                  class="text-[11px] font-mono text-muted-foreground truncate"
+                >
+                  ({{ ib.tag }})
+                </span>
+                <Badge
+                  :variant="ib.enabled !== false ? 'success' : 'secondary'"
+                  :dot="true"
+                  class="text-[10px]"
+                >
+                  {{ ib.enabled !== false ? '运行中' : '已停用' }}
+                </Badge>
+                <Badge
+                  :variant="ib.subExposed !== false ? 'success' : 'warning'"
+                  class="text-[10px]"
+                >
+                  {{ ib.subExposed !== false ? '公开订阅' : '仅内部中转' }}
+                </Badge>
+              </div>
+              <div class="flex items-center gap-2 flex-wrap font-mono text-[11px] text-muted-foreground">
+                <Badge variant="outline" class="text-[10px] px-1.5 py-0 uppercase">
+                  {{ ib.protocol }}
+                </Badge>
+                <span class="text-foreground">
+                  {{ ib.listen || '0.0.0.0' }}:{{ ib.port }}
+                </span>
+                <span
+                  v-if="ib.externalPort && ib.externalPort !== ib.port"
+                  class="text-cyan-300"
+                >
+                  外部 :{{ ib.externalPort }}
+                </span>
+                <span>
+                  ↑ {{ formatBytes(ib.upBytes || 0) }} / ↓ {{ formatBytes(ib.downBytes || 0) }}
+                </span>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-end gap-1.5 shrink-0">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                class="h-7 px-2.5 text-[11px]"
+                @click="openEditInbound(ib)"
+              >
+                <Pencil class="w-3 h-3 mr-1" />
+                <span>编辑</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="h-7 px-2 text-[11px] text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
+                :loading="deletingInboundId === ib.id"
+                @click="handleDeleteInbound(ib)"
+              >
+                <Trash2 v-if="deletingInboundId !== ib.id" class="w-3 h-3 mr-1" />
+                <span>删除</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else
+          class="rounded-lg border border-border bg-neutral-950 p-8 text-center space-y-2.5"
+        >
+          <Layers class="w-7 h-7 text-neutral-600 mx-auto" />
+          <div class="text-xs font-medium text-neutral-300">该节点暂无关联入站</div>
+          <p class="text-[11px] text-muted-foreground">
+            可以直接在此为「{{ node.name }}」新建入站规则，保存后自动关联至本节点。
+          </p>
+          <div class="pt-1">
+            <Button type="button" variant="default" size="sm" @click="openCreateInbound">
+              <Plus class="w-3.5 h-3.5 mr-1" />
+              <span>新建入站</span>
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: 快速日志 -->
       <div v-else-if="activeTab === 'logs'" class="space-y-3">
         <div
           class="p-3 rounded-lg bg-card border border-border flex flex-wrap items-center justify-between gap-2"
@@ -372,10 +569,13 @@
             </Button>
           </div>
 
-          <Button variant="ghost" size="sm" @click="jumpToFullConfig">
+          <Button v-if="node.id === 0" type="button" variant="ghost" size="sm" @click="jumpToFullConfig">
             <ExternalLink class="w-3.5 h-3.5 mr-1" />
             <span>前往配置页</span>
           </Button>
+          <Badge v-else variant="secondary" class="text-[10px]">
+            只读预览 · 由主控自动下发
+          </Badge>
         </div>
 
         <div
@@ -511,10 +711,22 @@
       </Button>
     </template>
   </Drawer>
+
+  <InboundFormDrawer
+    v-if="showInboundForm && node"
+    v-model="showInboundForm"
+    :is-editing="isEditingInbound"
+    :initial-data="editingInbound"
+    :default-node-id="node.id"
+    :users-list="inboundUsersList"
+    :available-outbounds="inboundAvailableOutbounds"
+    :nodes-list="nodesList"
+    @saved="handleInboundSaved"
+  />
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch, onUnmounted, defineAsyncComponent } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Activity,
@@ -524,12 +736,16 @@ import {
   ExternalLink,
   FileCode2,
   KeyRound,
+  Layers,
   PauseCircle,
+  Pencil,
   PlayCircle,
+  Plus,
   RefreshCw,
   RotateCw,
   ScrollText,
   Terminal,
+  Trash2,
 } from 'lucide-vue-next'
 import Drawer from '../../../components/ui/Drawer.vue'
 import Badge from '../../../components/ui/Badge.vue'
@@ -547,6 +763,7 @@ import { useActiveNode } from '../../../composables/useActiveNode'
 import { copyText } from '../../../utils/clipboard'
 import { formatBytes, formatDateTime } from '../../../utils/format'
 import { toast } from '../../../utils/toast'
+import type { InboundItem } from '../../inbounds/types'
 import {
   formatLastSeen,
   getAutoStateReasonBadge,
@@ -554,14 +771,26 @@ import {
   getNodeQuotaStats,
 } from '../composables/useNodes'
 
-type OpsTabKey = 'overview' | 'logs' | 'config' | 'geodata'
+const InboundFormDrawer = defineAsyncComponent(
+  () => import('../../inbounds/components/InboundFormDrawer.vue')
+)
 
-const props = defineProps<{
-  modelValue: boolean
-  node: NodeItem | null
-  resettingId?: number | null
-  togglingDrain?: boolean
-}>()
+type OpsTabKey = 'overview' | 'inbounds' | 'logs' | 'config' | 'geodata'
+
+const props = withDefaults(
+  defineProps<{
+    modelValue: boolean
+    node: NodeItem | null
+    initialTab?: OpsTabKey
+    resettingId?: number | null
+    togglingDrain?: boolean
+  }>(),
+  {
+    initialTab: 'overview',
+    resettingId: null,
+    togglingDrain: false,
+  }
+)
 
 const emit = defineEmits<{
   (e: 'update:modelValue', val: boolean): void
@@ -570,19 +799,21 @@ const emit = defineEmits<{
   (e: 'reset-traffic', node: NodeItem): void
   (e: 'toggle-drain', node: NodeItem): void
   (e: 'refresh'): void
+  (e: 'inbounds-changed'): void
 }>()
 
 const router = useRouter()
-const { setActiveNode } = useActiveNode()
+const { nodesList } = useActiveNode()
 
 const tabs: Array<{ key: OpsTabKey; label: string; icon: any }> = [
   { key: 'overview', label: '状态与配额', icon: Activity },
+  { key: 'inbounds', label: '关联入站', icon: Layers },
   { key: 'logs', label: '快速日志', icon: ScrollText },
   { key: 'config', label: '编译预览', icon: FileCode2 },
   { key: 'geodata', label: 'GeoData 与部署', icon: Database },
 ]
 
-const activeTab = ref<OpsTabKey>('overview')
+const activeTab = ref<OpsTabKey>(props.initialTab || 'overview')
 
 const nodeSyncStatus = computed(() => getNodeSyncStatus(props.node))
 const quotaStats = computed(() =>
@@ -600,7 +831,27 @@ const quotaStats = computed(() =>
       }
 )
 
-// Tab 2: Quick Logs state
+// Tab 2: Bound Inbounds state
+const nodeInbounds = ref<InboundItem[]>([])
+const inboundsLoading = ref(false)
+const inboundsLoaded = ref(false)
+const inboundsError = ref('')
+const deletingInboundId = ref<number | null>(null)
+const showInboundForm = ref(false)
+const isEditingInbound = ref(false)
+const editingInbound = ref<InboundItem | null>(null)
+const inboundUsersList = ref<any[]>([])
+const inboundAvailableOutbounds = ref<string[]>(['direct', 'block'])
+const inboundAuxLoadedForNode = ref<number | null>(null)
+let inboundsReqSeq = 0
+
+const inboundsDisplayCount = computed<number | null>(() => {
+  if (inboundsLoaded.value) return nodeInbounds.value.length
+  if (typeof props.node?.inboundCount === 'number') return props.node.inboundCount
+  return null
+})
+
+// Tab 3: Quick Logs state
 const logService = ref<'xray' | 'xray-agent'>('xray')
 const logKeyword = ref('')
 const logLoading = ref(false)
@@ -650,9 +901,20 @@ const stopAllTimers = () => {
 
 const resetAsyncState = () => {
   stopAllTimers()
+  inboundsReqSeq++
   logReqSeq++
   configReqSeq++
   geoReqSeq++
+
+  nodeInbounds.value = []
+  inboundsLoading.value = false
+  inboundsLoaded.value = false
+  inboundsError.value = ''
+  deletingInboundId.value = null
+  showInboundForm.value = false
+  isEditingInbound.value = false
+  editingInbound.value = null
+  inboundAuxLoadedForNode.value = null
 
   logLoading.value = false
   logError.value = ''
@@ -675,7 +937,130 @@ const handleToggleDrain = () => {
   emit('toggle-drain', props.node)
 }
 
-// --- Tab 2: Quick Logs ---
+// --- Tab 2: Bound Inbounds ---
+const normalizeInboundList = (items: any): InboundItem[] => {
+  if (!Array.isArray(items)) return []
+  return items.map((ib: any) => {
+    let srs: any[] = []
+    try {
+      srs = JSON.parse(ib.subRoutesJson || '[]')
+    } catch {
+      /* ignore */
+    }
+    return {
+      ...ib,
+      subRoutes: srs.map((r: any) => ({
+        ...r,
+        name: r.name || r.remark || '',
+        allowedUsers: Array.isArray(r.allowedUsers) ? r.allowedUsers : [],
+      })),
+    }
+  })
+}
+
+const applyInboundOutboundsList = (obRes: any) => {
+  const tags = Array.isArray(obRes) ? obRes.map((o: any) => o.tag).filter((t: string) => t) : []
+  if (!tags.includes('direct')) {
+    tags.unshift('direct')
+  }
+  if (!tags.includes('block')) {
+    tags.push('block')
+  }
+  inboundAvailableOutbounds.value = tags
+}
+
+const loadInboundAuxData = async (nodeId: number, reqSeq: number) => {
+  const [uRes, obRes]: any = await Promise.all([
+    api.get('/users').catch(() => []),
+    api.get(`/outbounds?nodeId=${nodeId}`).catch(() => []),
+  ])
+  if (!isCurrentTarget(nodeId) || reqSeq !== inboundsReqSeq) return
+  inboundUsersList.value = Array.isArray(uRes) ? uRes : []
+  applyInboundOutboundsList(obRes)
+  inboundAuxLoadedForNode.value = nodeId
+}
+
+const fetchNodeInbounds = async () => {
+  const node = props.node
+  if (!node) return
+  const reqSeq = ++inboundsReqSeq
+  inboundsLoading.value = true
+  inboundsError.value = ''
+  try {
+    const [inbRes, uRes, obRes]: any = await Promise.all([
+      api.get(`/inbounds?nodeId=${node.id}`),
+      api.get('/users').catch(() => []),
+      api.get(`/outbounds?nodeId=${node.id}`).catch(() => []),
+    ])
+    if (!isCurrentTarget(node.id) || reqSeq !== inboundsReqSeq) return
+    nodeInbounds.value = normalizeInboundList(inbRes)
+    inboundsLoaded.value = true
+    inboundUsersList.value = Array.isArray(uRes) ? uRes : []
+    applyInboundOutboundsList(obRes)
+    inboundAuxLoadedForNode.value = node.id
+  } catch (err: any) {
+    if (!isCurrentTarget(node.id) || reqSeq !== inboundsReqSeq) return
+    const msg = typeof err === 'string' ? err : err?.message || '加载节点关联入站失败'
+    inboundsError.value = msg
+    toast.error('加载节点关联入站失败：' + msg)
+  } finally {
+    if (!isUnmounted && reqSeq === inboundsReqSeq) {
+      inboundsLoading.value = false
+    }
+  }
+}
+
+const openCreateInbound = async () => {
+  const node = props.node
+  if (!node) return
+  if (inboundAuxLoadedForNode.value !== node.id) {
+    await loadInboundAuxData(node.id, inboundsReqSeq)
+  }
+  isEditingInbound.value = false
+  editingInbound.value = null
+  showInboundForm.value = true
+}
+
+const openEditInbound = async (ib: InboundItem) => {
+  const node = props.node
+  if (!node) return
+  if (inboundAuxLoadedForNode.value !== node.id) {
+    await loadInboundAuxData(node.id, inboundsReqSeq)
+  }
+  isEditingInbound.value = true
+  editingInbound.value = ib
+  showInboundForm.value = true
+}
+
+const handleInboundSaved = async () => {
+  await fetchNodeInbounds()
+  emit('inbounds-changed')
+}
+
+const handleDeleteInbound = async (ib: InboundItem) => {
+  if (!props.node || deletingInboundId.value !== null) return
+  if (!confirm(`确定删除入站「${ib.remark || ib.tag}」吗？`)) return
+  deletingInboundId.value = ib.id
+  try {
+    await api.delete(`/inbounds/${ib.id}`)
+    toast.success(`入站「${ib.remark || ib.tag}」已删除`)
+    await fetchNodeInbounds()
+    emit('inbounds-changed')
+  } catch (err: any) {
+    toast.error('删除入站失败：' + (err?.message || err))
+  } finally {
+    deletingInboundId.value = null
+  }
+}
+
+const jumpToNodeInbounds = () => {
+  if (!props.node) return
+  const targetId = props.node.id
+  emit('update:modelValue', false)
+  router.push({ path: '/inbounds', query: { nodeId: String(targetId) } })
+}
+
+// --- Tab 3: Quick Logs ---
 const filteredLogLines = computed(() => {
   const lines = logResult.value?.lines
   if (!Array.isArray(lines) || lines.length === 0) return []
@@ -803,7 +1188,6 @@ const copyQuickLogs = () => {
 const jumpToFullLogs = () => {
   if (!props.node) return
   const targetId = props.node.id
-  setActiveNode(targetId)
   emit('update:modelValue', false)
   router.push({ path: '/logs', query: { nodeId: String(targetId) } })
 }
@@ -845,8 +1229,7 @@ const copyConfig = () => {
 }
 
 const jumpToFullConfig = () => {
-  if (!props.node) return
-  setActiveNode(props.node.id)
+  if (!props.node || props.node.id !== 0) return
   emit('update:modelValue', false)
   router.push('/config')
 }
@@ -989,25 +1372,22 @@ watch(logService, () => {
   logResult.value = null
 })
 
-watch(activeTab, (tab) => {
-  if (
-    tab === 'config' &&
-    props.modelValue &&
-    props.node &&
-    !configContent.value &&
-    !configLoading.value
-  ) {
-    void fetchCompiledConfig()
+watch(
+  () => props.initialTab,
+  (tab) => {
+    if (props.modelValue && tab) {
+      activeTab.value = tab
+    }
   }
-})
+)
 
 watch(
   () => props.modelValue,
   (open) => {
     if (!open) {
       resetAsyncState()
-    } else if (activeTab.value === 'config' && props.node && !configContent.value) {
-      void fetchCompiledConfig()
+    } else {
+      activeTab.value = props.initialTab || 'overview'
     }
   }
 )
@@ -1016,8 +1396,21 @@ watch(
   () => props.node?.id,
   () => {
     resetAsyncState()
-    activeTab.value = 'overview'
+    activeTab.value = props.initialTab || 'overview'
   }
+)
+
+watch(
+  [() => props.modelValue, () => props.node?.id, activeTab],
+  ([open, nodeId, tab]) => {
+    if (!open || !nodeId) return
+    if (tab === 'inbounds' && !inboundsLoaded.value && !inboundsLoading.value) {
+      void fetchNodeInbounds()
+    } else if (tab === 'config' && !configContent.value && !configLoading.value) {
+      void fetchCompiledConfig()
+    }
+  },
+  { immediate: true }
 )
 
 onUnmounted(() => {

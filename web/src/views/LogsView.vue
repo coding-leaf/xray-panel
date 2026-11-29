@@ -1,31 +1,72 @@
 <template>
-  <!-- Remote Node On-Demand Logs Mode -->
-  <div v-if="isRemoteNode" class="space-y-4">
-    <!-- Header & On-Demand Controls -->
+  <div class="space-y-4">
+    <!-- Remote Node Mode Top Tabs (Node Logs vs Panel Audit) -->
     <div
-      class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 pb-2 border-b border-border/60"
+      v-if="isEffectiveRemoteNode"
+      class="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-border/40"
     >
-      <div>
-        <div class="flex items-center gap-2 flex-wrap">
-          <h1 class="text-lg font-semibold text-foreground tracking-tight">远端节点按需日志</h1>
-          <span
-            class="px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-300 border border-sky-500/30"
-          >
-            {{ activeNode?.region ? `[${activeNode.region}] ` : ''
-            }}{{ activeNode?.name || `节点 #${activeNodeId}` }}
-          </span>
-          <span
-            v-if="activeNode"
-            class="px-2 py-0.5 rounded text-[10px] font-mono border"
-            :class="
-              activeNode.online
-                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-            "
-          >
-            {{ activeNode.online ? '在线' : '离线' }}
-          </span>
-        </div>
+      <div class="bg-neutral-900 p-0.5 rounded-md border border-border inline-flex">
+        <button
+          type="button"
+          @click="switchType('access')"
+          class="px-3 py-1 rounded text-xs font-semibold transition-all"
+          :class="
+            logType !== 'audit'
+              ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+              : 'text-muted-foreground hover:text-foreground'
+          "
+        >
+          节点运行日志
+        </button>
+        <button
+          type="button"
+          @click="switchType('audit')"
+          class="px-3 py-1 rounded text-xs font-semibold transition-all"
+          :class="
+            logType === 'audit'
+              ? 'bg-purple-950/60 text-purple-300 border border-purple-800/50'
+              : 'text-muted-foreground hover:text-foreground'
+          "
+        >
+          面板审计日志
+        </button>
+      </div>
+      <span class="text-[11px] font-mono text-muted-foreground">
+        {{
+          logType === 'audit'
+            ? '全局面板运维审计（不随节点隔离）'
+            : `查看节点：${effectiveNode?.name || `#${effectiveNodeId}`}`
+        }}
+      </span>
+    </div>
+
+    <!-- Remote Node On-Demand Logs Mode -->
+    <div v-if="isEffectiveRemoteNode && logType !== 'audit'" class="space-y-4">
+      <!-- Header & On-Demand Controls -->
+      <div
+        class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 pb-2 border-b border-border/60"
+      >
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h1 class="text-lg font-semibold text-foreground tracking-tight">远端节点按需日志</h1>
+            <span
+              class="px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-300 border border-sky-500/30"
+            >
+              {{ effectiveNode?.region ? `[${effectiveNode.region}] ` : ''
+              }}{{ effectiveNode?.name || `节点 #${effectiveNodeId}` }}
+            </span>
+            <span
+              v-if="effectiveNode"
+              class="px-2 py-0.5 rounded text-[10px] font-mono border"
+              :class="
+                effectiveNode.online
+                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                  : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+              "
+            >
+              {{ effectiveNode.online ? '在线' : '离线' }}
+            </span>
+          </div>
         <p class="text-xs text-muted-foreground mt-0.5">
           平时零流量消耗；点击「拉取日志」向节点下发一次性 journalctl 采集指令并实时回传
         </p>
@@ -288,7 +329,7 @@
     </div>
   </div>
 
-  <!-- Local Master Logs Mode (Original Experience) -->
+  <!-- Local Master Logs & Panel Audit Logs Mode -->
   <div v-else class="space-y-4">
     <!-- Header & Controls Bar -->
     <div
@@ -296,15 +337,21 @@
     >
       <div>
         <div class="flex items-center gap-2">
-          <h1 class="text-lg font-semibold text-foreground tracking-tight">运行、访问与审计日志</h1>
+          <h1 class="text-lg font-semibold text-foreground tracking-tight">
+            {{ isEffectiveRemoteNode ? '面板审计日志' : '运行、访问与审计日志' }}
+          </h1>
           <span
             class="text-[10px] px-2 py-0.5 rounded font-mono bg-neutral-900 text-cyan-400 border border-border"
           >
-            Lightweight Inspector
+            {{ isEffectiveRemoteNode ? 'Panel Audit' : 'Lightweight Inspector' }}
           </span>
         </div>
         <p class="text-xs text-muted-foreground mt-0.5">
-          后端定块秒级解析 Xray 客户端访问流向、路由决策、错误诊断与管理审计轨迹
+          {{
+            isEffectiveRemoteNode
+              ? '全站管理员操作审计轨迹与配置变更明细 (SQLite WAL 存储)'
+              : '后端定块秒级解析 Xray 客户端访问流向、路由决策、错误诊断与管理审计轨迹'
+          }}
         </p>
       </div>
 
@@ -342,8 +389,11 @@
           </button>
         </div>
 
-        <!-- Log Type (Access / Error / Audit) -->
-        <div class="bg-neutral-900 p-0.5 rounded-md border border-border flex">
+        <!-- Log Type (Access / Error / Audit) - Master Mode -->
+        <div
+          v-if="!isEffectiveRemoteNode"
+          class="bg-neutral-900 p-0.5 rounded-md border border-border flex"
+        >
           <button
             type="button"
             @click="switchType('access')"
@@ -384,6 +434,7 @@
 
         <!-- Auto Refresh Toggle (默认关闭以保持零后台开销) -->
         <button
+          v-if="!isEffectiveRemoteNode"
           type="button"
           @click="toggleAutoRefresh"
           class="px-2.5 py-1.5 rounded-md text-xs border transition-all flex items-center gap-1.5 font-mono"
@@ -1409,6 +1460,7 @@
       </div>
     </div>
   </div>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -1440,7 +1492,31 @@ import { useActiveNode } from '../composables/useActiveNode'
 
 const route = useRoute()
 const router = useRouter()
-const { activeNodeId, activeNode, isRemoteNode, setActiveNode } = useActiveNode()
+const { activeNodeId, activeNode, nodesList, loadNodes } = useActiveNode()
+
+const parseQueryNodeId = (raw: unknown): number | null => {
+  const val = Array.isArray(raw) ? raw[0] : raw
+  if (typeof val !== 'string') return null
+  const trimmed = val.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const parsed = Number(trimmed)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null
+}
+
+// 页内局部查看目标节点：优先使用 ?nodeId=，绝不覆盖全局 activeNodeId
+const routeNodeId = computed<number | null>(() => parseQueryNodeId(route.query.nodeId))
+const effectiveNodeId = computed<number>(() =>
+  routeNodeId.value !== null ? routeNodeId.value : activeNodeId.value
+)
+const isEffectiveRemoteNode = computed<boolean>(() => effectiveNodeId.value > 0)
+const effectiveNode = computed(() => {
+  const nid = effectiveNodeId.value
+  if (nid <= 0) return null
+  return (
+    nodesList.value.find((n) => n.id === nid) ||
+    (activeNode.value?.id === nid ? activeNode.value : null)
+  )
+})
 
 // 远端节点按需日志状态
 const remoteService = ref<'xray' | 'xray-agent'>('xray')
@@ -1567,6 +1643,9 @@ const syncRouteQuery = (type: 'access' | 'error' | 'audit', inbound?: string) =>
   }
 
   const nextQuery: Record<string, string> = {}
+  if (routeNodeId.value !== null) {
+    nextQuery.nodeId = String(routeNodeId.value)
+  }
   if (targetType !== 'access') {
     nextQuery.type = targetType
   }
@@ -1596,7 +1675,7 @@ const switchType = (type: 'access' | 'error' | 'audit') => {
 }
 
 const fetchLogs = async () => {
-  if (isRemoteNode.value) return
+  if (logType.value !== 'audit' && isEffectiveRemoteNode.value) return
   const requestId = ++currentRequestId
   loading.value = true
   try {
@@ -1658,22 +1737,11 @@ const fetchLogs = async () => {
 
 watch(
   () => [route.query.type, route.query.inbound, route.query.nodeId],
-  ([rawType, rawInbound, rawNodeId], oldVal) => {
+  ([rawType, rawInbound], oldVal) => {
     const oldType = oldVal ? oldVal[0] : undefined
     const strType = typeof rawType === 'string' ? rawType : ''
     const validType: 'access' | 'error' | 'audit' =
       strType === 'error' || strType === 'audit' ? strType : 'access'
-
-    let effectiveNodeId = activeNodeId.value
-    if (typeof rawNodeId === 'string' && /^\d+$/.test(rawNodeId.trim())) {
-      const parsedNodeId = Number(rawNodeId.trim())
-      if (Number.isInteger(parsedNodeId) && parsedNodeId >= 0) {
-        effectiveNodeId = parsedNodeId
-        if (parsedNodeId !== activeNodeId.value) {
-          setActiveNode(parsedNodeId)
-        }
-      }
-    }
 
     logType.value = validType
 
@@ -1686,7 +1754,7 @@ watch(
         selectedOutbound.value = ''
         searchKeyword.value = ''
       }
-      if (effectiveNodeId > 0 && tag) {
+      if (effectiveNodeId.value > 0 && tag) {
         remoteKeyword.value = tag
       }
     } else {
@@ -2064,7 +2132,7 @@ const stopRemotePolling = () => {
 const startRemotePolling = (nodeId: number, commandId: string, reqSeq: number) => {
   stopRemotePolling()
   const pollOnce = async () => {
-    if (isUnmounted || reqSeq !== remoteRequestSeq || activeNodeId.value !== nodeId) {
+    if (isUnmounted || reqSeq !== remoteRequestSeq || effectiveNodeId.value !== nodeId) {
       stopRemotePolling()
       return
     }
@@ -2072,7 +2140,7 @@ const startRemotePolling = (nodeId: number, commandId: string, reqSeq: number) =
     remotePollInFlight = true
     try {
       const snap = await getNodeCommandStatus(nodeId, commandId)
-      if (isUnmounted || reqSeq !== remoteRequestSeq || activeNodeId.value !== nodeId) {
+      if (isUnmounted || reqSeq !== remoteRequestSeq || effectiveNodeId.value !== nodeId) {
         return
       }
       if (snap.status === 'queued' || snap.status === 'dispatched') {
@@ -2117,7 +2185,7 @@ const startRemotePolling = (nodeId: number, commandId: string, reqSeq: number) =
         error: errMsg,
       }
     } catch (err: any) {
-      if (isUnmounted || reqSeq !== remoteRequestSeq || activeNodeId.value !== nodeId) {
+      if (isUnmounted || reqSeq !== remoteRequestSeq || effectiveNodeId.value !== nodeId) {
         return
       }
       stopRemotePolling()
@@ -2145,7 +2213,7 @@ const startRemotePolling = (nodeId: number, commandId: string, reqSeq: number) =
 }
 
 const fetchRemoteLogs = async () => {
-  const nodeId = activeNodeId.value
+  const nodeId = effectiveNodeId.value
   if (nodeId <= 0) return
   stopRemotePolling()
   const reqSeq = ++remoteRequestSeq
@@ -2159,7 +2227,7 @@ const fetchRemoteLogs = async () => {
     params.append('refresh', 'true')
 
     const res = await api.get<RemoteLogResponse>(`/logs?${params.toString()}`)
-    if (isUnmounted || reqSeq !== remoteRequestSeq || activeNodeId.value !== nodeId) return
+    if (isUnmounted || reqSeq !== remoteRequestSeq || effectiveNodeId.value !== nodeId) return
     remoteLogResult.value = res || null
     if (res?.error) {
       remoteError.value = res.error
@@ -2167,7 +2235,7 @@ const fetchRemoteLogs = async () => {
       startRemotePolling(nodeId, res.commandId, reqSeq)
     }
   } catch (err: any) {
-    if (isUnmounted || reqSeq !== remoteRequestSeq || activeNodeId.value !== nodeId) return
+    if (isUnmounted || reqSeq !== remoteRequestSeq || effectiveNodeId.value !== nodeId) return
     const msg = typeof err === 'string' ? err : err?.message || '拉取远端日志失败'
     remoteError.value = msg
     toast.error('拉取远端日志失败：' + msg)
@@ -2220,16 +2288,25 @@ watch(remoteService, () => {
 })
 
 watch(activeNodeId, (newId, oldId) => {
+  if (oldId !== undefined && newId !== oldId && route.query.nodeId !== undefined) {
+    const nextQuery = { ...route.query }
+    delete nextQuery.nodeId
+    router.replace({ query: nextQuery })
+  }
+})
+
+watch(effectiveNodeId, (newId, oldId) => {
   stopRemotePolling()
   remoteRequestSeq++
   remoteLoading.value = false
   remoteLogResult.value = null
   remoteError.value = ''
   const queryInbound = typeof route.query.inbound === 'string' ? route.query.inbound.trim() : ''
-  const queryNodeMatches =
-    typeof route.query.nodeId === 'string' && route.query.nodeId.trim() === String(newId)
-  remoteKeyword.value = newId > 0 && queryNodeMatches && queryInbound ? queryInbound : ''
+  remoteKeyword.value = newId > 0 && queryInbound ? queryInbound : ''
   if (newId > 0) {
+    if (nodesList.value.length === 0) {
+      void loadNodes(false, { silent: true })
+    }
     if (timer) {
       clearInterval(timer)
       timer = null
@@ -2253,7 +2330,11 @@ onMounted(() => {
       ;(mediaQueryList as any).addListener(handleMediaChange)
     }
   }
-  if (!isRemoteNode.value) {
+  if (isEffectiveRemoteNode.value) {
+    if (nodesList.value.length === 0) {
+      void loadNodes(false, { silent: true })
+    }
+  } else {
     fetchUsers()
     fetchInbounds()
     fetchOutbounds()

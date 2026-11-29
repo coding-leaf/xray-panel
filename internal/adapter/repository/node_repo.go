@@ -144,6 +144,135 @@ func (r *GORMNodeRepository) Delete(ctx context.Context, id uint) error {
 	})
 }
 
+// DeleteCascade atomically deletes a managed node, its bound inbounds, exact user inbound tag references,
+// and node traffic tables within a single SQLite transaction.
+func (r *GORMNodeRepository) DeleteCascade(ctx context.Context, id uint) ([]string, error) {
+	if id == 0 {
+		return nil, domain.ErrNotFound
+	}
+
+	deletedTags := make([]string, 0)
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing domain.Node
+		if err := tx.Select("id").First(&existing, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return domain.ErrNotFound
+			}
+			return fmt.Errorf("load node for cascade delete: %w", err)
+		}
+
+		var boundInbounds []domain.Inbound
+		if err := tx.Select("id", "tag").Where("node_id = ?", id).Order("id ASC").Find(&boundInbounds).Error; err != nil {
+			return fmt.Errorf("list node bound inbounds: %w", err)
+		}
+
+		deletedSet := make(map[string]struct{}, len(boundInbounds))
+		for _, inb := range boundInbounds {
+			tag := strings.TrimSpace(inb.Tag)
+			if tag == "" {
+				continue
+			}
+			if _, seen := deletedSet[tag]; !seen {
+				deletedSet[tag] = struct{}{}
+				deletedTags = append(deletedTags, tag)
+			}
+		}
+
+		if len(boundInbounds) > 0 {
+			if err := tx.Where("node_id = ?", id).Delete(&domain.Inbound{}).Error; err != nil {
+				return fmt.Errorf("delete node bound inbounds: %w", err)
+			}
+		}
+
+		if len(deletedSet) > 0 {
+			var users []domain.User
+			if err := tx.Select("id", "inbound_tag", "inbound_tags").
+				Where("inbound_tags <> '' OR inbound_tag <> ''").
+				Find(&users).Error; err != nil {
+				return fmt.Errorf("list users for inbound tag cleanup: %w", err)
+			}
+			for _, u := range users {
+				newTags, newLegacyTag, changed := filterDeletedInboundTags(u.InboundTags, u.InboundTag, deletedSet)
+				if !changed {
+					continue
+				}
+				if err := tx.Model(&domain.User{}).Where("id = ?", u.ID).Updates(map[string]interface{}{
+					"inbound_tags": newTags,
+					"inbound_tag":  newLegacyTag,
+				}).Error; err != nil {
+					return fmt.Errorf("cleanup user %d inbound tags: %w", u.ID, err)
+				}
+			}
+		}
+
+		if err := tx.Where("node_id = ?", id).Delete(&domain.NodeTrafficBatch{}).Error; err != nil {
+			return fmt.Errorf("delete node traffic batches: %w", err)
+		}
+		if err := tx.Where("node_id = ?", id).Delete(&domain.NodeTrafficDaily{}).Error; err != nil {
+			return fmt.Errorf("delete node traffic dailies: %w", err)
+		}
+		res := tx.Delete(&domain.Node{}, id)
+		if res.Error != nil {
+			return fmt.Errorf("delete node: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return domain.ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return deletedTags, nil
+}
+
+func filterDeletedInboundTags(rawTags, rawLegacyTag string, deletedSet map[string]struct{}) (string, string, bool) {
+	var remaining []string
+	tagsChanged := false
+	if rawTags != "" {
+		parts := strings.Split(rawTags, ",")
+		remaining = make([]string, 0, len(parts))
+		for _, part := range parts {
+			tag := strings.TrimSpace(part)
+			if tag == "" {
+				continue
+			}
+			if _, removed := deletedSet[tag]; removed {
+				tagsChanged = true
+				continue
+			}
+			remaining = append(remaining, tag)
+		}
+	}
+
+	legacyTag := strings.TrimSpace(rawLegacyTag)
+	legacyRemoved := false
+	if legacyTag != "" {
+		if _, removed := deletedSet[legacyTag]; removed {
+			legacyRemoved = true
+		}
+	}
+
+	if !tagsChanged && !legacyRemoved {
+		return rawTags, rawLegacyTag, false
+	}
+
+	newTags := rawTags
+	if tagsChanged {
+		newTags = strings.Join(remaining, ",")
+	}
+
+	newLegacyTag := rawLegacyTag
+	if legacyRemoved {
+		if len(remaining) > 0 {
+			newLegacyTag = remaining[0]
+		} else {
+			newLegacyTag = ""
+		}
+	}
+	return newTags, newLegacyTag, true
+}
+
 func (r *GORMNodeRepository) GetByID(ctx context.Context, id uint) (*domain.Node, error) {
 	var node domain.Node
 	err := r.db.WithContext(ctx).First(&node, id).Error

@@ -1,3 +1,21 @@
+---
+covers:
+  - internal/service/**
+  - internal/adapter/xray/**
+  - internal/adapter/reality/**
+  - internal/adapter/telegram/**
+  - internal/adapter/monitor/**
+  - internal/protocol/**
+  - internal/sub/**
+  - internal/agent/**
+  - internal/pkg/**
+  - deploy/install*.sh
+  - deploy/cloudflare-pages/**
+ignore:
+  - "**/*_test.go"
+  - deploy/*.test.js
+---
+
 # Quality, Concurrency & Hidden Invariants
 
 > 本文件仅收录**从单处源码不易直接看出、踩过会致命**的并发锁序、外部内核/协议契约、已知源码隐患与物理防线。实行**合并替换制**，严禁在末尾追加发版日记。

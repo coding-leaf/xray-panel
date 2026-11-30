@@ -1,3 +1,16 @@
+---
+covers:
+  - main.go
+  - cmd/agent/main.go
+  - embedded.go
+  - internal/domain/**
+  - internal/app/**
+  - internal/config/**
+  - internal/delivery/http/**
+ignore:
+  - "**/*_test.go"
+---
+
 # Backend Development Guidelines
 
 > 源码是唯一权威来源。本目录只记录源码单点难以体现的分层红线、隐形坑洞与跨层/外部契约。

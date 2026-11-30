@@ -1,3 +1,12 @@
+---
+covers:
+  - web/src/api/**
+  - web/src/mock/**
+  - web/src/views/inbounds/**
+  - web/src/views/outbounds/**
+  - web/src/views/users/**
+---
+
 # API & Dataflow
 
 > 拦截器契约、鉴权续签、Mock 同步与前后端协议参数清洗（源码见 `web/src/api/`、`web/src/mock/`）。

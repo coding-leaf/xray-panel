@@ -1,27 +1,20 @@
 {
-  "trellis-agy": {
-    "SessionStart": [
-      {
-        "type": "command",
-        "command": "python -X utf8 hooks/trellis_agy_hook.py session-start",
-        "timeout": 15
-      }
-    ],
+  "trellisx": {
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python -X utf8 hooks/trellis_agy_hook.py pre-invocation",
+        "command": "tlx hook pre-invocation",
         "timeout": 10
       }
     ],
     "PreToolUse": [
       {
-        "matcher": ".*(swarm|subagent|command).*",
+        "matcher": ".*(edit|write|command|swarm|subagent).*",
         "hooks": [
           {
             "type": "command",
-            "command": "python -X utf8 hooks/trellis_agy_hook.py pre-tool-use",
-            "timeout": 15
+            "command": "tlx hook pre-tool-use",
+            "timeout": 10
           }
         ]
       }

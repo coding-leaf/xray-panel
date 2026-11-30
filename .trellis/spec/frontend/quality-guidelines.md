@@ -1,3 +1,11 @@
+---
+covers:
+  - web/index.html
+  - web/tsconfig.json
+  - web/eslint.config.*
+  - web/src/views/*.vue
+---
+
 # Frontend Quality & Security Guidelines
 
 > 前端质量门禁、类型/测试现状与文案安全红线（完整脚本与编译选项以 `web/package.json`、`web/tsconfig.json` 为准）。

@@ -1,3 +1,11 @@
+---
+covers:
+  - internal/adapter/repository/**
+  - internal/delivery/cron/**
+ignore:
+  - "**/*_test.go"
+---
+
 # Database Guidelines
 
 > 纯 Go SQLite 持久化选型、并发写串行化与数据生命周期契约（实现见 `internal/adapter/repository/`）。

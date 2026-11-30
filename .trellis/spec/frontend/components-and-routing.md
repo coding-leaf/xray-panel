@@ -1,3 +1,14 @@
+---
+covers:
+  - web/src/style.css
+  - web/src/router/**
+  - web/src/components/**
+  - web/src/views/nodes/**
+  - web/src/views/logs/**
+  - web/src/views/topology/**
+  - web/src/utils/**
+---
+
 # Components, Routing & Workbench Invariants
 
 > SFC 兼容性、Design Tokens、6 入口节点工作台契约与防乱序约束。

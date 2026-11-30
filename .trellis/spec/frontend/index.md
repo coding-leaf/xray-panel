@@ -1,3 +1,12 @@
+---
+covers:
+  - web/package.json
+  - web/vite.config.*
+  - web/src/main.ts
+  - web/src/App.vue
+  - web/src/composables/**
+---
+
 # Frontend Development Guidelines
 
 > 源码（`web/`）是唯一权威来源。本目录仅记录前端架构决策、协议清洗契约与单处代码看不出的隐形约束。

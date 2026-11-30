@@ -4,8 +4,8 @@ Wrap up the current session: archive the active task (and any other completed-bu
 
 ## Step 1: Survey current state
 
-```bash
-python ./.trellis/scripts/get_context.py --mode record
+```powershell
+python -X utf8 ./.trellis/scripts/get_context.py --mode record
 ```
 
 This prints:
@@ -20,7 +20,7 @@ If `--mode record` surfaces other completed tasks not tied to the current sessio
 
 Run:
 
-```bash
+```powershell
 git status --porcelain
 ```
 
@@ -35,7 +35,7 @@ For each remaining dirty path, decide whether it belongs to **the current task**
 Then route:
 
 - **Any remaining path looks like current-task work** — bail out with:
-  > "Working tree has uncommitted code changes from this task: `<list>`. Return to workflow Phase 3.4 to commit them before running `/finish-work`."
+  > "Working tree has uncommitted code changes from this task: `<list>`. Return to workflow Phase 3.4 to commit them before running `/trellis-finish-work`."
 
   Do NOT run `git commit` here. Do NOT prompt the user to commit. The user goes back to Phase 3.4 and the AI drives the batched commit there.
 - **All remaining paths look unrelated** (other parallel-window work) — report them once and continue to Step 3:
@@ -44,8 +44,8 @@ Then route:
 
 ## Step 3: Archive task(s)
 
-```bash
-python ./.trellis/scripts/task.py archive <task-name>
+```powershell
+python -X utf8 ./.trellis/scripts/task.py archive <task-name>
 ```
 
 At minimum: the current active task (if any). Plus any extra tasks the user confirmed in Step 1. Each archive produces a `chore(task): archive ...` commit via the script's auto-commit.
@@ -54,11 +54,8 @@ If there is no active task and the user did not confirm any cleanup archives, sk
 
 ## Step 4: Record session journal
 
-```bash
-python ./.trellis/scripts/add_session.py \
-  --title "Session Title" \
-  --commit "hash1,hash2" \
-  --summary "Brief summary"
+```powershell
+python -X utf8 ./.trellis/scripts/add_session.py --title "Session Title" --commit "hash1,hash2" --summary "Brief summary"
 ```
 
 Use the work-commit hashes produced in Phase 3.4 (visible in Step 1's `Recent commits` list, or via `git log --oneline`) for `--commit`. Do not include the archive commit hashes from Step 3. This produces a `chore: record journal` commit.

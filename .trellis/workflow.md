@@ -93,7 +93,7 @@ python ./.trellis/scripts/add_session.py --title "Title" --commit "hash" --summa
 ```bash
 python ./.trellis/scripts/get_context.py                            # full session runtime
 python ./.trellis/scripts/get_context.py --mode packages            # available packages + spec layers
-python ./.trellis/scripts/get_context.py --mode phase --step <X.Y>  # detailed guide for a workflow step
+python ./.trellis/scripts/get_context.py --mode phase --step <X.Y> [--platform antigravity]  # detailed guide for a workflow step
 ```
 
 ---
@@ -183,10 +183,10 @@ Complex task: ask the user if you can create a Trellis task and enter the planni
 [/workflow-state:no_task]
 
 [workflow-state:no_task-antigravity]
-No active task — **Turn-1 Fast Triage Gate (overrides Plan Mode upfront deep-investigation)**:
-- **Zero heavy reads in `no_task`**: Do NOT read business source files, run `trellis mem` / `git log` / SSH checks, or load `trellis-start` / `trellis-brainstorm` while `Status: no_task`. Respond in <15s to protect main-session context.
-- **Simple conversation / trivial task**: Ask only whether to create a Trellis task (if user says no, handle directly without Trellis).
-- **Non-trivial bug / feature / audit / refactor**: Ask in **ONE combined prompt**: (1) consent to create a Trellis task, AND (2) child-agent `model` preference — tier aliases (`flash` / `pro` / `inherit`) work for both lightweight 3-axe Subagents (`trellis-research` / `trellis-implement` / `trellis-check`) and Swarm, whereas exact model IDs (e.g. `gemini-4-hydrogen-high`) route child execution via `swarm` (never silently inherit or override via env/hooks).
+No active task:
+- **Investigation restraint**: Before task creation is confirmed, do not dive into multi-file code reading, broad searches, or inline bug debugging in the main session (keep main context clean; quick orientation only when genuinely trivial).
+- **Pure Q&A / trivial edit**: Answer pure chat or status questions directly; for small code edits, ask briefly whether to create a Trellis task (if no, handle directly).
+- **Non-trivial bug / feature / audit / refactor**: Use `ask_question` in **one combined prompt** for (1) consent to create a Trellis task, and (2) the child-agent `model` to use (once specified, reuse it across all child agents, Swarm workers, and helpers in this session without re-asking).
 [/workflow-state:no_task-antigravity]
 
 <!-- Per-turn breadcrumb: shown when the active task record cannot be read. -->
@@ -202,7 +202,7 @@ Preserve existing task fields and artifacts. If the correct status cannot be det
 - 1.1 Requirement exploration `[required · repeatable]` (`prd.md`; complex tasks also need `design.md` + `implement.md`)
 - 1.2 Research `[optional · repeatable]`
 - 1.3 Configure context `[required · once]` — Claude Code, Cursor, OpenCode, Codex, Kiro, Gemini, Qoder, CodeBuddy, Copilot, Droid, Pi, Oh My Pi, ZCode, Snow, Reasonix, Grok, Kimi Code, Antigravity (Subagent / Swarm mode) (inline platforms skip)
-- 1.4 Activate task `[required · once]` (review gate + execution formation & child-agent model sign-off, then `task.py start`; status → in_progress)
+- 1.4 Activate task `[required · once]` (review gate, then `task.py start`; status → in_progress)
 - 1.5 Completion criteria
 
 <!-- Per-turn breadcrumb: shown throughout Phase 1 (status='planning') -->
@@ -229,16 +229,9 @@ Inline mode: skip jsonl curation; Phase 2 reads artifacts/specs via `trellis-bef
 
 [workflow-state:planning-antigravity]
 Load `trellis-brainstorm`; stay in planning.
-- **Main-session context budget**: Keep direct reads in the main session to ≤3 targeted file slices. Offload heavy audits (>3 files, cross-layer flows, `trellis mem` / `git` archeology, or SSH diagnostics) to an isolated researcher using the user-approved `model`:
-  - Tier model (`flash` / `pro` / `inherit`): `invoke_subagent(TypeName="trellis-research", Model=...)` (writes `{TASK_DIR}/research/*.md` directly and reports candidate `.trellis/spec/` paths).
-  - Exact model ID: read-only `swarm` `researcher` (`workspace:"inherit"`, writes `{TASK_DIR}/research/*.md`).
-  Main session reads ONLY `{TASK_DIR}/research/*.md` summaries.
-- **100% Standard Artifacts (One-Pass Generation)**: Lightweight: `prd.md`. Complex: write `prd.md`, `design.md`, and `implement.md` AND batch-curate `implement.jsonl` + `check.jsonl` in a **single planning turn** (identical to `.pi`/`.claude`/`.codex` so `/trellis:continue` stays cross-platform compatible). For `Parent + M1..Mn`, write full artifacts + `jsonl` ONLY for `M1` upfront; keep `M2..Mn` as stub PRDs (`--no-start`) until each milestone's turn arrives.
-- **Phase 1.4 Autonomous Formation Recommendation (no `/swarm` required from user)**: Evaluate the task and present ONE `(Recommended)` Phase 2 formation alongside artifacts & child-agent `model` sign-off:
-  1. **Subagent 三把斧 (`trellis-implement` -> `trellis-check`)** — **Default `(Recommended)`** for single-track complex tasks (2–6 coupled files) with a tier model (`flash` / `pro` / `inherit`): sequential `invoke_subagent` calls with zero board/monitor overhead.
-  2. **Swarm (`implementer(s) + verifier` on board)** — `(Recommended)` when: (a) user requested an exact model ID outside `inherit/flash_lite/flash/pro` or typed `/swarm`; (b) `implement.md` splits into ≥2 file-disjoint parallel slices (`workspace:"share"`); or (c) high-risk/recurring bug needs live multi-round `implementer ↔ verifier` board verification.
-  3. **Inline (`trellis-before-dev` -> edit -> `trellis-check`)** — `(Recommended)` for small 1-file / trivial edits (`--allow-empty-context` allowed only for pure Inline lightweight tasks).
-Wait for user approval on artifacts, formation, and child-agent model before running `task.py start` or dispatching Phase 2 agents.
+- **Investigation restraint & Swarm-first multi-angle research**: Protect the main context window — read 1–2 small targeted files directly when sufficient; delegate multi-file exploration, bug localization, call-chain tracing, or history audits to child researchers, persisting findings to `{TASK_DIR}/research/*.md` and reading back concise summaries. Once `trellis-brainstorm` is loaded, calling the native `swarm` tool is explicitly authorized (no `/swarm` required from the user; omit `model` on `add` when reusing the current session model) — prefer `Swarm` for multi-angle/multi-module research, and use `trellis-research` subagent for quick single-track one-shot lookups.
+- **Document constraints**: Converge `prd.md` interactively; for complex tasks, produce `design.md`, `implement.md`, and curated `implement.jsonl` + `check.jsonl` before `task.py start` (for `Parent + M1..Mn`, write full artifacts + `jsonl` for active `M1` first and keep `M2..Mn` as stub PRDs with `--no-start`).
+- **Phase 1.4 Activation Gate**: Present the planning summary and artifacts for user approval (plus one-time child-agent `model` confirmation only if not yet given in this session) before running `task.py start`; do NOT force a rigid `Swarm` vs `Subagent` vs `Inline` picker.
 [/workflow-state:planning-antigravity]
 
 ### Phase 2: Execute
@@ -273,11 +266,10 @@ Read context: `prd.md` -> `design.md if present` -> `implement.md if present`, p
 [/workflow-state:in_progress-inline]
 
 [workflow-state:in_progress-antigravity]
-Execute the user-approved formation, then finish in main session:
-- **Subagent 三把斧 (`trellis-implement` -> `trellis-check`)**: dispatch `invoke_subagent(TypeName="trellis-implement", Model=<tier>, Prompt="Active task: <path>\n...")` (`.agent/hooks.json` auto-injects absolute-path `implement.jsonl` + task artifacts), then dispatch `invoke_subagent(TypeName="trellis-check", Model=<tier>, Prompt="Active task: <path>\n...")` (`check.jsonl` auto-injected, reviews `git diff`, fixes in-scope issues, runs full quality gates).
-- **Swarm formation**: load `swarm` skill; main session acts strictly as Coordinator. Pass the user-approved `model` explicitly on every `swarm{action:"add"}` call (never silently inherit). Add author worker(s) (`workspace:"share"` when ≥2 concurrent authors) + `verifier` (`workspace:"inherit"`). `.agent/hooks.json` auto-injects `implement.jsonl`/`check.jsonl` + task artifacts into briefs. Once `verifier` signs off, land `share` worktrees (`git merge --squash` for single-batch; for uncommitted multi-milestone `M1 -> M2 -> Mn` runs, pin `refs/swarm-opt/<m>-<slice>`, merge prior refs at Step 0 in next-milestone `share` worktrees, and land incremental commits via `git show -p --format= <commit> | git apply`), `kill` temporary workers, and run final `trellis-check` on combined diff.
-- **Inline formation**: `trellis-before-dev` -> edit -> `trellis-check`.
-Wrap-up (always main session): `trellis-update-spec` (Phase 3.3) -> batched commit confirmation (Phase 3.4) -> `/finish-work` (use `task.py archive <task> --skip-branch-validation` when working directly on base branch).
+Execute the approved plan (`2.1 Implement` <-> `2.2 Check` are both `[repeatable]`, ending with a full-scope 2.2 check before commit), then finish in main session. If child-agent `model` was not yet specified in this session (e.g. after `/continue`), ask once before dispatching and reuse it freely without re-asking:
+- **Free execution toolbox (no rigid mode lock)**: Freely choose or combine native `Swarm` *(explicitly authorized — no `/swarm` required; omit `model` on `add` when reusing the current session model, or for `monitor`/`narrator`)*, `invoke_subagent` (`trellis-implement` / `trellis-check` / `trellis-research` when using a coarse tier), and direct main-session edits (`trellis-before-dev` / `trellis-check` skill) based on task dependencies, shared-file contention, verification cost, and single-agent context load.
+- **Trellis boundaries**: `.agent/hooks.json` auto-injects task artifacts & `jsonl` specs into all `Swarm` workers and subagents; child agents never modify `.trellis/**` or run `git commit`/`push`; land verified `share`/`branch` diffs into the main workspace uncommitted and run full project quality gates.
+Wrap-up (always main session): `trellis-update-spec` (Phase 3.3) -> batched commit confirmation (Phase 3.4) -> `/trellis-finish-work`.
 [/workflow-state:in_progress-antigravity]
 
 ### Phase 3: Finish
@@ -322,10 +314,8 @@ When a user request matches one of these intents inside an active task, route fi
 
 [Antigravity]
 
-- Planning or unclear requirements -> `trellis-brainstorm` (batch-curate `implement.jsonl`/`check.jsonl`, then autonomously propose `(Recommended)` formation — `Subagent 三把斧` vs `Swarm` vs `Inline` — at Phase 1.4).
-- `in_progress` Subagent 三把斧 mode -> `invoke_subagent(TypeName="trellis-implement")` -> `invoke_subagent(TypeName="trellis-check")` (`.agent/hooks.json` auto-injects specs).
-- `in_progress` Swarm mode -> load `swarm` skill (Worker(s) + `verifier` on board; `.agent/hooks.json` auto-injects specs) -> `git merge --squash` -> `trellis-check`.
-- `in_progress` Inline mode -> `trellis-before-dev` -> edit -> `trellis-check`.
+- Planning or unclear requirements -> `trellis-brainstorm` (converge artifacts & curate `implement.jsonl`/`check.jsonl`, then get user sign-off on the plan at Phase 1.4).
+- `in_progress` implementation/check (`2.1`/`2.2 [repeatable]`) -> freely combine native `Swarm` (auto-injected specs, land `share`/`branch` diffs uncommitted), `invoke_subagent` (`trellis-implement` / `trellis-check` / `trellis-research`), or main-session edits (`trellis-before-dev` / `trellis-check` skill) per task dependencies and context load, ending with full-scope verification.
 - Repeated debugging -> `trellis-break-loop`; spec updates -> `trellis-update-spec`.
 
 [/Antigravity]
@@ -349,8 +339,8 @@ When a user request matches one of these intents inside an active task, route fi
 At each step, run this to fetch detailed guidance:
 
 ```bash
-python ./.trellis/scripts/get_context.py --mode phase --step <step>
-# e.g. python ./.trellis/scripts/get_context.py --mode phase --step 1.1
+python ./.trellis/scripts/get_context.py --mode phase --step <step> [--platform antigravity]
+# e.g. python -X utf8 ./.trellis/scripts/get_context.py --mode phase --step 1.1 --platform antigravity
 ```
 
 ---
@@ -415,11 +405,7 @@ Spawn the research sub-agent:
 
 [Antigravity]
 
-- **Small targeted lookup (≤3 file slices)**: inspect directly in the main session and persist key findings into `{TASK_DIR}/research/`.
-- **Heavy audit (>3 files, cross-layer flows, `trellis mem` / `git` history, or SSH diagnostics)**: do NOT bloat the main session — delegate using the user-approved `model`:
-  - Tier model (`flash` / `pro` / `inherit`): `invoke_subagent(TypeName="trellis-research", Model=...)` (writes `{TASK_DIR}/research/<topic>.md` directly and reports candidate `.trellis/spec/` paths).
-  - Exact model ID (e.g. `gemini-4-hydrogen-high`): read-only `swarm` `researcher` with `workspace:"inherit"` writing directly to `{TASK_DIR}/research/<topic>.md`.
-  Main session reads only the persisted `{TASK_DIR}/research/*.md` summary.
+- **Investigation restraint**: Read 1–2 small targeted files directly when fast; delegate multi-file exploration, bug localization, call-chain tracing, and `git`/`trellis mem` history audits to child researchers (`Swarm` researchers or `trellis-research` subagents using the user-specified `model` — ask once if not yet given, then reuse everywhere) writing findings to `{TASK_DIR}/research/<topic>.md`, and read back only the concise summaries in the main session.
 
 [/Antigravity]
 
@@ -489,9 +475,9 @@ Skip this step only when both files already have real curated entries.
 
 [Antigravity]
 
-- **Standard complex tasks (`Subagent 三把斧` or `Swarm` mode — default)**: batch-curate `{TASK_DIR}/implement.jsonl` and `{TASK_DIR}/check.jsonl` in the same planning turn as `design.md` / `implement.md` via `python ./.trellis/scripts/task.py add-context "<task>" implement|check "<path>" "<reason>"`. `.agent/hooks.json` (`PreToolUse`) automatically resolves these manifests (plus untracked `{TASK_DIR}/*.md` and `{TASK_DIR}/research/*.md`) to absolute POSIX paths and injects them into every `trellis-implement` / `trellis-check` subagent and Swarm Worker/Verifier brief so `workspace:"share"` / `"branch"` git worktrees never hit `File Not Found`! When proposing `Swarm` with ≥2 parallel Workers, also list disjoint file ownership per slice in `implement.md`.
-- **Lean multi-milestone planning (`Parent + M1..Mn`)**: During initial Phase 1, write full `design.md` + `implement.md` + curated `jsonl` ONLY for the first child (`M1`); create `M2..Mn` with `--no-start` and lightweight stub `prd.md`s, fleshing out each later milestone right before activating it so the main session stays responsive.
-- **If proposing pure Inline mode** (small, single-file trivial change): skip jsonl curation and pass `--allow-empty-context` to `task.py start` if empty jsonl files were seeded; Phase 2 loads specs via `trellis-before-dev`.
+- **Subagent or Swarm tasks (default)**: curate `{TASK_DIR}/implement.jsonl` and `{TASK_DIR}/check.jsonl` before `task.py start` via `python ./.trellis/scripts/task.py add-context "<task>" implement|check "<path>" "<reason>"`. `.agent/hooks.json` (`PreToolUse`) automatically resolves these manifests (plus untracked `{TASK_DIR}/*.md` and `{TASK_DIR}/research/*.md`) to absolute POSIX paths and injects them into every `trellis-implement` / `trellis-check` subagent and Swarm brief so `workspace:"share"` / `"branch"` git worktrees never hit `File Not Found`. When planning parallel `Swarm` authors, note module/file boundaries in `implement.md` (or let the Coordinator split non-colliding ownership when briefing workers).
+- **Lean multi-milestone planning (`Parent + M1..Mn`)**: During initial Phase 1, write full `design.md` + `implement.md` + curated `jsonl` ONLY for the first child (`M1`); create `M2..Mn` with `--no-start` and lightweight stub `prd.md`s, fleshing out each later milestone right before activating it.
+- **If proposing pure Inline mode** (small/straightforward change): skip jsonl curation and pass `--allow-empty-context` after `<task-dir>` (`python -X utf8 ./.trellis/scripts/task.py start <task-dir> --allow-empty-context`) if empty jsonl files were seeded; Phase 2 loads specs via `trellis-before-dev`.
 
 [/Antigravity]
 
@@ -509,15 +495,11 @@ After artifact review, flip the task status to `in_progress`:
 python ./.trellis/scripts/task.py start <task-dir>
 ```
 
-For lightweight tasks, `prd.md` can be enough. For complex tasks, `prd.md`, `design.md`, and `implement.md` must exist and be reviewed before start. On sub-agent-dispatch platforms (and Antigravity Swarm mode), `implement.jsonl` and `check.jsonl` must both have real curated entries before start. Runtime consumers tolerate missing or seed-only manifests for compatibility, but that tolerance is not a planning-ready state.
+For lightweight tasks, `prd.md` can be enough. For complex tasks, `prd.md`, `design.md`, and `implement.md` must exist and be reviewed before start. On sub-agent-dispatch platforms (and Antigravity Subagent/Swarm mode), `implement.jsonl` and `check.jsonl` must both have real curated entries before start. Runtime consumers tolerate missing or seed-only manifests for compatibility, but that tolerance is not a planning-ready state.
 
 [Antigravity]
 
-**Autonomous formation recommendation & child-agent model gate (Option A — no `/swarm` required)**: When presenting planning artifacts for user approval, evaluate the task and recommend ONE `(Recommended)` Phase 2 track alongside child-agent `model` confirmation (unless already confirmed in the conversation — never silently inherit or override via env/hooks):
-- **`Subagent 三把斧` (`trellis-implement` -> `trellis-check`)**: default `(Recommended)` for single-track complex tasks (2–6 coupled files) when a tier model (`flash` / `pro` / `inherit`) is used.
-- **`Swarm` (`implementer(s) + verifier` on board)**: `(Recommended)` when (a) user requested an exact model ID outside `inherit/flash_lite/flash/pro` or typed `/swarm`, (b) `implement.md` has ≥2 file-disjoint parallel slices (`workspace:"share"`), or (c) a high-risk/recurring bug needs live multi-round `implementer ↔ verifier` board verification.
-- **`Inline` (`trellis-before-dev` -> edit -> `trellis-check`)**: `(Recommended)` for small 1-file / trivial changes.
-Wait for user sign-off on artifacts, formation, and child-agent model before running `task.py start`.
+**Plan approval & one-time child-agent model check (no rigid formation picker)**: Present the planning summary and artifacts for user sign-off (briefly note the intended execution flow when helpful, without forcing a `Swarm` vs `Subagent` vs `Inline` choice). Confirm child-agent `model` once only if not already given in this session, then run `task.py start` after approval.
 
 [/Antigravity]
 
@@ -535,17 +517,11 @@ If `task.py start` errors with a session-identity message (no context key from h
 | `research/` has artifacts (complex tasks) | recommended |
 | `design.md` exists (complex tasks) | ✅ |
 | `implement.md` exists (complex tasks) | ✅ |
-
 [Claude Code, Cursor, OpenCode, codex-sub-agent, Kiro, Gemini, Qoder, CodeBuddy, Copilot, Droid, Pi, Oh My Pi, ZCode, Snow, Reasonix, Trae, Grok, Kimi Code]
-
 | `implement.jsonl` and `check.jsonl` each contain at least one real curated entry (seed row does not count) | ✅ |
-
 [/Claude Code, Cursor, OpenCode, codex-sub-agent, Kiro, Gemini, Qoder, CodeBuddy, Copilot, Droid, Pi, Oh My Pi, ZCode, Snow, Reasonix, Trae, Grok, Kimi Code]
-
 [Antigravity]
-
-| User confirmed execution formation (`Subagent 三把斧` vs `Swarm` vs `Inline`) AND child-agent `model` (if `Subagent`/`Swarm`); `implement.jsonl` & `check.jsonl` have curated entries (unless pure Inline lightweight) | ✅ |
-
+| User approved the planning summary/artifacts (and specified child-agent `model` once if delegating); `implement.jsonl` & `check.jsonl` have curated entries (unless pure single-session lightweight) | ✅ |
 [/Antigravity]
 
 ---
@@ -601,20 +577,16 @@ The platform prelude auto-handles the context load requirement:
 
 [Antigravity]
 
-- **Subagent 三把斧 (`trellis-implement` -> `trellis-check` — default for single-track tier-model tasks)**:
-  1. Dispatch `invoke_subagent(TypeName="trellis-implement", Model=<tier>, Role="Trellis Implementer", Prompt="Active task: <task-dir>\nImplement the reviewed task artifacts...")`.
-  2. `.agent/hooks.json` (`PreToolUse`) automatically appends absolute-path `implement.jsonl`, `{TASK_DIR}/*.md`, `{TASK_DIR}/research/*.md`, and forbidden-operation guardrails to `Prompt`.
-- **Swarm formation (user approved `Swarm` / exact model ID / ≥2 disjoint parallel slices)**:
-  1. Load the built-in `swarm` skill; main session acts strictly as Coordinator (do not edit code directly while coordinating; sleep via `swarm_wait` while workers run).
-  2. Pass the user-approved `model` explicitly on every `swarm{action:"add", model:"...", ...}` call (never leave `model` unset unless the user explicitly chose to inherit the main-session model).
-  3. Spawn author worker(s) via `swarm{action:"add", name:"...", model:"...", workspace:"share"}` (`"inherit"` is acceptable only when there is a single author and `verifier` strictly reads/tests without editing). State exact owned files and what "done" looks like; `.agent/hooks.json` automatically appends absolute-path `implement.jsonl` specs + task artifacts + `.trellis/**` write-ban to `brief`.
-  4. Spawn `verifier` via `swarm{action:"add", name:"verifier", model:"...", workspace:"inherit"}` (`.agent/hooks.json` automatically appends `check.jsonl` specs + task artifacts). Instruct author(s) to `@verifier` with their commit hash when local checks pass, and `verifier` to `@coordinator` once all specs and tests pass.
-  5. **Landing `workspace:"share"` worktrees before `kill`** (`kill` deletes the worktree & temporary branch):
-     - **Single-batch Swarm (clean `HEAD`)**: `git merge --squash <worker-branch>` (followed by `git reset HEAD` if keeping changes unstaged) so changes stay uncommitted for Phase 3.4 batched review, then `kill` temporary workers.
-     - **Stacked multi-milestone Swarm (`M1 -> M2 -> Mn` kept uncommitted until Phase 3.4)**: because `share` worktrees branch off `HEAD` and dirty working trees reject subsequent `git merge --squash` / `cherry-pick -n`, pin each verified slice commit before killing its worker via `git update-ref refs/swarm-opt/<m>-<slice> <commit>`, instruct next-milestone `share` workers to run `git merge --no-edit refs/swarm-opt/...` as Step 0 so they build on prior milestones, land each incremental commit into the main working copy via `git show -p --format= <commit> | git apply`, and remove temporary refs (`git update-ref -d refs/swarm-opt/...`) before Phase 3.4.
-- **Inline formation (user approved single-session direct edit)**:
-  1. Load `trellis-before-dev`, read `{TASK_DIR}/prd.md` (`design.md` / `implement.md` if present) and `research/`.
-  2. Implement the code and run package lint/type-check/tests.
+Choose or combine execution tools freely per task dependencies, shared-file contention, verification cost, and single-agent context load (and iterate `2.1` <-> `2.2` in chunks when a task is large):
+- **Native `Swarm`** *(explicitly authorized — no `/swarm` required)*:
+  1. Load the built-in `swarm` skill and design any topology that fits the task (single author + verifier, staged/phased waves, parallel non-colliding modules, `tasks`/`n` pools, `#channels`, `monitor`/`narrator`, `fork`, mid-flight `add`, or worker helpers).
+  2. Reuse the user-specified `model` automatically without re-asking (omit `model` on `add` when reusing the current session model, or for `monitor`/`narrator`).
+  3. Safety & landing: `.agent/hooks.json` auto-injects absolute-path task artifacts and `jsonl` specs by role (`researcher` / `author` / `reviewer`); concurrent authors use `workspace:"share"` (or `"branch"`), never modify `.trellis/**` or push to remote; before `kill`ing temporary workers, land verified work uncommitted into the main workspace (`git merge --squash <worker-branch>` + optional `git reset HEAD` for single-batch, or `git update-ref refs/swarm-opt/<m>-<slice> <commit>` + `git show -p --format= <commit> | git apply` for stacked multi-wave/milestone work, cleaning up temp refs before Phase 3.4).
+- **`invoke_subagent`** (`trellis-implement` / `trellis-check` / `trellis-research`):
+  1. Dispatch with explicit `Model` (`inherit` / `flash_lite` / `flash` / `pro`) and `Active task: <task-dir>` when isolated single-track execution or chunked sequential delegation fits best.
+  2. `.agent/hooks.json` (`PreToolUse`) auto-injects absolute-path `jsonl` specs, task artifacts, research notes, and `.trellis/**` write-ban guardrails.
+- **Direct main-session edit (Inline)**:
+  1. Suitable for small/focused edits to preserve main-session prompt cache: load `trellis-before-dev`, read `{TASK_DIR}/prd.md` (`design.md` / `implement.md` / `research/` if present), implement, and run project quality gates from `.trellis/spec/`.
 
 [/Antigravity]
 
@@ -648,9 +620,10 @@ The check agent's job:
 
 [Antigravity]
 
-- In **Subagent 三把斧 formation**, dispatch `invoke_subagent(TypeName="trellis-check", Model=<tier>, Role="Trellis Checker", Prompt="Active task: <task-dir>\nReview git diff against specs and task artifacts, fix in-scope issues, and verify full quality gates.")` (`.agent/hooks.json` auto-injects `check.jsonl` + task artifacts + research notes).
-- In **Swarm formation**, `verifier` performs iterative spec & test verification on the board; after landing all worker slices into the main workspace (`git merge --squash` or `git show -p --format= <commit> | git apply`), run one final full-scope check (`trellis-check` skill or `invoke_subagent(TypeName="trellis-check")` + full package quality gates) on the combined diff before entering Phase 3.
-- In **Inline formation**, load the `trellis-check` skill and verify spec compliance, lint/type-check/tests, and cross-layer consistency until green.
+Verify each chunk/wave and run one final full-scope check on the combined uncommitted diff before entering Phase 3, using whichever verifier fits best:
+- **Swarm verifier(s)** (iterative board verification with in-flight fixes; after landing all worker diffs into the main workspace, run a final combined-diff check), or
+- **`invoke_subagent(TypeName="trellis-check", Model=<user-tier>, ...)`** (`.agent/hooks.json` auto-injects `check.jsonl` + task artifacts + research notes), or
+- **`trellis-check` skill in main session** (for direct edits or final combined-diff verification), always running the project quality gates from `.trellis/spec/` until green.
 
 [/Antigravity]
 
@@ -752,12 +725,6 @@ The AI drives a batched commit of this task's code changes so `/finish-work` can
 #### 3.5 Wrap-up reminder
 
 After the above, remind the user they can run `/finish-work` to wrap up (archive the task, record the session).
-
-[Antigravity]
-
-When archiving tasks executed directly on the base branch via temporary Swarm `share` worktrees (instead of a dedicated PR feature branch), pass `--skip-branch-validation` (`python ./.trellis/scripts/task.py archive <task> --skip-branch-validation`). If `.trellis/tasks/<task>` was never committed before archiving, `task.py archive` stages `.trellis/tasks/archive/YYYY-MM/<task>` in the index and prints an auto-commit pathspec warning — simply commit `.trellis/tasks/archive/...` explicitly.
-
-[/Antigravity]
 
 ---
 

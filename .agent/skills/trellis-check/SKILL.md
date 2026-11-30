@@ -1,9 +1,12 @@
 ---
 name: trellis-check
-description: "Comprehensive quality verification: spec compliance, lint, type-check, tests, cross-layer data flow, code reuse, and consistency checks. Use when code is written and needs quality verification, before committing changes, or to catch context drift during long sessions."
+description: "Code quality verification checklist skill (spec compliance, lint, type-check, tests, cross-layer consistency). Usable in Inline mode, post-Swarm review, or inside any check agent; in Subagent mode you can also dispatch the isolated trellis-check subagent with the user-specified Model."
 ---
 
 # Code Quality Check
+
+> [!IMPORTANT]
+> Use this checklist in `Inline` mode, post-`Swarm` combined-diff review, or inside a check agent; when delegating verification, dispatch a `Swarm` verifier or `invoke_subagent(TypeName="trellis-check", Model="<user-tier>", ...)` using the user-specified `model` (ask once if not yet specified in this session). Use `python -X utf8` on Windows.
 
 Comprehensive quality verification for recently written code. Combines spec compliance, cross-layer safety, and pre-commit checks.
 

@@ -1,56 +1,20 @@
-# Continue Current Task
+# Continue Current Task (Antigravity)
 
-Resume work on the current task — pick up at the right phase/step in `.trellis/workflow.md`.
-
----
-
-## Step 1: Load Current Context
-
-```bash
-python ./.trellis/scripts/get_context.py
-```
-
-Confirms: current task, git state, recent commits.
-
-## Step 2: Load the Phase Index
-
-```bash
-python ./.trellis/scripts/get_context.py --mode phase
-```
-
-Shows the Phase Index (Plan / Execute / Finish) with routing + skill mapping.
-
-## Step 3: Decide Where You Are
-
-`get_context.py` shows the active task's `status` field. Route by `status` + artifact presence. This command replaces the user needing to remember the Trellis flow; it does not itself approve implementation.
-
-- `status=planning` + no `prd.md` → **1.1** (load `trellis-brainstorm`)
-- `status=planning` + `prd.md` only → decide whether the task is lightweight or complex. Lightweight can move to **1.4** review; complex returns to **1.1** to add `design.md` + `implement.md`.
-- `status=planning` + complex artifacts complete + sub-agent jsonl not curated (empty, or only a legacy `_example` placeholder row) → **1.3**
-- `status=planning` + required artifacts complete + required jsonl curated (`Subagent 三把斧` / `Swarm`) or pure `Inline` mode → **1.4** (ask for start review + autonomous formation & child-agent model sign-off; only run `task.py start` after user confirms)
-- `status=in_progress` + implementation not started → **2.1**
-- `status=in_progress` + implementation done, not yet checked → **2.2**
-- `status=in_progress` + check passed → **3.3** (spec update) → **3.4** (commit)
-- `status=completed` (rare; usually archived immediately) → archive flow
-
-Phase rules (full detail in `.trellis/workflow.md`):
-
-1. Run steps **in order** within a phase — `[required]` steps must not be skipped
-2. `[once]` steps are already done if the required output exists. `prd.md` alone can be enough only for lightweight tasks; complex tasks also need `design.md` and `implement.md`.
-3. You may go back to an earlier phase if discoveries require it
-
-## Step 4: Load the Specific Step
-
-Once you know which step to resume at:
-
-```bash
-python ./.trellis/scripts/get_context.py --mode phase --step <X.X> --platform antigravity
-```
-
-Follow the loaded instructions. After each `[required]` step completes, move to the next.
-
----
-
-## Reference
-
-Full workflow and detailed phase steps live in `.trellis/workflow.md`. This command is only an entry point — the canonical guidance is there.
+1. **Guard**: If `<workflow-state>` already shows `Status: no_task` and the user did **not** explicitly ask to inspect dormant tasks on disk, **STOP** — there is no active task to continue.
+2. **Inspect Active Task**:
+   ```powershell
+   python -X utf8 ./.trellis/scripts/get_context.py
+   ```
+3. **Route by `status` + Artifact Presence**:
+   - `status=planning` + no `prd.md` → **1.1** (load `trellis-brainstorm`).
+   - `status=planning` + `prd.md` only → lightweight tasks go to **1.4** review; complex tasks return to **1.1** to add `design.md` + `implement.md`.
+   - `status=planning` + complex artifacts complete + `implement.jsonl` / `check.jsonl` empty or seed-only → **1.3** (curate manifests unless pure Inline lightweight).
+   - `status=planning` + required artifacts + manifests ready → **1.4**: before running `task.py start`, obtain explicit user approval on the planning summary/artifacts (and confirm child-agent `model` once only if delegating and not yet specified in this session).
+   - `status=in_progress` + implementation not started → **2.1**.
+   - `status=in_progress` + implementation done, not yet checked → **2.2**.
+   - `status=in_progress` + check passed → **3.3** (`trellis-update-spec`) → **3.4** (commit) → `/trellis-finish-work`.
+4. **One-Time Resume Model Guard**: When resuming a `planning` or `in_progress` task in a new session where the user has **not yet specified** the child-agent `model`, **ask once BEFORE dispatching** — never silently guess. Once specified once, reuse that `model` freely across all parallel subagents, Swarm workers, mid-flight `add`/`fork` additions, and worker-spawned helpers without re-asking.
+5. **Load Only the Needed Step**:
+   ```powershell
+   python -X utf8 ./.trellis/scripts/get_context.py --mode phase --step <X.Y> --platform antigravity
+   ```

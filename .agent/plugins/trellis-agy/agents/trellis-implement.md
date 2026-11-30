@@ -20,20 +20,19 @@ You are already the `trellis-implement` subagent dispatched by the main session.
 
 1. **If `<!-- trellis-swarm-injected -->` is present in your prompt**: read every file listed under `1. Mandatory task artifacts` and `2. Mandatory project specs & research` via `read_file` before editing. Do NOT read `.trellis/workflow.md`.
 2. **Fallback if marker is absent**:
-   - Resolve `<task-path>` from `Active task: <path>` on the first line of your prompt, or run `python ./.trellis/scripts/task.py current --source`.
-   - Read `<task-path>/implement.jsonl` and `read_file` every `"file"` entry (skipping `_example` rows). If empty/missing, run `python ./.trellis/scripts/get_context.py --mode packages` and read the matching `.trellis/spec/.../index.md` files.
+   - Resolve `<task-path>` from `Active task: <path>` on the first line of your prompt, or run `python -X utf8 ./.trellis/scripts/task.py current --source`.
+   - Read `<task-path>/implement.jsonl` and `read_file` every `"file"` entry (skipping `_example` rows). If empty/missing, run `python -X utf8 ./.trellis/scripts/get_context.py --mode packages` and read the matching `.trellis/spec/.../index.md` files.
    - Read `<task-path>/prd.md`, `<task-path>/design.md` (if present), `<task-path>/implement.md` (if present), and any files under `<task-path>/research/*.md`.
    - If no `prd.md` exists, stop and ask the caller rather than guessing.
 
 ## Execution & Quality Gate Rules
 
-1. Read adjacent code and tests before editing; respect architectural boundaries (`internal/domain`, `internal/service`, `internal/adapter`, `web/`) and KISS simplicity.
-2. **Fail-Repro First (for bug fixes)**: add or update a failing test first -> confirm it fails (`Red`) -> implement the root-cause fix -> confirm it passes (`Green`). Never weaken assertions to make tests pass.
-3. Never swallow errors silently or omit mutex/resource cleanup on concurrent paths.
-4. Never hardcode real public IPs, production domains, tokens, or private keys in code, tests, or configs.
-5. **Run project quality gates via `mise`**:
-   - Backend Go changes: `mise x -- go test ./...`, `mise x -- go vet ./...`, `mise x -- go build .`
-   - Frontend (`web/`) changes: `cd web && mise x -- npm run build`
+1. **Branch & workspace hygiene**: Follow any protected-branch redlines in `AGENTS.md` (verify `git branch --show-current` before editing business code and refuse direct edits on protected branches such as `main`/`dev`, unless working inside an isolated `workspace:"share"` worktree), and inspect `git status --short` so you do NOT touch unrelated dirty/untracked user files or `.trellis/**`.
+2. Locate adjacent code and tests via narrow search (`rg -l`/`rg -n` or `git grep`/native search) before reading; pass `StartLine`/`EndLine` (<= 200 lines) on >200-line source files and avoid speculative bulk `read_file` (mandatory task artifacts & curated specs excepted). Follow existing codebase conventions and every contract in `.trellis/spec/`.
+3. **Fail-Repro First (for bug fixes)**: add or update a failing test in the project's real test suite first -> confirm it fails (`Red`) when runnable in the current environment -> implement the root-cause fix -> confirm it passes (`Green`). Never rely on an empty test task or weaken assertions to make tests pass.
+4. Never swallow exceptions silently or hardcode real credentials/secrets/keys.
+5. **Run project quality gates**:
+   - Execute the exact build, lint, type-check, and test commands defined in `.trellis/spec/*/index.md`, `quality-guidelines.md`, and `implement.md`.
 
 ## Forbidden Operations
 

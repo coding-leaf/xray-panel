@@ -18,6 +18,13 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "tlx hook stop",
+        "timeout": 10
+      }
     ]
   }
 }

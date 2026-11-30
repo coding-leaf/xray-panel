@@ -21,16 +21,16 @@ planning ──(用户下轮明确确认 + tlx task start)──▶ building (�
 ### 2. Build & Verify（`status: building`，实现与独立验收循环）
 - 按 `plan.md` 实施；若实现偏离原计划，同步更新 `plan.md`。
 - **修 Bug 规范**：先写复现失败测试并确认复现，再修业务代码；**不要削弱或删除已有测试断言来凑绿灯**（验收期由 `tlx diff-tests` 确定性审计）。
-- 阶段切换或对话变长时，更新 `plan.md` 底部 **Handoff 快照**，直接开新会话接力，避免中途压缩失真。
+- 阶段切换或对话变长时，更新 `plan.md` 底部 **Handoff 快照**，开新会话后运行 `tlx task use <slug>` 绑定接力，避免中途压缩失真。
 - 实现完成后调用 `tlx-verify`（优先独立只读子代理/全新上下文，**只读不改代码**）产出 `delivery.md`。
 - **回流与熔断**：若 `delivery.md` 存在 **Blocker**，回到实现修复后重验；**连续 2~3 轮未通过或出现设计分歧时，立即停止并上报人类决策**。
 
 ### 3. Wrap（知识保鲜 + 归档）
 - 按需触发知识保鲜：
-  - `tlx spec check` 发现标脏 Spec → 调用 `tlx-sync-spec`；
+  - `tlx spec check` 发现标脏 Spec → 调用 `tlx-sync-spec`（支持提交前直接 `tlx spec ack`，连同业务代码一笔提交）；
   - 同类错误出现第二次或沉淀出复用套路 → 调用 `tlx-distill`。
 - 用户确认交付单并提交业务代码后，执行 `tlx task archive <slug>`（自动向 `.trellis/tasks/archive/index.md` 追加 1 行检索索引，不写长日记）。
 
 ## 运行期状态注入与隔离
-- **无活跃任务**：0 注入。
-- **存在活跃任务（仅主会话）**：Hook 按 `sessionId` 注入 **1~2 行极简状态行**；子代理/Swarm 不注入主会话状态，也不受其他并发窗口的 `planning` 锁误伤。
+- **无活跃任务**：0 注入（只护已建任务，不拦未建任务的自由改动）。
+- **存在活跃任务（仅主会话）**：已绑定会话按 `sessionId` 注入 **1~2 行极简状态行**；未绑定新会话每会话仅轻提示 1 行活跃任务清单（不加锁），按需 `tlx task use <slug>` 接力；子代理/Swarm 免受主会话状态与 `planning` 锁误伤。

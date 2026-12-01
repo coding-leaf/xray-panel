@@ -1,0 +1,10 @@
+{
+  "slug": "audit-p0-hardening-slimming",
+  "dirName": "2026-12-01-audit-p0-hardening-slimming",
+  "title": "Phase 0: 安全止血、生产缺陷修复与零风险包体瘦身",
+  "status": "archived",
+  "createdAt": "2026-12-01T00:58:36.876Z",
+  "baseCommit": "86530816ec6a992e708b2d587008623a6e789a78",
+  "startedAt": "2026-12-01T01:06:23.760Z",
+  "archivedAt": "2026-12-01T03:09:58.830Z"
+}

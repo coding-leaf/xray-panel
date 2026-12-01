@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/components-and-routing.md", "reason": "Verify SFC block order, explicit button types, Vue 3.4 compatibility, timer cleanup, and no-setActiveNode invariants"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify typecheck, eslint, Vite build, and no regressions"}
-{"file": ".trellis/spec/frontend/api-and-dataflow.md", "reason": "Verify API calls and mock compatibility remain intact"}
-{"file": ".trellis/tasks/11-29-multi-node-ux-m2-workbench/research/m2-component-reuse-audit.md", "reason": "Cross-check all 16 useActiveNode callers and redirect targets"}

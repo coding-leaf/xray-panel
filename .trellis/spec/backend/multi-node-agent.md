@@ -1,0 +1,47 @@
+---
+covers:
+  - internal/agent/**
+  - internal/xrayrpc/**
+  - internal/service/node_*.go
+watch:
+  - internal/agent/config_manager.go
+  - internal/agent/runner_reconcile.go
+  - internal/agent/spool.go
+  - internal/agent/sync_state.go
+  - internal/service/node_service.go
+  - internal/service/node_snapshot_cache.go
+  - internal/service/node_sync_service.go
+  - internal/service/node_command_service.go
+ignore:
+  - "**/*_test.go"
+  - internal/service/node_install_script.go
+  - internal/service/node_relay.go
+---
+
+# Multi-Node Agent SSOT & Sync Contracts
+
+> 多节点 `xray-agent` 权威配置下发、本地状态持久化、异步指令、节点双层缓存与跨服务锁序契约（实行合并替换制）。
+
+---
+
+## 1. 本机与远端隔离、Master SSOT 与零断流落盘
+
+- **本机 vs 远端硬隔离**：`xray.Manager.AddUser/RemoveUser` 入口必检 `inbound.IsLocal()`；Master Raw JSON 写入（`validateRawInboundsOwnershipLocked`）必拦截与远端入站碰撞的 `tag`；远端 SS/SS2022 增量热更须通过 `AgentSyncUser.Method` 透传套件并纳入 `UserSyncer` 比对。
+- **Master SSOT 与零断流落盘**：Master `cachedNodeSnapshot`（`ConfigHash` 控 reload，`FullConfigHash` 比对 `req.DiskConfigHash` 控落盘）是唯一配置权威，**严禁 Agent 本地 Patch `config.json`**。仅用户变更时 Agent 必须先 `ConfigManager.Persist`（临时文件 → `xray -test` → `.bak` → 原子 `Rename`，不重启 Xray）再 gRPC `ReconcileWithRuntime`；跳过 `relay-auto:*@internal`、`*@trojan.local` 与磁盘静态客户端；上游 gRPC 线协议严格对齐 `HandlerService.GetInboundUsers` 与 `StatsService.GetSysStats`（`Uptime=10`，`Unimplemented` 时降级 `GetSysStats` 重启检测）。
+
+---
+
+## 2. Agent 状态持久化、stat 缓存与 ACK 节流
+
+- **Agent 状态持久化（`spoolDir` 三文件）与稳态零无谓 `fsync`**：`pending_batch.json`（单未确认流量批次，损坏隔离为 `.corrupt`，`Ack` 校验 `BatchID`）、`quota_state.json`（离线配额与 95% 本地硬熔断标记，复用 `domain.CalcTrafficByMode`/`ReachedQuotaThreshold`）、`sync_state.json`（与磁盘 SHA-256 比对避免 Agent 健康重启触发 Xray reload）。稳态下 `SyncStateStore.Save`（对比 `syncStateEqual` 且文件存在）与 `QuotaStore.UpdatePolicy`（策略/熔断/待计字节无变化）均跳过写盘与 `f.Sync()`，实现零无谓 `fsync`。
+- **`ConfigManager` stat 缓存与 ACK 节流红线**：`ConfigManager` 对 `HashCurrentConfig` 与 `InspectConfigInbounds` 按 `(size, modTime)` 缓存哈希与入站元数据（写盘或回滚后立即失效），消除稳态心跳重复读盘；`reconcileSyncResponse` 仅在配置落盘或用户列表变更（`!resp.UsersUnchanged || persisted`）时返回 `applied=true` 触发 1 次轻量确认 `sendConfigAck`（`HostMetrics: nil, TrafficBatch: nil`），纯本机漂移自愈严禁额外发 ACK，且 Master 对 `ConfigUnchanged && UsersUnchanged` 的响应不得触发递归 ACK。
+
+---
+
+## 3. 异步指令、节点双层缓存与锁序
+
+- **60s `WriteTimeout` 与异步 `NodeCommand`**：`http.Server.WriteTimeout = 60s` 且默认心跳 `60s`（在线判定窗口 `180s`），因此**严禁 HTTP Handler 同步等待 Agent**。耗时 >5s 或跨节点动作一律走 `NodeCommand`（`180s` TTL、同目标去重复用、客户端取消禁删队列、跨节点归属校验 `404`、Agent 后台 `cmdWG` 非阻塞执行并即时 POST 回报/失败入 32 条补传队列）；节点写接口返回前均须 `RefreshComputed` + `RefreshSyncStatus`。
+- **双层缓存失效（`NodeService`）**：
+  - 用户类变更及流量超额调 `InvalidateUsers()` 仅清 `snapshots`，保留 `structuralHashes` 使 `ListNodes` 零重编译；但 `UpdateUser` 改邮箱级联修改远端 `SubRoutesJson` 时须先对受影响节点调 `InvalidateNode` 再调 `InvalidateUsers()`；
+  - 任意节点（含远端）执行 `SaveOutboundByNode`、`DeleteOutboundByNode`、`DeleteNodeWithAction`、`saveAndApplyRawConfigLocked`（含 `RollbackSnapshot`）后均须触发 `invalidateAllNodeCaches()`。
+- **跨服务叶锁红线与回归守卫**：跨服务锁序固定为 **`ConfigService.mu → NodeService.mu`（叶锁）**，严禁反向持锁，严禁持有 `NodeService.mu` / `Runner.mu` 期间执行 HTTP/gRPC/磁盘阻塞 I/O 或调用 `singleflight`；`ListNodes` 保持单次预加载 + 有界 `errgroup`，单节点损坏降级空哈希而非整表 500；核心 E2E（如 `agent_e2e_test.go`）必须注入非空 `xrayManager` 覆盖本机+远端共存。

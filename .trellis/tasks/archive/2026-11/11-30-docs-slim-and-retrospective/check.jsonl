@@ -1,3 +1,0 @@
-{"file": ".trellis/tasks/11-30-docs-slim-and-retrospective/research/spec-audit.md", "reason": "核验所有 spec 污染、矛盾与漏记坑洞均已修复"}
-{"file": ".trellis/tasks/11-30-docs-slim-and-retrospective/research/docs-audit.md", "reason": "核验 AGENTS/README/ARCHITECTURE 与源码事实完全一致且 docs/archive 已清理"}
-{"file": ".trellis/tasks/11-30-docs-slim-and-retrospective/research/retro-audit.md", "reason": "核验历史复盘防线已落入 spec 与门禁"}

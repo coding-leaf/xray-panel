@@ -1,6 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "Verify main.Version ldflags contract intact across release.yml and cmd/agent"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify leaf-lock discipline, singleflight/race safety, purgeNodeMemoryState cleanup, and RenderInstallScript invariants"}
-{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify NodeTokenModal.vue placeholder compatibility"}
-{"file": ".trellis/spec/guides/review-3pass-guide.md", "reason": "Three-pass diff audit checklist before sign-off"}
-{"file": ".trellis/tasks/11-28-security-hardening-and-ops-audit/research/02-deploy-and-ci.md", "reason": "Cross-check Finding #2 & #7 edge cases"}
-{"file": ".trellis/tasks/11-28-security-hardening-and-ops-audit/research/04-listnodes-perf.md", "reason": "Cross-check Finding #6 concurrency, invalidation, and test invariants"}

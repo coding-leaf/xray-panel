@@ -2,6 +2,13 @@
 covers:
   - internal/adapter/repository/**
   - internal/delivery/cron/**
+watch:
+  - internal/adapter/repository/sqlite_db.go
+  - internal/adapter/repository/node_repo.go
+  - internal/adapter/repository/traffic_batch_helper.go
+  - internal/adapter/repository/user_repo.go
+  - internal/adapter/repository/ticket_repo.go
+  - internal/delivery/cron/traffic_sync.go
 ignore:
   - "**/*_test.go"
 ---

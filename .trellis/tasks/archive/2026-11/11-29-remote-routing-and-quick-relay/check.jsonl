@@ -1,6 +1,0 @@
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify concurrency safety, cache invalidation, backward-compatible relay emails, and no N+1"}
-{"file": ".trellis/spec/backend/error-handling.md", "reason": "Verify safe handling of nil slices and invalid private keys without breaking list queries"}
-{"file": ".trellis/spec/frontend/components-and-routing.md", "reason": "Verify Vue 3.4 compatibility, button types, and workbench integration"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify typecheck, eslint, Vite build, and mock parity"}
-{"file": ".trellis/tasks/11-29-remote-routing-and-quick-relay/research/01-empty-inbound-routing-audit.md", "reason": "Cross-check complete fix of empty-inbound routing failure"}
-{"file": ".trellis/tasks/11-29-remote-routing-and-quick-relay/research/02-quick-relay-interconnect-audit.md", "reason": "Cross-check all audited relay bugs and quick-import field mappings"}

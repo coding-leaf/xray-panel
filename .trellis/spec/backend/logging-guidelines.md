@@ -1,3 +1,17 @@
+---
+covers:
+  - internal/pkg/logger/**
+  - internal/service/log_service.go
+  - internal/adapter/xray/log_*.go
+watch:
+  - internal/service/log_service.go
+  - internal/adapter/xray/log_reader.go
+  - internal/adapter/xray/log_scanner_bytes.go
+  - internal/adapter/xray/log_parser.go
+ignore:
+  - "**/*_test.go"
+---
+
 # Logging Guidelines
 
 > 面板结构化日志边界、脱敏红线与 Xray 核心日志零分配扫描契约。

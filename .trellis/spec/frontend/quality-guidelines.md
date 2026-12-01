@@ -3,7 +3,12 @@ covers:
   - web/index.html
   - web/tsconfig.json
   - web/eslint.config.*
-  - web/src/views/*.vue
+  - web/src/views/LoginView.vue
+  - web/src/views/PortalClaimView.vue
+watch:
+  - web/index.html
+  - web/tsconfig.json
+  - web/eslint.config.*
 ---
 
 # Frontend Quality & Security Guidelines

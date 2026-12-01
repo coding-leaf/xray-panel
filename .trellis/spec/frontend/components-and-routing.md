@@ -3,12 +3,36 @@ covers:
   - web/src/style.css
   - web/src/router/**
   - web/src/components/**
+  - web/src/composables/useActiveNode.ts
+  - web/src/composables/useDesktopMedia.ts
+  - web/src/composables/useNodeCommandPoll.ts
+  - web/src/composables/useMasterDashboard.ts
+  - web/src/views/NodeWorkbenchView.vue
+  - web/src/views/NodesView.vue
+  - web/src/views/LogsView.vue
+  - web/src/views/RoutingView.vue
+  - web/src/views/TopologyView.vue
+  - web/src/views/ConfigView.vue
+  - web/src/views/DNSView.vue
+  - web/src/views/DashboardView.vue
   - web/src/views/nodes/**
   - web/src/views/logs/**
   - web/src/views/routing/**
   - web/src/views/settings/**
   - web/src/views/topology/**
-  - web/src/utils/**
+  - web/src/utils/uid.ts
+  - web/src/utils/toast.ts
+  - web/src/utils/clipboard.ts
+  - web/src/utils/format.ts
+watch:
+  - web/src/style.css
+  - web/src/router/index.ts
+  - web/src/components/ui/Modal.vue
+  - web/src/components/ui/Drawer.vue
+  - web/src/components/xray/**
+  - web/src/utils/uid.ts
+  - web/src/utils/toast.ts
+  - web/src/composables/useActiveNode.ts
 ---
 
 # Components, Routing & Workbench Invariants

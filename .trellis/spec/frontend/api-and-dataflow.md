@@ -3,9 +3,21 @@ covers:
   - web/src/api/**
   - web/src/mock/**
   - web/src/constants/**
+  - web/src/utils/crypto.ts
+  - web/src/views/InboundsView.vue
+  - web/src/views/OutboundsView.vue
+  - web/src/views/UsersView.vue
+  - web/src/views/SettingsView.vue
   - web/src/views/inbounds/**
   - web/src/views/outbounds/**
   - web/src/views/users/**
+  - web/src/views/settings/**
+watch:
+  - web/src/api/**
+  - web/src/mock/env.ts
+  - web/src/mock/index.ts
+  - web/src/constants/xray.ts
+  - web/src/utils/crypto.ts
 ---
 
 # API & Dataflow

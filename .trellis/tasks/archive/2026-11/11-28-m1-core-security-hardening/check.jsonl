@@ -1,9 +1,0 @@
-{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify AutoMigrate fields, SQLite SetMaxOpenConns(1) contention avoidance, and initial admin security"}
-{"file": ".trellis/spec/backend/error-handling.md", "reason": "Verify zero swallowed errors and consistent HTTP 400/401/403/429 responses"}
-{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "Verify zero plaintext passwords, JWT secrets, or TOTP secrets logged"}
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify mutex/race safety, lock hierarchy, and KISS compliance"}
-{"file": ".trellis/spec/frontend/api-and-dataflow.md", "reason": "Verify seamless token update on password/2FA changes and clean web/dist rebuild"}
-{"file": ".trellis/spec/guides/review-3pass-guide.md", "reason": "Three-pass diff audit checklist before sign-off"}
-{"file": ".trellis/tasks/11-28-security-hardening-and-ops-audit/research/01-auth-jwt-totp.md", "reason": "Cross-check Finding #1 remediation against all call sites and edge cases"}
-{"file": ".trellis/tasks/11-28-security-hardening-and-ops-audit/research/02-deploy-and-ci.md", "reason": "Cross-check Finding #3 panel.env migration, CSPRNG secret gen, and initial password handling"}
-{"file": ".trellis/tasks/11-28-security-hardening-and-ops-audit/research/03-http-perms-cors.md", "reason": "Cross-check Findings #4 & #5 against live non-root xray compatibility, rate limits, and CORS"}

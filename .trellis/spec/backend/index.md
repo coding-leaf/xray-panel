@@ -7,6 +7,14 @@ covers:
   - internal/app/**
   - internal/config/**
   - internal/delivery/http/**
+watch:
+  - main.go
+  - cmd/agent/main.go
+  - embedded.go
+  - internal/app/service.go
+  - internal/config/config.go
+  - internal/delivery/http/router.go
+  - internal/delivery/http/middleware/jwt.go
 ignore:
   - "**/*_test.go"
 ---
@@ -45,21 +53,3 @@ ignore:
 | `web/package.json` + `web/package-lock.json` | 前端 npm semver（无前导 `v`） |
 
 > `docs/` 不参与 `go:embed`（仅嵌入 `web/dist`），文档增删不影响后端编译。
-
----
-
-## 3. Spec 维护铁律
-
-- **合并替换制**：新增经验/坑洞必须原地并入对应主题条款，**严禁**在文档末尾追加 `## Scenario` 发版日记、函数签名表或测试名枚举。
-- **零易漂移锚点**：引用源码只写路径与符号名（如 `XrayCompiler.CompileRemoteNodeFull`），严禁硬编码易失效的 `:line` 行号与调用次数统计。
-
----
-
-## 4. 子文档索引
-
-| 文档 | 内容 |
-|---|---|
-| [Database Guidelines](./database-guidelines.md) | SQLite WAL 单写池、初始密码、流量保护、CAS、裁剪与级联删除契约 |
-| [Error Handling](./error-handling.md) | 错误传播、HTTP 响应契约与三态一致性 Saga 铁律 |
-| [Logging Guidelines](./logging-guidelines.md) | `log/slog` 边界、脱敏红线与 `log_reader.go` 零分配约束 |
-| [Quality Guidelines](./quality-guidelines.md) | 并发锁序、Xray/协议/Agent 隐形坑洞、安全基线与跨平台差异 |

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -195,4 +196,99 @@ func InitSQLite(dbPath string) (*gorm.DB, error) {
 	}
 
 	return db, nil
+}
+
+const sqliteReadPoolMaxConns = 4
+
+// SQLitePool encapsulates separate write (MaxOpenConns=1) and read-only WAL pools.
+// For in-memory SQLite DSNs, ReadDB aliases WriteDB to preserve single-instance visibility.
+type SQLitePool struct {
+	WriteDB *gorm.DB
+	ReadDB  *gorm.DB
+}
+
+// Close releases both read and write SQLite pools safely (handling aliased in-memory pools).
+func (p *SQLitePool) Close() error {
+	if p == nil {
+		return nil
+	}
+	var errs []error
+	var writeSQLDB interface{ Close() error }
+	if p.WriteDB != nil {
+		if raw, err := p.WriteDB.DB(); err == nil {
+			writeSQLDB = raw
+		} else {
+			errs = append(errs, err)
+		}
+	}
+	if p.ReadDB != nil && p.ReadDB != p.WriteDB {
+		if raw, err := p.ReadDB.DB(); err == nil {
+			if raw != writeSQLDB {
+				if cErr := raw.Close(); cErr != nil {
+					errs = append(errs, cErr)
+				}
+			}
+		} else {
+			errs = append(errs, err)
+		}
+	}
+	if writeSQLDB != nil {
+		if cErr := writeSQLDB.Close(); cErr != nil {
+			errs = append(errs, cErr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// OpenSQLiteReadOnly opens a concurrent read-only pool for file-backed SQLite databases,
+// or returns writeDB directly when dbPath targets an in-memory database.
+func OpenSQLiteReadOnly(dbPath string, writeDB *gorm.DB) (*gorm.DB, error) {
+	if dbPath == "" {
+		dbPath = "data/panel.db"
+	}
+	if isMemorySQLitePath(dbPath) {
+		return writeDB, nil
+	}
+
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	dsn := fmt.Sprintf("%s%smode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)", dbPath, sep)
+	readDB, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite read-only pool failed: %w", err)
+	}
+
+	sqlDB, err := readDB.DB()
+	if err != nil {
+		return nil, fmt.Errorf("get underlying read sql.DB failed: %w", err)
+	}
+	sqlDB.SetMaxOpenConns(sqliteReadPoolMaxConns)
+	sqlDB.SetMaxIdleConns(sqliteReadPoolMaxConns)
+	return readDB, nil
+}
+
+// InitSQLitePool initializes the write pool via InitSQLite and opens the concurrent read-only pool.
+func InitSQLitePool(dbPath string) (*SQLitePool, error) {
+	if dbPath == "" {
+		dbPath = "data/panel.db"
+	}
+	writeDB, err := InitSQLite(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	readDB, err := OpenSQLiteReadOnly(dbPath, writeDB)
+	if err != nil {
+		if raw, rawErr := writeDB.DB(); rawErr == nil {
+			_ = raw.Close()
+		}
+		return nil, err
+	}
+	return &SQLitePool{
+		WriteDB: writeDB,
+		ReadDB:  readDB,
+	}, nil
 }

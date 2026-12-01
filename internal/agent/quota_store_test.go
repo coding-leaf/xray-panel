@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"panel/internal/domain"
 )
@@ -179,4 +180,70 @@ func TestQuotaStore_ConcurrentAccess(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestQuotaStore_SteadyStateUpdatePolicySkipsWrite(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewQuotaStore(dir)
+	if err != nil {
+		t.Fatalf("NewQuotaStore: %v", err)
+	}
+
+	curTime := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return curTime }
+
+	policy := QuotaPolicy{
+		TrafficLimitBytes: 1000,
+		BreakThresholdPct: 95,
+		CountMode:         TrafficCountModeBoth,
+		Multiplier:        1.0,
+		CycleUsedBytes:    500,
+		CycleMonth:        202612,
+	}
+	if err := store.UpdatePolicy(policy, false); err != nil {
+		t.Fatalf("initial UpdatePolicy: %v", err)
+	}
+	initialUpdatedAt := store.State().UpdatedAt
+
+	path := filepath.Join(dir, quotaStateFileName)
+	past := curTime.Add(-10 * time.Minute)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	beforeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat before: %v", err)
+	}
+
+	// Advance clock and repeat identical UpdatePolicy: must skip write and keep UpdatedAt untouched.
+	curTime = curTime.Add(5 * time.Minute)
+	if err := store.UpdatePolicy(policy, false); err != nil {
+		t.Fatalf("steady-state UpdatePolicy: %v", err)
+	}
+	afterInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat after: %v", err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("expected steady-state UpdatePolicy to skip disk write: modTime changed %v -> %v", beforeInfo.ModTime(), afterInfo.ModTime())
+	}
+	if !store.State().UpdatedAt.Equal(initialUpdatedAt) {
+		t.Fatalf("expected UpdatedAt unchanged on steady-state UpdatePolicy")
+	}
+
+	// Changing policy field must persist.
+	policy.CycleUsedBytes = 600
+	if err := store.UpdatePolicy(policy, false); err != nil {
+		t.Fatalf("changed UpdatePolicy: %v", err)
+	}
+	changedInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat changed: %v", err)
+	}
+	if changedInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("expected changed UpdatePolicy to rewrite quota_state.json")
+	}
+	if !store.State().UpdatedAt.Equal(curTime) {
+		t.Fatalf("expected UpdatedAt refreshed on policy change")
+	}
 }

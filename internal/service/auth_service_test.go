@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -137,6 +138,14 @@ func TestAuthService_ChangePassword(t *testing.T) {
 	_, err = authSvc.ChangePassword(context.Background(), "admin", "bad-old", "new-pass", "127.0.0.1")
 	if !errors.Is(err, ErrIncorrectOldPassword) {
 		t.Fatalf("expected ErrIncorrectOldPassword, got %v", err)
+	}
+
+	// 1b. Password length < 8 or > 72 must be rejected cleanly
+	if _, err := authSvc.ChangePassword(context.Background(), "admin", "old-password", "short7", "127.0.0.1"); err == nil {
+		t.Fatalf("expected error for <8 char newPassword")
+	}
+	if _, err := authSvc.ChangePassword(context.Background(), "admin", "old-password", strings.Repeat("a", 73), "127.0.0.1"); err == nil || !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for >72 byte newPassword, got %v", err)
 	}
 
 	// 2. Correct old password bumps TokenVersion, removes initial-password.txt, returns fresh token

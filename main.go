@@ -48,40 +48,41 @@ func main() {
 		slog.String("db_path", cfg.DBPath),
 	)
 
-	// 2. 初始化持久化 SQLite
-	db, err := repository.InitSQLite(cfg.DBPath)
+	// 2. 初始化持久化 SQLite（读写分离双池：写池 MaxOpen=1，文件型只读池 MaxOpen=4）
+	dbPool, err := repository.InitSQLitePool(cfg.DBPath)
 	if err != nil {
 		slog.Error("Failed to init SQLite", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
+	db := dbPool.WriteDB
+	readDB := dbPool.ReadDB
 
-	sqlDB, err := db.DB()
-	if err != nil {
-		slog.Error("Failed to acquire raw DB handle", slog.String("error", err.Error()))
-		os.Exit(1)
-	}
-	storage := sqlDB
-
-	userRepo := repository.NewUserRepository(db)
-	inboundRepo := repository.NewInboundRepository(db)
-	trafficLogRepo := repository.NewGormTrafficLogRepository(db)
+	userRepo := repository.NewUserRepository(db).WithReadDB(readDB)
+	inboundRepo := repository.NewInboundRepository(db).WithReadDB(readDB)
+	trafficLogRepo := repository.NewGormTrafficLogRepository(db).WithReadDB(readDB)
 	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
-	settingRepo := repository.NewSettingRepository(db)
+	settingRepo := repository.NewSettingRepository(db).WithReadDB(readDB)
 	adminRepo := repository.NewAdminRepository(db)
 	ticketRepo := repository.NewTicketRepository(db)
-	auditLogRepo := repository.NewGormAuditLogRepository(db)
-	nodeRepo := repository.NewNodeRepository(db)
+	auditLogRepo := repository.NewGormAuditLogRepository(db).WithReadDB(readDB)
+	nodeRepo := repository.NewNodeRepository(db).WithReadDB(readDB)
 
-	// 3. 初始化适配器 Adapters
+	// 3. 启动期核心路径只读锁定与旧版数据库兼容解析
+	bgCtx := context.Background()
+	dbSettings, err := settingRepo.GetAll(bgCtx)
+	if err != nil {
+		slog.Warn("Failed to preload settings during startup legacy path resolution", slog.String("error", err.Error()))
+	}
+	legacyPathKeys := config.ApplyLegacyCorePaths(cfg, dbSettings)
+	effectiveGeoDataDir := service.ResolveGeoDataDir(cfg.XrayBinPath, cfg.XrayGeoDataDir)
+
+	// 4. 初始化适配器 Adapters
 	grpcClient := xray.NewGRPCClient(cfg.XrayGRPCAddr)
 	configMgr := xray.NewConfigManager(cfg.XrayConfigPath, cfg.XrayBinPath)
 	configMgr.SetServiceName(cfg.ServiceName)
 	supervisor := xray.NewSystemdSupervisor(cfg.ServiceName, cfg.XrayBinPath)
 	xrayManager := xray.NewManager(grpcClient, configMgr, supervisor, inboundRepo)
 	hostMonitor := monitor.NewGopsutilMonitor()
-
-	// 加载 Telegram 设置
-	bgCtx := context.Background()
 
 	// 确保 JWT Secret 安全初始化 (优先使用环境变量/参数，未指定则从数据库加载或自动生成高熵密钥)
 	if cfg.JWTSecret == "" || cfg.JWTSecret == "super-secret-key-change-me" {
@@ -162,15 +163,27 @@ func main() {
 	alertSvc := service.NewAlertService(botAdapter, userRepo, hostMonitor, configMgr).
 		WithNodeQuota(nodeRepo)
 	nodeSvc.WithStateChangeNotifier(alertSvc.NotifyNodeStateChange)
-	logSvc := service.NewLogService(configMgr)
-	geoSvc := service.NewGeoDataService(cfg.XrayBinPath, xrayManager, settingRepo)
+	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	logSvc := service.NewLogService(configMgr).WithConfigPath(cfg.XrayConfigPath)
+	geoSvc := service.NewGeoDataService(cfg.XrayBinPath, xrayManager, nil).
+		WithGeoDataDir(effectiveGeoDataDir).
+		WithLifecycleContext(rootCtx)
 	ticketSvc := service.NewTicketService(ticketRepo, userRepo, subSvc, settingRepo)
 	auditLogSvc := service.NewAuditLogService(auditLogRepo)
 	authSvc := service.NewAuthService(adminRepo, cfg.JWTSecret, auditLogSvc)
 	authSvc.SetInitialPasswordFile(repository.InitialPasswordFilePath(cfg.DBPath))
 	settingSvc := service.NewSettingService(settingRepo, configMgr, supervisor, botAdapter, auditLogSvc).
 		WithLogLevelSetter(compiler).
-		WithRecompiler(configSvc)
+		WithRecompiler(configSvc).
+		WithCorePaths(service.CorePathSettings{
+			XrayBinPath:     cfg.XrayBinPath,
+			XrayConfigPath:  cfg.XrayConfigPath,
+			XrayServiceName: cfg.ServiceName,
+			XrayGeoDataDir:  effectiveGeoDataDir,
+			LegacyPathKeys:  legacyPathKeys,
+		})
 	realityProber := reality.NewDefaultRealityProber()
 	realityMonitorSvc := service.NewRealityMonitorService(inboundRepo, realityProber, alertSvc)
 
@@ -200,9 +213,6 @@ func main() {
 	router := deliveryHTTP.SetupRouter(handlers, cfg.JWTSecret, staticFS)
 
 	// 6. 生命周期管理与统一服务编排调度
-	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSignals()
-
 	httpSvc := deliveryHTTP.NewServer(cfg.ListenHost, cfg.ListenPort, router, deliveryHTTP.WithShutdownTimeout(5*time.Second))
 	syncJob := deliveryCron.NewTrafficSyncJob(xrayManager, userRepo, inboundRepo, trafficLogRepo, alertSvc, userSvc, ticketRepo, 5*time.Second).
 		WithNodeQuotaCron(nodeSvc).
@@ -255,17 +265,22 @@ func main() {
 	// 退出阶段：释放外部连接与数据库锁
 	slog.Info("Executing application cleanup phases...")
 
-	// 阶段 1: 关闭外部客户端连接
-	slog.Info("[Phase 1/2] Closing Xray gRPC client connection...")
+	// 阶段 1: 停止后台 GeoData 下载任务并关闭外部客户端连接
+	slog.Info("[Phase 1/2] Stopping GeoData background worker and closing Xray gRPC client connection...")
+	geoShutdownCtx, geoCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := geoSvc.Shutdown(geoShutdownCtx); err != nil {
+		slog.Warn("GeoData background worker did not finish before shutdown timeout", slog.String("error", err.Error()))
+	}
+	geoCancel()
 	if err := grpcClient.Close(); err != nil {
 		slog.Warn("Failed to close Xray gRPC client cleanly", slog.String("error", err.Error()))
 	} else {
 		slog.Info("Xray gRPC client connection closed successfully")
 	}
 
-	// 阶段 2: 所有服务退出后，统一调用 storage.Close() 释放数据库锁，再退出主进程
-	slog.Info("[Phase 2/2] Closing database storage to release database file lock...")
-	if err := storage.Close(); err != nil {
+	// 阶段 2: 所有服务退出后，统一关闭双连接池释放数据库锁，再退出主进程
+	slog.Info("[Phase 2/2] Closing database storage pools to release database file lock...")
+	if err := dbPool.Close(); err != nil {
 		slog.Error("Failed to close database storage", slog.String("error", err.Error()))
 		if exitCode == 0 {
 			exitCode = 1

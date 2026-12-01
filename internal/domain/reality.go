@@ -1,6 +1,31 @@
 package domain
 
-import "time"
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
+	"time"
+)
+
+// RealityProbeResult stores the network and TLS probing outcome for a Reality target.
+type RealityProbeResult struct {
+	TCPError      error
+	TLSVersion    uint16
+	CurveID       tls.CurveID
+	ALPN          string
+	Cert          *x509.Certificate
+	CertVerifyErr error
+	StatusCode    int
+	Location      string
+	Headers       http.Header
+	LatencyMs     int64
+}
+
+// RealityProber defines the interface for probing a Reality destination.
+type RealityProber interface {
+	Probe(ctx context.Context, dest string, port int, serverName string) (*RealityProbeResult, error)
+}
 
 // RealityDomainStatus represents the health evaluation status of a Reality domain.
 type RealityDomainStatus string

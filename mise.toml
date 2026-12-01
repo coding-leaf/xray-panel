@@ -12,7 +12,11 @@ run = "go vet ./..."
 
 [tasks."build:backend"]
 description = "编译后端可执行文件"
-run = "go build ."
+run = 'go build -trimpath -tags "nomsgpack grpcnotrace" -ldflags="-s -w" .'
+
+[tasks."build:agent"]
+description = "编译远端 Agent 可执行文件"
+run = 'go build -trimpath -tags "grpcnotrace" -ldflags="-s -w" ./cmd/agent'
 
 [tasks."build:frontend"]
 description = "编译前端静态资源"

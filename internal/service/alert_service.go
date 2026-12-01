@@ -53,7 +53,15 @@ func (s *AlertService) WithNodeQuota(nodeRepo domain.NodeRepository) *AlertServi
 }
 
 func (s *AlertService) CheckTrafficQuotas(ctx context.Context) error {
-	users, err := s.userRepo.ListAll(ctx)
+	var (
+		users []domain.User
+		err   error
+	)
+	if qRepo, ok := s.userRepo.(domain.UserQueryRepository); ok {
+		users, err = qRepo.ListQuotaAlertCandidates(ctx)
+	} else {
+		users, err = s.userRepo.ListAll(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -237,7 +245,17 @@ func (s *AlertService) CheckNodeQuotasAt(ctx context.Context, now time.Time) err
 		return err
 	}
 
+	type nodeWarnCandidate struct {
+		node     domain.Node
+		used     int64
+		warnPct  int
+		cacheKey string
+	}
+
 	defaultCycleMonth := now.Year()*100 + int(now.Month())
+	candidates := make([]nodeWarnCandidate, 0)
+	forecastNodeIDs := make([]uint, 0)
+
 	for _, n := range nodes {
 		if !n.Enabled || n.TrafficLimitBytes <= 0 {
 			continue
@@ -257,8 +275,34 @@ func (s *AlertService) CheckNodeQuotasAt(ctx context.Context, now time.Time) err
 			continue
 		}
 
+		candidates = append(candidates, nodeWarnCandidate{
+			node:     n,
+			used:     used,
+			warnPct:  warnPct,
+			cacheKey: cacheKey,
+		})
+		if n.TrafficLimitBytes-used > 0 {
+			forecastNodeIDs = append(forecastNodeIDs, n.ID)
+		}
+	}
+
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	var dailiesByNode map[uint][]domain.NodeTrafficDaily
+	if len(forecastNodeIDs) > 0 {
+		if loaded, err := s.nodeRepo.ListRecentDailyTrafficByNodes(ctx, forecastNodeIDs, 2); err == nil {
+			dailiesByNode = loaded
+		}
+	}
+
+	for _, c := range candidates {
+		n := c.node
+		used := c.used
+		warnPct := c.warnPct
 		usagePct := float64(used) * 100.0 / float64(n.TrafficLimitBytes)
-		forecast := s.estimateNodeDepletion(ctx, n, used, now)
+		forecast := estimateNodeDepletionFromDailies(n, used, dailiesByNode[n.ID], now)
 		usedGB := float64(used) / (1024 * 1024 * 1024)
 		limitGB := float64(n.TrafficLimitBytes) / (1024 * 1024 * 1024)
 		state := n.DesiredState
@@ -284,7 +328,7 @@ func (s *AlertService) CheckNodeQuotasAt(ctx context.Context, now time.Time) err
 		)
 
 		if err := s.notifier.SendMessage(ctx, text); err == nil {
-			s.cache.Set(cacheKey, true, 24*time.Hour)
+			s.cache.Set(c.cacheKey, true, 24*time.Hour)
 		} else {
 			logger.FromContext(ctx).Warn("Send node quota alert failed",
 				slog.Uint64("node_id", uint64(n.ID)),
@@ -295,16 +339,12 @@ func (s *AlertService) CheckNodeQuotasAt(ctx context.Context, now time.Time) err
 	return nil
 }
 
-func (s *AlertService) estimateNodeDepletion(ctx context.Context, node domain.Node, usedBytes int64, now time.Time) string {
+func estimateNodeDepletionFromDailies(node domain.Node, usedBytes int64, dailies []domain.NodeTrafficDaily, now time.Time) string {
 	remaining := node.TrafficLimitBytes - usedBytes
 	if remaining <= 0 {
 		return "已耗尽"
 	}
-	if s.nodeRepo == nil {
-		return "暂无足够速率样本"
-	}
-	dailies, err := s.nodeRepo.ListRecentDailyTraffic(ctx, node.ID, 2)
-	if err != nil || len(dailies) == 0 {
+	if len(dailies) == 0 {
 		return "暂无足够速率样本"
 	}
 

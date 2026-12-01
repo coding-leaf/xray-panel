@@ -5,6 +5,7 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -281,3 +282,87 @@ func TestConfig_CORSOrigins_ParsingAndWildcardRejection(t *testing.T) {
 		}
 	})
 }
+
+func TestConfig_GeoDataDirAndLegacyCorePaths(t *testing.T) {
+	t.Run("flag overrides XRAY_GEODATA_DIR and records explicit flags", func(t *testing.T) {
+		t.Setenv("XRAY_GEODATA_DIR", "/env/geodata")
+		t.Setenv("XRAY_CONFIG_PATH", "")
+		t.Setenv("XRAY_BIN_PATH", "")
+		t.Setenv("SERVICE_NAME", "")
+
+		fs := flag.NewFlagSet("test-geodata", flag.ContinueOnError)
+		cfg := LoadWithFlagSet(fs, []string{"-xray-geodata-dir", "/flag/geodata", "-xray-config", "rel/config.json"}, "v2.9.0", "dev", "unknown")
+
+		if cfg.XrayGeoDataDir != "/flag/geodata" || !cfg.XrayGeoDataDirExplicit {
+			t.Fatalf("expected explicit flag geodata dir '/flag/geodata', got %q (explicit=%v)", cfg.XrayGeoDataDir, cfg.XrayGeoDataDirExplicit)
+		}
+		if cfg.XrayConfigPath != "rel/config.json" || !cfg.XrayConfigPathExplicit {
+			t.Fatalf("expected explicit flag config path 'rel/config.json', got %q (explicit=%v)", cfg.XrayConfigPath, cfg.XrayConfigPathExplicit)
+		}
+		if cfg.XrayBinPathExplicit || cfg.ServiceNameExplicit {
+			t.Fatalf("expected bin/service explicit=false, got bin=%v svc=%v", cfg.XrayBinPathExplicit, cfg.ServiceNameExplicit)
+		}
+	})
+
+	t.Run("ApplyLegacyCorePaths respects explicit overrides, validates inputs, and preserves relative paths", func(t *testing.T) {
+		t.Setenv("XRAY_BIN_PATH", "/explicit/xray")
+		t.Setenv("XRAY_CONFIG_PATH", "")
+		t.Setenv("SERVICE_NAME", "")
+		t.Setenv("XRAY_GEODATA_DIR", "")
+
+		fs := flag.NewFlagSet("test-legacy", flag.ContinueOnError)
+		cfg := LoadWithFlagSet(fs, []string{}, "v2.9.0", "dev", "unknown")
+
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		legacyKeys := ApplyLegacyCorePaths(cfg, map[string]string{
+			"xray_bin_path":     "/legacy/ignored/xray",
+			"xray_config_path":  "./custom/../config.json",
+			"xray_service_name": "xray@panel.service",
+			"xray_geodata_dir":  "data/geodata/",
+		})
+
+		if cfg.XrayBinPath != "/explicit/xray" {
+			t.Fatalf("expected explicit XRAY_BIN_PATH to win, got %q", cfg.XrayBinPath)
+		}
+		if cfg.XrayConfigPath != "config.json" {
+			t.Fatalf("expected cleaned relative config path 'config.json', got %q", cfg.XrayConfigPath)
+		}
+		if cfg.ServiceName != "xray@panel.service" {
+			t.Fatalf("expected valid legacy service name 'xray@panel.service', got %q", cfg.ServiceName)
+		}
+		if cfg.XrayGeoDataDir != filepath.Clean("data/geodata/") {
+			t.Fatalf("expected cleaned relative geodata dir, got %q", cfg.XrayGeoDataDir)
+		}
+		wantKeys := []string{"xray_config_path", "xray_service_name", "xray_geodata_dir"}
+		if !reflect.DeepEqual(legacyKeys, wantKeys) {
+			t.Fatalf("expected legacy keys %v, got %v", wantKeys, legacyKeys)
+		}
+		if !strings.Contains(logBuf.String(), "legacy_path_keys") {
+			t.Fatalf("expected slog.Warn mentioning legacy_path_keys, got %q", logBuf.String())
+		}
+	})
+
+	t.Run("ApplyLegacyCorePaths rejects control chars and invalid service name", func(t *testing.T) {
+		fs := flag.NewFlagSet("test-legacy-invalid", flag.ContinueOnError)
+		cfg := LoadWithFlagSet(fs, []string{}, "v2.9.0", "dev", "unknown")
+		origCfg := *cfg
+
+		legacyKeys := ApplyLegacyCorePaths(cfg, map[string]string{
+			"xray_config_path":  "/etc/xray/config.json\nmalicious",
+			"xray_bin_path":     "/usr/bin/xray\x00",
+			"xray_service_name": "xray;rm -rf /",
+			"xray_geodata_dir":  "/tmp/geo\r\n",
+		})
+		if len(legacyKeys) != 0 {
+			t.Fatalf("expected invalid legacy settings rejected, got %v", legacyKeys)
+		}
+		if cfg.XrayConfigPath != origCfg.XrayConfigPath || cfg.XrayBinPath != origCfg.XrayBinPath || cfg.ServiceName != origCfg.ServiceName || cfg.XrayGeoDataDir != origCfg.XrayGeoDataDir {
+			t.Fatalf("expected invalid legacy values not to mutate config")
+		}
+	})
+}
+

@@ -100,8 +100,8 @@
 
       <div class="flex items-center justify-between sm:justify-end gap-2 text-xs">
         <label
-          v-if="filteredUsers.length > 0"
-          class="sm:hidden flex items-center gap-1.5 text-muted-foreground cursor-pointer text-xs"
+          v-if="!isDesktop && filteredUsers.length > 0"
+          class="flex items-center gap-1.5 text-muted-foreground cursor-pointer text-xs"
         >
           <input
             type="checkbox"
@@ -203,7 +203,7 @@
     </div>
 
     <!-- Main Table View (Desktop) -->
-    <div class="hidden sm:block">
+    <div v-if="isDesktop">
       <Table>
         <TableHeader>
           <TableRow class="hover:bg-transparent cursor-default">
@@ -225,17 +225,17 @@
         </TableHeader>
         <TableBody>
           <TableRow
-            v-for="user in filteredUsers"
-            :key="user.id"
-            @click="emit('inspect', user)"
-            :class="{ 'bg-muted/30': currentInspectorUserId === user.id }"
+            v-for="row in userDisplayRows"
+            :key="row.user.id"
+            @click="emit('inspect', row.user)"
+            :class="{ 'bg-muted/30': currentInspectorUserId === row.user.id }"
           >
             <!-- Checkbox -->
             <TableCell class="text-center" @click.stop>
               <input
                 type="checkbox"
-                :checked="selectedUserIds.includes(user.id)"
-                @change="onUserCheck(user.id)"
+                :checked="selectedIdSet.has(row.user.id)"
+                @change="onUserCheck(row.user.id)"
                 class="rounded bg-neutral-900 border-border text-foreground focus:ring-0 cursor-pointer"
               />
             </TableCell>
@@ -245,45 +245,46 @@
               <div class="flex items-center gap-1.5 max-w-[220px]">
                 <span
                   class="font-mono font-medium text-foreground text-xs truncate"
-                  :title="user.email"
-                  >{{ user.email }}</span
+                  :title="row.user.email"
+                  >{{ row.user.email }}</span
                 >
                 <Badge
-                  v-if="user.flow === 'xtls-rprx-vision'"
+                  v-if="row.user.flow === 'xtls-rprx-vision'"
                   variant="outline"
                   class="text-[9px] px-1 py-0 text-cyan-400 border-cyan-500/30 font-mono shrink-0"
                   >Vision</Badge
                 >
                 <Badge
-                  v-else-if="user.flow === 'none'"
+                  v-else-if="row.user.flow === 'none'"
                   variant="outline"
                   class="text-[9px] px-1 py-0 text-neutral-400 border-neutral-700 font-mono shrink-0"
                   >无流控</Badge
                 >
                 <Badge
-                  v-else-if="user.flow"
+                  v-else-if="row.user.flow"
                   variant="outline"
                   class="text-[9px] px-1 py-0 font-mono shrink-0"
-                  >{{ user.flow }}</Badge
+                  >{{ row.user.flow }}</Badge
                 >
               </div>
               <div
-                v-if="user.remark"
+                v-if="row.user.remark"
                 class="text-[10px] text-neutral-300 truncate max-w-[220px] mt-0.5"
-                :title="user.remark"
+                :title="row.user.remark"
               >
-                {{ user.remark }}
+                {{ row.user.remark }}
               </div>
               <div
                 class="text-[10px] text-muted-foreground font-mono flex items-center gap-1.5 mt-0.5"
               >
-                <span v-if="user.ipLimit > 0" class="text-amber-400 font-semibold"
-                  >限 {{ user.ipLimit }} IP</span
+                <span v-if="row.user.ipLimit > 0" class="text-amber-400 font-semibold"
+                  >限 {{ row.user.ipLimit }} IP</span
                 >
                 <span v-else>无IP限制</span>
                 <span>•</span>
-                <span class="truncate max-w-[120px]" :title="user.subToken || '未生成'">
-                  Token: {{ user.subToken ? user.subToken.substring(0, 8) + '...' : '未生成' }}
+                <span class="truncate max-w-[120px]" :title="row.user.subToken || '未生成'">
+                  Token:
+                  {{ row.user.subToken ? row.user.subToken.substring(0, 8) + '...' : '未生成' }}
                 </span>
               </div>
             </TableCell>
@@ -292,28 +293,25 @@
             <TableCell>
               <div class="flex flex-wrap gap-1 max-w-[200px]">
                 <Badge
-                  v-for="tag in getNodeTags(user).slice(0, 3)"
-                  :key="tag"
+                  v-for="tagItem in row.visibleTags"
+                  :key="tagItem.tag"
                   variant="outline"
                   class="text-[10px] px-1.5 py-0 font-mono"
                 >
-                  <span>{{ tag }}</span>
-                  <span v-if="getSubRoutesCount(tag, user)" class="text-cyan-400 font-bold ml-0.5"
-                    >({{ getSubRoutesCount(tag, user) }}线)</span
+                  <span>{{ tagItem.tag }}</span>
+                  <span v-if="tagItem.routesCount" class="text-cyan-400 font-bold ml-0.5"
+                    >({{ tagItem.routesCount }}线)</span
                   >
                 </Badge>
                 <Badge
-                  v-if="getNodeTags(user).length > 3"
+                  v-if="row.hiddenCount > 0"
                   variant="secondary"
                   class="text-[10px] px-1 py-0 font-mono"
-                  :title="getNodeTags(user).slice(3).join(', ')"
+                  :title="row.hiddenTitle"
                 >
-                  +{{ getNodeTags(user).length - 3 }}
+                  +{{ row.hiddenCount }}
                 </Badge>
-                <span
-                  v-if="!getNodeTags(user).length"
-                  class="text-[11px] text-muted-foreground font-mono"
-                >
+                <span v-if="!row.totalTagCount" class="text-[11px] text-muted-foreground font-mono">
                   未分配节点
                 </span>
               </div>
@@ -323,19 +321,22 @@
             <TableCell class="font-mono">
               <div class="space-y-1">
                 <div class="text-xs text-foreground flex items-center justify-between">
-                  <span>{{ formatBytes(user.upBytes + user.downBytes) }}</span>
+                  <span>{{ formatBytes(row.user.upBytes + row.user.downBytes) }}</span>
                   <span class="text-muted-foreground text-[11px]"
-                    >/ {{ user.totalBytes > 0 ? formatBytes(user.totalBytes) : '无限制' }}</span
+                    >/
+                    {{
+                      row.user.totalBytes > 0 ? formatBytes(row.user.totalBytes) : '无限制'
+                    }}</span
                   >
                 </div>
                 <div
-                  v-if="user.totalBytes > 0"
+                  v-if="row.user.totalBytes > 0"
                   class="w-full max-w-[140px] h-1.5 bg-neutral-900 rounded-full overflow-hidden border border-border/40"
                 >
                   <div
                     class="h-full rounded-full transition-all"
-                    :class="getTrafficProgressClass(user)"
-                    :style="{ width: `${Math.min(100, getTrafficPercent(user))}%` }"
+                    :class="getTrafficProgressClass(row.user)"
+                    :style="{ width: `${Math.min(100, getTrafficPercent(row.user))}%` }"
                   />
                 </div>
               </div>
@@ -344,15 +345,17 @@
             <!-- Expire Date & Reset -->
             <TableCell class="font-mono text-[11px]">
               <div
-                :class="isUserExpired(user) ? 'text-amber-400 font-semibold' : 'text-foreground'"
+                :class="
+                  isUserExpired(row.user) ? 'text-amber-400 font-semibold' : 'text-foreground'
+                "
               >
-                {{ user.expireTime > 0 ? formatDate(user.expireTime) : '永久有效' }}
-                <span v-if="isUserExpired(user)" class="text-[10px] text-rose-400 ml-1"
+                {{ row.user.expireTime > 0 ? formatDate(row.user.expireTime) : '永久有效' }}
+                <span v-if="isUserExpired(row.user)" class="text-[10px] text-rose-400 ml-1"
                   >(已到期)</span
                 >
               </div>
-              <div v-if="user.resetDay > 0" class="text-[10px] text-cyan-400/90 mt-0.5">
-                每月 {{ user.resetDay }} 日自动重置
+              <div v-if="row.user.resetDay > 0" class="text-[10px] text-cyan-400/90 mt-0.5">
+                每月 {{ row.user.resetDay }} 日自动重置
               </div>
             </TableCell>
 
@@ -360,17 +363,20 @@
             <TableCell>
               <div class="space-y-1">
                 <div class="flex items-center gap-1.5">
-                  <Badge :variant="getUserBadgeVariant(user)" :dot="true" class="text-[10px]">
-                    {{ getUserStatusText(user) }}
+                  <Badge :variant="getUserBadgeVariant(row.user)" :dot="true" class="text-[10px]">
+                    {{ getUserStatusText(row.user) }}
                   </Badge>
                 </div>
                 <!-- Real-time transfer speed -->
                 <div
-                  v-if="user.isOnline && (user.upSpeed > 0 || user.downSpeed > 0)"
+                  v-if="
+                    getUserSpeed(row.user).isOnline &&
+                    (getUserSpeed(row.user).upSpeed > 0 || getUserSpeed(row.user).downSpeed > 0)
+                  "
                   class="text-[10px] font-mono text-cyan-400 flex items-center gap-1"
                 >
-                  <span>↑{{ formatBytes(user.upSpeed) }}/s</span>
-                  <span>↓{{ formatBytes(user.downSpeed) }}/s</span>
+                  <span>↑{{ formatBytes(getUserSpeed(row.user).upSpeed) }}/s</span>
+                  <span>↓{{ formatBytes(getUserSpeed(row.user).downSpeed) }}/s</span>
                 </div>
               </div>
             </TableCell>
@@ -381,7 +387,7 @@
                 <Button
                   variant="ghost"
                   size="icon"
-                  @click="emit('inspect', user)"
+                  @click="emit('inspect', row.user)"
                   title="打开巡检抽屉"
                 >
                   <SlidersHorizontal class="w-3.5 h-3.5" />
@@ -389,7 +395,7 @@
                 <Button
                   variant="ghost"
                   size="icon"
-                  @click="copyText(UserSubscriptionService.getDirectTokenSubUrl(user))"
+                  @click="copyText(UserSubscriptionService.getDirectTokenSubUrl(row.user))"
                   title="复制聚合订阅链接"
                 >
                   <Copy class="w-3.5 h-3.5" />
@@ -397,7 +403,7 @@
                 <Button
                   variant="ghost"
                   size="icon"
-                  @click="emit('share', user)"
+                  @click="emit('share', row.user)"
                   title="二维码与安全提取码"
                 >
                   <QrCode class="w-3.5 h-3.5" />
@@ -405,7 +411,7 @@
                 <Button
                   variant="ghost"
                   size="icon"
-                  @click="emit('history', user)"
+                  @click="emit('history', row.user)"
                   title="查看流量历史趋势"
                 >
                   <BarChart2 class="w-3.5 h-3.5 text-cyan-400" />
@@ -413,7 +419,7 @@
                 <Button
                   variant="ghost"
                   size="icon"
-                  @click="emit('edit', user)"
+                  @click="emit('edit', row.user)"
                   title="编辑用户配置"
                 >
                   <Edit class="w-3.5 h-3.5" />
@@ -422,7 +428,7 @@
                   variant="ghost"
                   size="icon"
                   class="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
-                  @click="emit('delete', user.id)"
+                  @click="emit('delete', row.user.id)"
                   title="删除用户"
                 >
                   <Trash2 class="w-3.5 h-3.5" />
@@ -447,17 +453,17 @@
       </Table>
     </div>
 
-    <!-- Mobile Card Stream View (< sm) -->
-    <div class="sm:hidden space-y-2.5">
+    <!-- Mobile Card Stream View (< md) -->
+    <div v-else class="space-y-2.5">
       <div
-        v-for="user in filteredUsers"
-        :key="user.id"
-        @click="emit('inspect', user)"
+        v-for="row in userDisplayRows"
+        :key="row.user.id"
+        @click="emit('inspect', row.user)"
         class="rounded-lg border bg-neutral-950 p-3 space-y-2.5 transition-all cursor-pointer"
         :class="[
-          selectedUserIds.includes(user.id)
+          selectedIdSet.has(row.user.id)
             ? 'border-indigo-500/70 bg-indigo-500/5'
-            : currentInspectorUserId === user.id
+            : currentInspectorUserId === row.user.id
               ? 'border-border bg-muted/20'
               : 'border-border hover:border-border/80',
         ]"
@@ -467,70 +473,74 @@
           <div class="flex items-start gap-2 min-w-0 flex-1">
             <input
               type="checkbox"
-              :checked="selectedUserIds.includes(user.id)"
+              :checked="selectedIdSet.has(row.user.id)"
               @click.stop
-              @change="onUserCheck(user.id)"
+              @change="onUserCheck(row.user.id)"
               class="mt-0.5 rounded bg-neutral-900 border-border text-foreground focus:ring-0 cursor-pointer shrink-0"
             />
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5">
                 <span
                   class="font-mono font-medium text-foreground text-xs truncate"
-                  :title="user.email"
+                  :title="row.user.email"
                 >
-                  {{ user.email }}
+                  {{ row.user.email }}
                 </span>
                 <Badge
-                  v-if="user.flow === 'xtls-rprx-vision'"
+                  v-if="row.user.flow === 'xtls-rprx-vision'"
                   variant="outline"
                   class="text-[9px] px-1 py-0 text-cyan-400 border-cyan-500/30 font-mono shrink-0"
                   >Vision</Badge
                 >
                 <Badge
-                  v-else-if="user.flow === 'none'"
+                  v-else-if="row.user.flow === 'none'"
                   variant="outline"
                   class="text-[9px] px-1 py-0 text-neutral-400 border-neutral-700 font-mono shrink-0"
                   >无流控</Badge
                 >
                 <Badge
-                  v-else-if="user.flow"
+                  v-else-if="row.user.flow"
                   variant="outline"
                   class="text-[9px] px-1 py-0 font-mono shrink-0"
-                  >{{ user.flow }}</Badge
+                  >{{ row.user.flow }}</Badge
                 >
               </div>
               <div
-                v-if="user.remark"
+                v-if="row.user.remark"
                 class="text-[10px] text-neutral-300 truncate mt-0.5"
-                :title="user.remark"
+                :title="row.user.remark"
               >
-                {{ user.remark }}
+                {{ row.user.remark }}
               </div>
               <div
                 class="text-[10px] text-muted-foreground font-mono flex items-center gap-1.5 mt-0.5"
               >
-                <span v-if="user.ipLimit > 0" class="text-amber-400 font-semibold"
-                  >限 {{ user.ipLimit }} IP</span
+                <span v-if="row.user.ipLimit > 0" class="text-amber-400 font-semibold"
+                  >限 {{ row.user.ipLimit }} IP</span
                 >
                 <span v-else>无IP限制</span>
                 <span>•</span>
-                <span class="truncate max-w-[100px]" :title="user.subToken || '未生成'">
-                  Token: {{ user.subToken ? user.subToken.substring(0, 8) + '...' : '未生成' }}
+                <span class="truncate max-w-[100px]" :title="row.user.subToken || '未生成'">
+                  Token:
+                  {{ row.user.subToken ? row.user.subToken.substring(0, 8) + '...' : '未生成' }}
                 </span>
               </div>
             </div>
           </div>
 
           <div class="flex flex-col items-end gap-1 shrink-0">
-            <Badge :variant="getUserBadgeVariant(user)" :dot="true" class="text-[10px]">
-              {{ getUserStatusText(user) }}
+            <Badge :variant="getUserBadgeVariant(row.user)" :dot="true" class="text-[10px]">
+              {{ getUserStatusText(row.user) }}
             </Badge>
             <div
-              v-if="user.isOnline && (user.upSpeed > 0 || user.downSpeed > 0)"
+              v-if="
+                getUserSpeed(row.user).isOnline &&
+                (getUserSpeed(row.user).upSpeed > 0 || getUserSpeed(row.user).downSpeed > 0)
+              "
               class="text-[10px] font-mono text-cyan-400 flex items-center gap-1"
             >
-              <span>↑{{ formatBytes(user.upSpeed) }}/s</span>
-              <span>↓{{ formatBytes(user.downSpeed) }}/s</span>
+              <span>↑{{ formatBytes(getUserSpeed(row.user).upSpeed) }}/s</span>
+              <span>↓{{ formatBytes(getUserSpeed(row.user).downSpeed) }}/s</span>
             </div>
           </div>
         </div>
@@ -540,28 +550,25 @@
           <span class="text-muted-foreground text-[11px] shrink-0">授权节点:</span>
           <div class="flex flex-wrap justify-end gap-1 min-w-0">
             <Badge
-              v-for="tag in getNodeTags(user).slice(0, 3)"
-              :key="tag"
+              v-for="tagItem in row.visibleTags"
+              :key="tagItem.tag"
               variant="outline"
               class="text-[10px] px-1.5 py-0 font-mono"
             >
-              <span>{{ tag }}</span>
-              <span v-if="getSubRoutesCount(tag, user)" class="text-cyan-400 font-bold ml-0.5"
-                >({{ getSubRoutesCount(tag, user) }}线)</span
+              <span>{{ tagItem.tag }}</span>
+              <span v-if="tagItem.routesCount" class="text-cyan-400 font-bold ml-0.5"
+                >({{ tagItem.routesCount }}线)</span
               >
             </Badge>
             <Badge
-              v-if="getNodeTags(user).length > 3"
+              v-if="row.hiddenCount > 0"
               variant="secondary"
               class="text-[10px] px-1 py-0 font-mono"
-              :title="getNodeTags(user).slice(3).join(', ')"
+              :title="row.hiddenTitle"
             >
-              +{{ getNodeTags(user).length - 3 }}
+              +{{ row.hiddenCount }}
             </Badge>
-            <span
-              v-if="!getNodeTags(user).length"
-              class="text-[11px] text-muted-foreground font-mono"
-            >
+            <span v-if="!row.totalTagCount" class="text-[11px] text-muted-foreground font-mono">
               未分配节点
             </span>
           </div>
@@ -572,20 +579,22 @@
           <div class="flex items-center justify-between">
             <span class="text-muted-foreground text-[11px]">流量配额:</span>
             <div class="flex items-center gap-1">
-              <span class="text-foreground">{{ formatBytes(user.upBytes + user.downBytes) }}</span>
+              <span class="text-foreground">{{
+                formatBytes(row.user.upBytes + row.user.downBytes)
+              }}</span>
               <span class="text-muted-foreground text-[11px]"
-                >/ {{ user.totalBytes > 0 ? formatBytes(user.totalBytes) : '无限制' }}</span
+                >/ {{ row.user.totalBytes > 0 ? formatBytes(row.user.totalBytes) : '无限制' }}</span
               >
             </div>
           </div>
           <div
-            v-if="user.totalBytes > 0"
+            v-if="row.user.totalBytes > 0"
             class="w-full h-1.5 bg-neutral-900 rounded-full overflow-hidden border border-border/40"
           >
             <div
               class="h-full rounded-full transition-all"
-              :class="getTrafficProgressClass(user)"
-              :style="{ width: `${Math.min(100, getTrafficPercent(user))}%` }"
+              :class="getTrafficProgressClass(row.user)"
+              :style="{ width: `${Math.min(100, getTrafficPercent(row.user))}%` }"
             />
           </div>
         </div>
@@ -594,14 +603,16 @@
         <div class="flex items-center justify-between text-[11px] font-mono">
           <span class="text-muted-foreground">有效期:</span>
           <div class="text-right">
-            <span :class="isUserExpired(user) ? 'text-amber-400 font-semibold' : 'text-foreground'">
-              {{ user.expireTime > 0 ? formatDate(user.expireTime) : '永久有效' }}
-              <span v-if="isUserExpired(user)" class="text-[10px] text-rose-400 ml-1"
+            <span
+              :class="isUserExpired(row.user) ? 'text-amber-400 font-semibold' : 'text-foreground'"
+            >
+              {{ row.user.expireTime > 0 ? formatDate(row.user.expireTime) : '永久有效' }}
+              <span v-if="isUserExpired(row.user)" class="text-[10px] text-rose-400 ml-1"
                 >(已到期)</span
               >
             </span>
-            <span v-if="user.resetDay > 0" class="text-[10px] text-cyan-400/90 ml-1.5">
-              (每月{{ user.resetDay }}日重置)
+            <span v-if="row.user.resetDay > 0" class="text-[10px] text-cyan-400/90 ml-1.5">
+              (每月{{ row.user.resetDay }}日重置)
             </span>
           </div>
         </div>
@@ -616,7 +627,7 @@
               variant="outline"
               size="sm"
               class="h-7 px-2 text-[11px]"
-              @click="emit('inspect', user)"
+              @click="emit('inspect', row.user)"
             >
               <SlidersHorizontal class="w-3 h-3 mr-1" />
               <span>详情</span>
@@ -625,7 +636,7 @@
               variant="secondary"
               size="sm"
               class="h-7 px-2 text-[11px]"
-              @click="emit('share', user)"
+              @click="emit('share', row.user)"
             >
               <QrCode class="w-3 h-3 mr-1" />
               <span>分享</span>
@@ -634,7 +645,7 @@
               variant="ghost"
               size="icon"
               class="h-7 w-7 text-muted-foreground hover:text-foreground"
-              @click="copyText(UserSubscriptionService.getDirectTokenSubUrl(user))"
+              @click="copyText(UserSubscriptionService.getDirectTokenSubUrl(row.user))"
               title="复制聚合订阅链接"
             >
               <Copy class="w-3.5 h-3.5" />
@@ -643,7 +654,7 @@
               variant="ghost"
               size="icon"
               class="h-7 w-7 text-cyan-400 hover:text-cyan-300"
-              @click="emit('history', user)"
+              @click="emit('history', row.user)"
               title="查看流量历史趋势"
             >
               <BarChart2 class="w-3.5 h-3.5" />
@@ -654,7 +665,7 @@
               variant="secondary"
               size="sm"
               class="h-7 px-2 text-[11px]"
-              @click="emit('edit', user)"
+              @click="emit('edit', row.user)"
             >
               <Edit class="w-3 h-3 mr-1" />
               <span>编辑</span>
@@ -663,7 +674,7 @@
               variant="ghost"
               size="icon"
               class="h-7 w-7 text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
-              @click="emit('delete', user.id)"
+              @click="emit('delete', row.user.id)"
               title="删除用户"
             >
               <Trash2 class="w-3.5 h-3.5" />
@@ -688,6 +699,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import {
   Plus,
   Search,
@@ -704,11 +716,12 @@ import {
   Check,
   AlertCircle,
 } from 'lucide-vue-next'
+import { useDesktopMedia } from '../../../composables/useDesktopMedia'
 import { copyText } from '../../../utils/clipboard'
 import { formatBytes, formatDate } from '../../../utils/format'
-import { UserSubscriptionService } from '../services/subscription'
+import { UserSubscriptionService, type ParsedInboundMeta } from '../services/subscription'
 import type { UserItem } from '../types'
-import type { StatusFilterType } from '../composables/useUserList'
+import type { StatusFilterType, UserSpeedState } from '../composables/useUserList'
 
 import Table from '../../../components/ui/Table.vue'
 import TableHeader from '../../../components/ui/TableHeader.vue'
@@ -723,7 +736,10 @@ interface Props {
   users: UserItem[]
   filteredUsers: UserItem[]
   selectedUserIds: number[]
+  selectedUserIdSet?: Set<number>
   availableInbounds: any[]
+  inboundMetaMap?: Map<string, ParsedInboundMeta>
+  userSpeeds?: Record<string, UserSpeedState>
   currentInspectorUserId?: number | null
   onlineUsersCount: number
   enabledUsersCount: number
@@ -741,6 +757,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+const { isDesktop } = useDesktopMedia()
 
 const emit = defineEmits<{
   (e: 'update:searchQuery', val: string): void
@@ -760,6 +777,41 @@ const emit = defineEmits<{
   (e: 'batch-delete'): void
 }>()
 
+const selectedIdSet = computed(() => props.selectedUserIdSet ?? new Set(props.selectedUserIds))
+
+const resolvedInboundMap = computed(
+  () => props.inboundMetaMap ?? UserSubscriptionService.buildInboundMetaMap(props.availableInbounds)
+)
+
+const userDisplayRows = computed(() => {
+  const inbMap = resolvedInboundMap.value
+  return props.filteredUsers.map((user) => {
+    const tags = UserSubscriptionService.getNodeTags(user, inbMap)
+    const visibleTags = tags.slice(0, 3).map((tag) => ({
+      tag,
+      routesCount: UserSubscriptionService.getSubRoutesCount(tag, inbMap, user),
+    }))
+    const hiddenCount = Math.max(0, tags.length - 3)
+    return {
+      user,
+      visibleTags,
+      hiddenCount,
+      hiddenTitle: hiddenCount > 0 ? tags.slice(3).join(', ') : '',
+      totalTagCount: tags.length,
+    }
+  })
+})
+
+const getUserSpeed = (user: UserItem): UserSpeedState => {
+  const live = props.userSpeeds?.[user.email]
+  if (live) return live
+  return {
+    upSpeed: user.upSpeed || 0,
+    downSpeed: user.downSpeed || 0,
+    isOnline: Boolean(user.isOnline),
+  }
+}
+
 const onSearchInput = (e: Event) => {
   const target = e.target as HTMLInputElement
   emit('update:searchQuery', target.value)
@@ -771,21 +823,12 @@ const onStatusFilterChange = (e: Event) => {
 }
 
 const onUserCheck = (userId: number) => {
-  const ids = [...props.selectedUserIds]
-  const idx = ids.indexOf(userId)
-  if (idx >= 0) {
-    ids.splice(idx, 1)
+  const next = new Set(selectedIdSet.value)
+  if (next.has(userId)) {
+    next.delete(userId)
   } else {
-    ids.push(userId)
+    next.add(userId)
   }
-  emit('update:selectedUserIds', ids)
-}
-
-const getNodeTags = (user: UserItem): string[] => {
-  return UserSubscriptionService.getNodeTags(user, props.availableInbounds)
-}
-
-const getSubRoutesCount = (tag: string, user?: UserItem | null): number => {
-  return UserSubscriptionService.getSubRoutesCount(tag, props.availableInbounds, user)
+  emit('update:selectedUserIds', Array.from(next))
 }
 </script>

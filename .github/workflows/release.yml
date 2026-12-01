@@ -153,7 +153,7 @@ jobs:
           mkdir -p dist
           COMMIT_HASH=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
           BUILD_DATE=$(date -u +'%Y-%m-%d_%H:%M:%S')
-          go build -trimpath -ldflags="-s -w -X 'main.Version=${TAG_VERSION}' -X 'main.Commit=${COMMIT_HASH}' -X 'main.BuildTime=${BUILD_DATE}'" \
+          go build -trimpath -tags "nomsgpack grpcnotrace" -ldflags="-s -w -X 'main.Version=${TAG_VERSION}' -X 'main.Commit=${COMMIT_HASH}' -X 'main.BuildTime=${BUILD_DATE}'" \
                    -o "dist/${OUTPUT_FILE}" main.go embedded.go
 
       - name: Upload Binary Artifact
@@ -193,7 +193,7 @@ jobs:
           OUTPUT_FILE: ${{ matrix.output }}
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w -X 'main.Version=${TAG_VERSION}'" \
+          go build -trimpath -tags "grpcnotrace" -ldflags="-s -w -X 'main.Version=${TAG_VERSION}'" \
                    -o "dist/${OUTPUT_FILE}" ./cmd/agent
 
       - name: Upload Agent Binary Artifact

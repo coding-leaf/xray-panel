@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ func TestProbe_Success(t *testing.T) {
 	}
 
 	prober := reality.NewDefaultRealityProber()
+	prober.AllowPrivate = true
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -95,6 +97,7 @@ func TestProbe_ConnectionRefused(t *testing.T) {
 	port, _ := strconv.Atoi(portStr)
 
 	prober := reality.NewDefaultRealityProber()
+	prober.AllowPrivate = true
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -133,6 +136,7 @@ func TestProbe_HTTP2HeadersAndCloudflareDetection(t *testing.T) {
 	}
 
 	prober := reality.NewDefaultRealityProber()
+	prober.AllowPrivate = true
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -195,6 +199,7 @@ func TestProbe_HTTP2NonCDNSuccess(t *testing.T) {
 	}
 
 	prober := reality.NewDefaultRealityProber()
+	prober.AllowPrivate = true
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -245,6 +250,7 @@ func TestProbe_HTTP2ResponseTimeoutDoesNotFailHandshake(t *testing.T) {
 	}
 
 	prober := reality.NewDefaultRealityProber()
+	prober.AllowPrivate = true
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
@@ -287,6 +293,7 @@ func TestProbe_CollectsCurveCertVerifyStatusAndLocation(t *testing.T) {
 	}
 
 	prober := reality.NewDefaultRealityProber()
+	prober.AllowPrivate = true
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -307,3 +314,53 @@ func TestProbe_CollectsCurveCertVerifyStatusAndLocation(t *testing.T) {
 		t.Errorf("expected Location='https://example.com/login', got %q", res.Location)
 	}
 }
+
+func TestProbe_BlocksSSRFAndCRLF(t *testing.T) {
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	ts.TLS = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13}
+	ts.StartTLS()
+	defer ts.Close()
+
+	host, portStr, _ := net.SplitHostPort(ts.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	prober := reality.NewDefaultRealityProber()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// 1. Default prober must block loopback (even with live local TLS listener)
+	res, err := prober.Probe(ctx, host, port, "example.com")
+	if err == nil && (res == nil || res.TCPError == nil) {
+		t.Fatalf("expected SSRF protection to block dialing loopback %s:%d", host, port)
+	}
+
+	// 2. Block private / link-local metadata / CGNAT / unspecified IPs
+	for _, blockedIP := range []string{"127.0.0.1", "::1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0"} {
+		r, pErr := prober.Probe(ctx, blockedIP, 443, "example.com")
+		if pErr == nil && (r == nil || r.TCPError == nil) {
+			t.Fatalf("expected SSRF protection to block %s", blockedIP)
+		}
+		if r != nil && r.TCPError != nil && !strings.Contains(strings.ToLower(r.TCPError.Error()), "blocked") && !strings.Contains(strings.ToLower(r.TCPError.Error()), "private") {
+			t.Fatalf("expected explicit SSRF block error for %s, got: %v", blockedIP, r.TCPError)
+		}
+	}
+
+	// 3. Reject CRLF / whitespace in serverName and dest
+	for _, tc := range []struct {
+		dest string
+		sni  string
+	}{
+		{dest: "example.com", sni: "evil.com\r\nX-Injected: true"},
+		{dest: "example.com", sni: "evil.com extra"},
+		{dest: "evil.com\r\n:443", sni: "example.com"},
+		{dest: "evil.com :443", sni: "example.com"},
+	} {
+		r, pErr := prober.Probe(ctx, tc.dest, 443, tc.sni)
+		if pErr == nil && (r == nil || r.TCPError == nil) {
+			t.Fatalf("expected CRLF/whitespace rejection for dest=%q sni=%q", tc.dest, tc.sni)
+		}
+	}
+}
+

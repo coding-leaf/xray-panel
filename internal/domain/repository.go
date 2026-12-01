@@ -21,6 +21,31 @@ type UserRepository interface {
 	ResetTraffic(ctx context.Context, id uint) error
 }
 
+// UserDashboardStats 保存 Dashboard 所需的 SQL 聚合用户统计
+type UserDashboardStats struct {
+	TotalUsers  int64
+	ActiveUsers int64
+}
+
+// UserQueryRepository 定义高频 SQL 聚合与条件过滤查询接口（可选扩展接口）
+type UserQueryRepository interface {
+	GetDashboardStats(ctx context.Context, nowUnixMilli int64) (UserDashboardStats, error)
+	ListQuotaAlertCandidates(ctx context.Context) ([]User, error)
+	ListMonthlyResetCandidates(ctx context.Context, currentYearMonth int) ([]User, error)
+}
+
+// InboundTrafficSummary 保存 Dashboard 所需的 SQL 聚合入站流量与数量统计
+type InboundTrafficSummary struct {
+	TotalCount int64
+	TotalUp    int64
+	TotalDown  int64
+}
+
+// InboundQueryRepository 定义入站统计聚合扩展接口
+type InboundQueryRepository interface {
+	GetDashboardTrafficSummary(ctx context.Context) (InboundTrafficSummary, error)
+}
+
 // InboundRepository 定义入站节点持久化接口
 type InboundRepository interface {
 	Create(ctx context.Context, inbound *Inbound) error
@@ -126,5 +151,6 @@ type NodeRepository interface {
 	UpdateAutoState(ctx context.Context, nodeID uint, desiredState, reason string) error
 	ResetCycleTraffic(ctx context.Context, nodeID uint, resetMonth int, restoreActive bool) error
 	ListRecentDailyTraffic(ctx context.Context, nodeID uint, days int) ([]NodeTrafficDaily, error)
+	ListRecentDailyTrafficByNodes(ctx context.Context, nodeIDs []uint, days int) (map[uint][]NodeTrafficDaily, error)
 	UpdateNodeConfig(ctx context.Context, nodeID uint, outboundsJSON, routingJSON, dnsJSON string) error
 }

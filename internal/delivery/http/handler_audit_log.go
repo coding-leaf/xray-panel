@@ -27,7 +27,7 @@ func (h *AuditLogHandler) GetAuditLogs(c *gin.Context) {
 
 	items, total, err := h.auditSvc.List(c.Request.Context(), page, pageSize, action, operator, keyword)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to list audit logs", err)
 		return
 	}
 
@@ -41,7 +41,7 @@ func (h *AuditLogHandler) GetAuditLogs(c *gin.Context) {
 
 func (h *AuditLogHandler) ClearAuditLogs(c *gin.Context) {
 	if err := h.auditSvc.Clear(c.Request.Context()); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to clear audit logs", err)
 		return
 	}
 

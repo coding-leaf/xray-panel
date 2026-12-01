@@ -71,6 +71,24 @@ func TestGeoDataService_CustomGeoDataDirFromSettings(t *testing.T) {
 	}
 }
 
+func TestGeoDataService_WithGeoDataDir_ImmutableAtRuntime(t *testing.T) {
+	tmpDir := t.TempDir()
+	lockedDir := filepath.Join(tmpDir, "locked-geo")
+	repo := &mockSettingRepo{data: map[string]string{
+		"xray_geodata_dir": filepath.Join(tmpDir, "stale-db-dir"),
+	}}
+	svc := NewGeoDataService(filepath.Join(tmpDir, "xray"), nil, repo).WithGeoDataDir(lockedDir)
+	repo.data["xray_geodata_dir"] = filepath.Join(tmpDir, "mutated-at-runtime")
+
+	status, err := svc.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus failed: %v", err)
+	}
+	if status.TargetDirectory != lockedDir {
+		t.Fatalf("expected locked immutable geoDataDir %q, got %q", lockedDir, status.TargetDirectory)
+	}
+}
+
 func TestGeoDataService_NewHTTPClientTimeouts(t *testing.T) {
 	client := geodata.NewHTTPClient(defaultGeoDataHTTPTimeout)
 	if client.Timeout < 120*time.Second {
@@ -152,5 +170,29 @@ func TestGeoDataService_DownloadWithProgress_SuccessMinSizeAndCancel(t *testing.
 	cancel()
 	if err := svc.downloadWithProgress(canceledCtx, client, []string{srv.URL + "/ok"}, filepath.Join(tmpDir, "canceled.dat"), 10, 48, "geoip.dat"); err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled error, got: %v", err)
+	}
+}
+
+func TestGeoDataService_ShutdownCancelsInFlightUpdate(t *testing.T) {
+	tmpDir := t.TempDir()
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+
+	svc := NewGeoDataService(filepath.Join(tmpDir, "xray"), nil, nil).
+		WithGeoDataDir(tmpDir).
+		WithLifecycleContext(rootCtx)
+
+	if err := svc.TriggerUpdate(); err != nil {
+		t.Fatalf("TriggerUpdate failed: %v", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := svc.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+
+	if err := svc.TriggerUpdate(); err == nil {
+		t.Fatalf("expected TriggerUpdate after Shutdown to fail")
 	}
 }

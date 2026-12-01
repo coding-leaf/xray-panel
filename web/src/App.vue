@@ -367,8 +367,7 @@ import ToastContainer from './components/ToastContainer.vue'
 import { toast } from './utils/toast'
 import api from './api'
 import { useActiveNode } from './composables/useActiveNode'
-import { isMockMode, resetMockState } from './mock'
-import pkg from '../package.json'
+import { isMockMode } from './mock/env'
 
 const route = useRoute()
 const router = useRouter()
@@ -378,6 +377,15 @@ const { nodesList, loadNodes, refreshNodesNow } = useActiveNode()
 const hasToken = ref<boolean>(
   typeof window !== 'undefined' && Boolean(localStorage.getItem('token'))
 )
+const username = ref<string>(
+  typeof window !== 'undefined' ? localStorage.getItem('username') || 'admin' : 'admin'
+)
+
+const syncAuthFromStorage = () => {
+  if (typeof window === 'undefined') return
+  hasToken.value = Boolean(localStorage.getItem('token'))
+  username.value = localStorage.getItem('username') || 'admin'
+}
 
 const statusPill = computed(() => {
   const active = coreStatus.value.active
@@ -398,8 +406,9 @@ const statusPill = computed(() => {
 })
 
 const isMock = computed(() => isMockMode())
-const handleResetDemo = () => {
+const handleResetDemo = async () => {
   if (confirm('确认将演示数据重置为初始状态吗？')) {
+    const { resetMockState } = await import('./mock')
     resetMockState()
     toast.success('已恢复初始状态')
     window.location.reload()
@@ -416,7 +425,6 @@ const isBlankLayout = computed(() => {
   )
 })
 const isAuthenticated = computed(() => !isBlankLayout.value && hasToken.value)
-const username = computed(() => localStorage.getItem('username') || 'admin')
 
 const isMobileDrawerOpen = ref(false)
 const refreshing = ref(false)
@@ -498,7 +506,7 @@ const currentViewName = computed(() => {
   return cur ? cur.name : '控制面板'
 })
 
-const fallbackVersion = (import.meta as any).env?.VITE_APP_VERSION || `v${pkg.version}` || 'v2.6.7'
+const fallbackVersion = (import.meta as any).env?.VITE_APP_VERSION || 'v2.9.0'
 const panelVersion = computed(() => coreStatus.value.panelVersion || fallbackVersion)
 
 const coreStatus = ref<{
@@ -511,13 +519,16 @@ const coreStatus = ref<{
   panelVersion: '',
 })
 let statusTimer: ReturnType<typeof setInterval> | null = null
+let refreshToastTimer: ReturnType<typeof setTimeout> | null = null
 let statusInFlight = false
+let hasInitialCoreStatus = false
 
 const fetchCoreStatus = async () => {
   if (isBlankLayout.value) return
   try {
     const res: any = await api.get('/service/status')
     if (res) {
+      hasInitialCoreStatus = true
       coreStatus.value = {
         active: !!res.active,
         version: res.version || '',
@@ -529,8 +540,10 @@ const fetchCoreStatus = async () => {
   }
 }
 
-const pollCoreStatus = async () => {
+const pollCoreStatus = async (fromTimer = false) => {
   if (isBlankLayout.value || statusInFlight) return
+  // Dashboard 页面已有 4s /dashboard 轮询，跳过重叠的周期性 /service/status 轮询
+  if (fromTimer && route.path === '/' && hasInitialCoreStatus) return
   statusInFlight = true
   try {
     await fetchCoreStatus()
@@ -541,11 +554,15 @@ const pollCoreStatus = async () => {
 
 const triggerGlobalRefresh = () => {
   refreshing.value = true
-  pollCoreStatus()
+  void pollCoreStatus()
   if (isAuthenticated.value) {
     refreshNodesNow()
   }
-  setTimeout(() => {
+  if (refreshToastTimer) {
+    clearTimeout(refreshToastTimer)
+  }
+  refreshToastTimer = setTimeout(() => {
+    refreshToastTimer = null
     refreshing.value = false
     toast.info('面板数据已同步')
   }, 400)
@@ -571,35 +588,46 @@ const handleVisibilityChange = () => {
       statusTimer = null
     }
   } else {
-    pollCoreStatus()
+    void pollCoreStatus(true)
     if (!statusTimer) {
-      statusTimer = setInterval(pollCoreStatus, 6000)
+      statusTimer = setInterval(() => {
+        void pollCoreStatus(true)
+      }, 6000)
     }
   }
 }
 
-watch(
-  () => [isBlankLayout.value, route.fullPath],
-  ([blank], oldVal) => {
-    hasToken.value = typeof window !== 'undefined' && Boolean(localStorage.getItem('token'))
-    const wasBlank = oldVal ? oldVal[0] : true
-    if (!blank && hasToken.value && (wasBlank || nodesList.value.length === 0)) {
+watch(isBlankLayout, (blank, wasBlank) => {
+  if (blank === wasBlank) return
+  syncAuthFromStorage()
+  if (!blank && hasToken.value) {
+    if (nodesList.value.length === 0) {
       loadNodes()
-      if (wasBlank) {
-        pollCoreStatus()
-      }
+    }
+    void pollCoreStatus()
+  }
+})
+
+watch(
+  () => route.path,
+  (newPath, oldPath) => {
+    if (oldPath === '/' && newPath !== '/' && !isBlankLayout.value && !document.hidden) {
+      void pollCoreStatus()
     }
   }
 )
 
 onMounted(() => {
-  hasToken.value = typeof window !== 'undefined' && Boolean(localStorage.getItem('token'))
+  syncAuthFromStorage()
   if (!isBlankLayout.value && hasToken.value) {
     loadNodes()
   }
-  pollCoreStatus()
-  statusTimer = setInterval(pollCoreStatus, 6000)
+  void pollCoreStatus()
+  statusTimer = setInterval(() => {
+    void pollCoreStatus(true)
+  }, 6000)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('storage', syncAuthFromStorage)
 })
 
 onUnmounted(() => {
@@ -607,7 +635,12 @@ onUnmounted(() => {
     clearInterval(statusTimer)
     statusTimer = null
   }
+  if (refreshToastTimer) {
+    clearTimeout(refreshToastTimer)
+    refreshToastTimer = null
+  }
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('storage', syncAuthFromStorage)
 })
 
 const logout = () => {

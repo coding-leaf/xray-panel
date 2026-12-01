@@ -49,18 +49,46 @@ type GeoDataProgress struct {
 }
 
 type GeoDataService struct {
-	xrayBinPath string
-	manager     CoreController
-	settingRepo domain.SettingRepository
-	progressMu  sync.RWMutex
-	progress    GeoDataProgress
+	xrayBinPath  string
+	geoDataDir   string
+	manager      CoreController
+	settingRepo  domain.SettingRepository
+	progressMu   sync.RWMutex
+	progress     GeoDataProgress
+	baseCtx      context.Context
+	baseCancel   context.CancelFunc
+	shuttingDown bool
+	workerWG     sync.WaitGroup
+}
+
+// ResolveGeoDataDir 计算启动阶段生效的 GeoData 目录（显式目录优先，否则 Linux 下优先默认 assets 目录，其余取 xray 二进制同级目录）。
+func ResolveGeoDataDir(xrayBinPath, explicitGeoDir string) string {
+	if trimmed := strings.TrimSpace(explicitGeoDir); trimmed != "" {
+		return trimmed
+	}
+	if runtime.GOOS == "linux" {
+		if _, err := os.Stat(geodata.DefaultAssetsDir); err == nil {
+			return geodata.DefaultAssetsDir
+		}
+	}
+	return filepath.Dir(xrayBinPath)
 }
 
 func NewGeoDataService(xrayBinPath string, manager CoreController, settingRepo domain.SettingRepository) *GeoDataService {
+	initialDir := ""
+	if settingRepo != nil {
+		if customDir, err := settingRepo.Get(context.Background(), "xray_geodata_dir"); err == nil {
+			initialDir = strings.TrimSpace(customDir)
+		}
+	}
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &GeoDataService{
 		xrayBinPath: xrayBinPath,
+		geoDataDir:  ResolveGeoDataDir(xrayBinPath, initialDir),
 		manager:     manager,
 		settingRepo: settingRepo,
+		baseCtx:     baseCtx,
+		baseCancel:  baseCancel,
 		progress: GeoDataProgress{
 			Step:       "idle",
 			Percentage: 0,
@@ -69,22 +97,62 @@ func NewGeoDataService(xrayBinPath string, manager CoreController, settingRepo d
 	}
 }
 
-func (s *GeoDataService) getGeoDataDir(ctx context.Context) string {
-	if s.settingRepo != nil && ctx != nil {
-		if customDir, err := s.settingRepo.Get(ctx, "xray_geodata_dir"); err == nil {
-			customDir = strings.TrimSpace(customDir)
-			if customDir != "" {
-				return customDir
-			}
-		}
+// WithLifecycleContext binds the background GeoData update worker to a parent shutdown context.
+func (s *GeoDataService) WithLifecycleContext(parentCtx context.Context) *GeoDataService {
+	if parentCtx == nil {
+		return s
 	}
-	dir := filepath.Dir(s.xrayBinPath)
-	if runtime.GOOS == "linux" {
-		if _, err := os.Stat(geodata.DefaultAssetsDir); err == nil {
-			return geodata.DefaultAssetsDir
-		}
+	s.progressMu.Lock()
+	defer s.progressMu.Unlock()
+	if s.baseCancel != nil {
+		s.baseCancel()
 	}
-	return dir
+	s.baseCtx, s.baseCancel = context.WithCancel(parentCtx)
+	return s
+}
+
+// Shutdown cancels any active GeoData update worker and waits for cleanup until ctx expires.
+func (s *GeoDataService) Shutdown(ctx context.Context) error {
+	s.progressMu.Lock()
+	s.shuttingDown = true
+	cancel := s.baseCancel
+	s.progressMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.workerWG.Wait()
+		close(done)
+	}()
+
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// WithGeoDataDir 锁定启动期注入的不可变 GeoData 目录。
+func (s *GeoDataService) WithGeoDataDir(dir string) *GeoDataService {
+	if trimmed := strings.TrimSpace(dir); trimmed != "" {
+		s.geoDataDir = filepath.Clean(trimmed)
+	}
+	return s
+}
+
+func (s *GeoDataService) getGeoDataDir(_ context.Context) string {
+	if s.geoDataDir != "" {
+		return s.geoDataDir
+	}
+	return ResolveGeoDataDir(s.xrayBinPath, "")
 }
 
 func (s *GeoDataService) GetStatus(ctx context.Context) (*GeoDataStatus, error) {
@@ -130,6 +198,10 @@ func (s *GeoDataService) setProgress(p GeoDataProgress) {
 // TriggerUpdate 异步触发更新任务
 func (s *GeoDataService) TriggerUpdate() error {
 	s.progressMu.Lock()
+	if s.shuttingDown || (s.baseCtx != nil && s.baseCtx.Err() != nil) {
+		s.progressMu.Unlock()
+		return fmt.Errorf("服务正在关闭，无法启动规则库更新")
+	}
 	if s.progress.IsUpdating {
 		s.progressMu.Unlock()
 		return fmt.Errorf("规则库正在更新中，请稍候...")
@@ -140,14 +212,21 @@ func (s *GeoDataService) TriggerUpdate() error {
 		Percentage: 5,
 		Message:    "正在连接镜像源并准备下载 GeoIP 规则库...",
 	}
+	parentCtx := s.baseCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	s.workerWG.Add(1)
 	s.progressMu.Unlock()
 
-	go s.runUpdateWorker()
+	go s.runUpdateWorker(parentCtx)
 	return nil
 }
 
-func (s *GeoDataService) runUpdateWorker() {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultGeoDataJobTimeout)
+func (s *GeoDataService) runUpdateWorker(parentCtx context.Context) {
+	defer s.workerWG.Done()
+
+	ctx, cancel := context.WithTimeout(parentCtx, defaultGeoDataJobTimeout)
 	defer cancel()
 
 	dataDir := s.getGeoDataDir(ctx)
@@ -201,13 +280,27 @@ func (s *GeoDataService) runUpdateWorker() {
 		Message:    "规则库下载完成，正在平滑重载 Xray 核心...",
 	})
 
+	if ctx.Err() != nil {
+		s.setProgress(GeoDataProgress{
+			IsUpdating: false,
+			Step:       "error",
+			Percentage: 0,
+			Message:    "GeoData 更新已取消",
+			Error:      ctx.Err().Error(),
+		})
+		return
+	}
+
 	if s.manager != nil {
-		restartCtx, restartCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		restartCtx, restartCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		_ = s.manager.RestartService(restartCtx)
 		restartCancel()
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+	case <-time.After(500 * time.Millisecond):
+	}
 
 	s.setProgress(GeoDataProgress{
 		IsUpdating: false,

@@ -131,7 +131,25 @@ func TestGetRealClientIP(t *testing.T) {
 		}
 	})
 
-	t.Run("CF-Connecting-IP priority", func(t *testing.T) {
+	t.Run("default ignores CF-Connecting-IP and prioritizes X-Real-IP", func(t *testing.T) {
+		t.Setenv("PANEL_TRUST_CF_HEADER", "")
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("CF-Connecting-IP", " 203.0.113.10 ")
+		req.Header.Set("X-Real-IP", "198.51.100.20")
+		req.Header.Set("X-Forwarded-For", "192.0.2.30, 10.0.0.1")
+		req.RemoteAddr = "127.0.0.1:12345"
+		c.Request = req
+
+		ip := GetRealClientIP(c)
+		if ip != "198.51.100.20" {
+			t.Fatalf("expected X-Real-IP 198.51.100.20 by default, got %q", ip)
+		}
+	})
+
+	t.Run("CF-Connecting-IP priority when PANEL_TRUST_CF_HEADER=true", func(t *testing.T) {
+		t.Setenv("PANEL_TRUST_CF_HEADER", "true")
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		req := httptest.NewRequest("GET", "/", nil)
@@ -143,7 +161,7 @@ func TestGetRealClientIP(t *testing.T) {
 
 		ip := GetRealClientIP(c)
 		if ip != "203.0.113.10" {
-			t.Fatalf("expected 203.0.113.10, got %q", ip)
+			t.Fatalf("expected 203.0.113.10 when PANEL_TRUST_CF_HEADER=true, got %q", ip)
 		}
 	})
 
@@ -238,6 +256,7 @@ func TestGetRealClientIP(t *testing.T) {
 	})
 
 	t.Run("empty RemoteAddr trusts forwarding headers", func(t *testing.T) {
+		t.Setenv("PANEL_TRUST_CF_HEADER", "true")
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		req := httptest.NewRequest("GET", "/", nil)
@@ -268,6 +287,7 @@ func TestGetRealClientIP(t *testing.T) {
 	})
 
 	t.Run("custom trusted proxy CIDR", func(t *testing.T) {
+		t.Setenv("PANEL_TRUST_CF_HEADER", "true")
 		if err := SetTrustedProxyCIDRs([]string{"10.20.0.0/16"}); err != nil {
 			t.Fatalf("SetTrustedProxyCIDRs failed: %v", err)
 		}
@@ -419,5 +439,57 @@ func TestShardedIPRateLimiter_MaxShardEntries(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveRequestOrigin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("untrusted direct peer ignores forged X-Forwarded headers", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Host = "panel.example.com"
+		req.RemoteAddr = "203.0.113.99:54321"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-Forwarded-Host", "evil.attacker.com")
+		c.Request = req
+
+		got := ResolveRequestOrigin(c)
+		if got != "http://panel.example.com" {
+			t.Fatalf("expected untrusted request to ignore forwarded headers and return http://panel.example.com, got %q", got)
+		}
+	})
+
+	t.Run("trusted proxy honors valid X-Forwarded-Proto and X-Forwarded-Host", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Host = "127.0.0.1:9000"
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-Forwarded-Host", "proxy.example.com, internal.local")
+		c.Request = req
+
+		got := ResolveRequestOrigin(c)
+		if got != "https://proxy.example.com" {
+			t.Fatalf("expected https://proxy.example.com, got %q", got)
+		}
+	})
+
+	t.Run("trusted proxy rejects unsafe X-Forwarded-Host characters", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Host = "127.0.0.1:9000"
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("X-Forwarded-Host", "evil.com/path")
+		c.Request = req
+
+		got := ResolveRequestOrigin(c)
+		if got != "http://127.0.0.1:9000" {
+			t.Fatalf("expected unsafe X-Forwarded-Host rejected and fallback to http://127.0.0.1:9000, got %q", got)
+		}
+	})
+}
+
 
 

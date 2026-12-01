@@ -243,7 +243,7 @@
 
         <!-- Remote Managed Nodes -->
         <router-link
-          v-for="node in nodesList"
+          v-for="{ node, quota, syncBadge, desiredBadge } in nodeDisplayRows"
           :key="node.id"
           :to="`/nodes/${node.id}`"
           class="block p-3 rounded-md bg-neutral-900/60 border border-border/70 hover:border-cyan-500/40 hover:bg-neutral-900 transition-colors space-y-2"
@@ -261,8 +261,8 @@
                 #{{ node.id }}
               </span>
             </div>
-            <Badge :variant="getSyncBadge(node).variant" class="text-[10px] shrink-0">
-              {{ getSyncBadge(node).label }}
+            <Badge :variant="syncBadge.variant" class="text-[10px] shrink-0">
+              {{ syncBadge.label }}
             </Badge>
           </div>
 
@@ -276,7 +276,7 @@
                 v-else-if="node.desiredState !== 'active'"
                 :class="node.desiredState === 'circuit_broken' ? 'text-rose-400' : 'text-amber-400'"
               >
-                {{ getDesiredStateBadge(node.desiredState).label }}
+                {{ desiredBadge.label }}
               </span>
               <span v-else :class="node.online ? 'text-emerald-400' : 'text-neutral-500'">
                 {{ node.online ? '在线' : '离线' }}
@@ -284,27 +284,27 @@
             </span>
           </div>
 
-          <div v-if="getNodeQuotaStats(node).hasLimit" class="space-y-1 font-mono text-[10px]">
+          <div v-if="quota.hasLimit" class="space-y-1 font-mono text-[10px]">
             <div class="flex items-center justify-between gap-1 text-neutral-300">
               <span class="truncate">
-                周期 {{ formatBytes(getNodeQuotaStats(node).usedBytes) }} /
-                {{ formatBytes(getNodeQuotaStats(node).limitBytes) }}
+                周期 {{ formatBytes(quota.usedBytes) }} /
+                {{ formatBytes(quota.limitBytes) }}
               </span>
-              <span :class="['font-semibold shrink-0', getNodeQuotaStats(node).textClass]">
-                {{ getNodeQuotaStats(node).displayPct }}%
+              <span :class="['font-semibold shrink-0', quota.textClass]">
+                {{ quota.displayPct }}%
               </span>
             </div>
             <div class="w-full h-1.5 rounded-full bg-neutral-800 overflow-hidden">
               <div
-                :class="['h-full rounded-full transition-all', getNodeQuotaStats(node).barClass]"
-                :style="{ width: `${getNodeQuotaStats(node).barWidth}%` }"
+                :class="['h-full rounded-full transition-all', quota.barClass]"
+                :style="{ width: `${quota.barWidth}%` }"
               />
             </div>
           </div>
           <div v-else class="space-y-1 font-mono text-[10px]">
             <div class="flex items-center justify-between text-neutral-300">
               <span>周期已用</span>
-              <span>{{ formatBytes(getNodeQuotaStats(node).usedBytes) }} · 不限</span>
+              <span>{{ formatBytes(quota.usedBytes) }} · 不限</span>
             </div>
             <div class="text-muted-foreground flex items-center justify-between">
               <span>↑ {{ formatBytes(node.xrayUpBytes || 0) }}</span>
@@ -523,30 +523,27 @@ import api from '../api'
 import { getRealityStatus, type RealitySummaryStatus } from '../api/reality'
 import { getNodeSyncStatus, type NodeItem } from '../api/nodes'
 import { useActiveNode } from '../composables/useActiveNode'
+import { useMasterDashboard } from '../composables/useMasterDashboard'
 import { getDesiredStateBadge, getNodeQuotaStats } from './nodes/composables/useNodes'
 
 const { nodesList, loadNodes, refreshNodesNow, startListPolling, stopListPolling } = useActiveNode()
+const {
+  masterDashboard: dashboard,
+  masterLoading: refreshing,
+  masterInboundCount,
+  masterUpBytes: masterTrafficUp,
+  masterDownBytes: masterTrafficDown,
+  fetchMasterDashboard,
+} = useMasterDashboard()
 
-const dashboard = ref<any>(null)
-const refreshing = ref(false)
+const REALITY_REFRESH_INTERVAL_MS = 60_000
+
 const restarting = ref(false)
 const realitySummary = ref<RealitySummaryStatus | null>(null)
 let timer: ReturnType<typeof setInterval> | null = null
 let dashboardPollInFlight = false
-
-const masterInbounds = computed<any[]>(() =>
-  (dashboard.value?.inbounds || []).filter((ib: any) => Number(ib.nodeId || 0) === 0)
-)
-
-const masterInboundCount = computed(() => masterInbounds.value.length)
-
-const masterTrafficUp = computed(() =>
-  masterInbounds.value.reduce((sum, ib) => sum + Number(ib.upBytes || 0), 0)
-)
-
-const masterTrafficDown = computed(() =>
-  masterInbounds.value.reduce((sum, ib) => sum + Number(ib.downBytes || 0), 0)
-)
+let lastRealityFetchAt = 0
+let isUnmounted = false
 
 const onlineNodesCount = computed(() => {
   const masterOnline = dashboard.value?.metrics?.xrayRunning ? 1 : 0
@@ -561,6 +558,15 @@ const getSyncBadge = (node: NodeItem) => {
   return { label: '待同步', variant: 'warning' as const }
 }
 
+const nodeDisplayRows = computed(() =>
+  nodesList.value.map((node) => ({
+    node,
+    quota: getNodeQuotaStats(node),
+    syncBadge: getSyncBadge(node),
+    desiredBadge: getDesiredStateBadge(node.desiredState),
+  }))
+)
+
 const realityAlertCount = computed(() => {
   if (!realitySummary.value) return 0
   return (realitySummary.value.errorCount || 0) + (realitySummary.value.warningCount || 0)
@@ -569,6 +575,8 @@ const realityAlertCount = computed(() => {
 const fetchRealityAlerts = async () => {
   try {
     const rawRes: any = await getRealityStatus()
+    if (isUnmounted) return
+    lastRealityFetchAt = Date.now()
     realitySummary.value =
       rawRes?.data && typeof rawRes.data === 'object' && rawRes.data.totalChecked !== undefined
         ? rawRes.data
@@ -578,27 +586,33 @@ const fetchRealityAlerts = async () => {
   }
 }
 
-const fetchData = async () => {
-  refreshing.value = true
-  try {
-    dashboard.value = await api.get('/dashboard')
-    await fetchRealityAlerts()
-  } catch (err) {
-    console.error(err)
-  } finally {
-    refreshing.value = false
-  }
+const fetchData = async (options?: { includeReality?: boolean; showLoading?: boolean }) => {
+  const includeReality = options?.includeReality ?? true
+  const showLoading = options?.showLoading ?? true
+  await Promise.all([
+    fetchMasterDashboard({
+      silent: !showLoading,
+      onError: (err) => {
+        if (!isUnmounted) {
+          console.error(err)
+        }
+      },
+    }),
+    includeReality ? fetchRealityAlerts() : Promise.resolve(),
+  ])
 }
 
 const refreshAll = async () => {
-  await Promise.all([fetchData(), refreshNodesNow()])
+  await Promise.all([fetchData({ includeReality: true, showLoading: true }), refreshNodesNow()])
 }
 
-const pollDashboard = async () => {
+const pollDashboard = async (forceReality = false) => {
   if (dashboardPollInFlight || refreshing.value) return
   dashboardPollInFlight = true
   try {
-    await fetchData()
+    const shouldRefreshReality =
+      forceReality || Date.now() - lastRealityFetchAt >= REALITY_REFRESH_INTERVAL_MS
+    await fetchData({ includeReality: shouldRefreshReality, showLoading: false })
   } finally {
     dashboardPollInFlight = false
   }
@@ -637,9 +651,11 @@ const handleVisibilityChange = () => {
       timer = null
     }
   } else {
-    pollDashboard()
+    void pollDashboard(false)
     if (!timer) {
-      timer = setInterval(pollDashboard, 4000)
+      timer = setInterval(() => {
+        void pollDashboard(false)
+      }, 4000)
     }
   }
 }
@@ -647,12 +663,15 @@ const handleVisibilityChange = () => {
 onMounted(() => {
   void loadNodes()
   startListPolling()
-  pollDashboard()
-  timer = setInterval(pollDashboard, 4000)
+  void fetchData({ includeReality: true, showLoading: true })
+  timer = setInterval(() => {
+    void pollDashboard(false)
+  }, 4000)
   document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   stopListPolling()
   if (timer) {
     clearInterval(timer)

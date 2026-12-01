@@ -1623,3 +1623,210 @@ func TestRunner_ZeroUsers_RestartPreservesEmptyDesiredUsers(t *testing.T) {
 		t.Fatalf("expected 0-user desired state to purge zombie after agent restart, got %d remaining", remaining)
 	}
 }
+
+func TestRunner_SteadyStateZeroDiskWritesAndAckThrottling(t *testing.T) {
+	cfgV1 := `{"inbounds":[{"tag":"api","protocol":"dokodemo-door"},{"tag":"vless-1","protocol":"vless","settings":{"clients":[{"id":"u1","email":"alice@example.com"}]}}]}`
+	cfgV2 := `{"inbounds":[{"tag":"api","protocol":"dokodemo-door"},{"tag":"vless-1","protocol":"vless","settings":{"clients":[{"id":"u1","email":"alice@example.com"},{"id":"u2","email":"bob@example.com"}]}}]}`
+
+	var mu sync.Mutex
+	curConfigHash := "cfg-v1"
+	curUsersHash := "usr-v1"
+	curConfigJSON := cfgV1
+	curFullHash := sha256HexForTest(cfgV1)
+	curUsers := []RemoteUser{
+		{InboundTag: "vless-1", Protocol: "vless", Email: "alice@example.com", UUID: "u1"},
+	}
+	policy := QuotaPolicy{
+		TrafficLimitBytes: 10000,
+		BreakThresholdPct: 95,
+		CountMode:         TrafficCountModeBoth,
+		Multiplier:        1.0,
+		CycleUsedBytes:    100,
+		CycleMonth:        202612,
+	}
+	var allReqs []SyncRequest
+	var ackCount int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req SyncRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		allReqs = append(allReqs, req)
+		isAck := req.HostMetrics == nil && req.TrafficBatch == nil
+		if isAck {
+			ackCount++
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(SyncResponse{
+				OK:              true,
+				DesiredState:    DesiredStateActive,
+				SyncIntervalSec: 60,
+				ConfigHash:      curConfigHash,
+				UsersHash:       curUsersHash,
+				ConfigUnchanged: true,
+				UsersUnchanged:  true,
+			})
+			return
+		}
+
+		configUnchanged := req.ConfigHash != "" && req.ConfigHash == curConfigHash
+		usersUnchanged := req.UsersHash != "" && req.UsersHash == curUsersHash
+		diskStale := req.DiskConfigHash != "" && req.DiskConfigHash != curFullHash
+
+		resp := SyncResponse{
+			OK:              true,
+			DesiredState:    DesiredStateActive,
+			SyncIntervalSec: 60,
+			ConfigHash:      curConfigHash,
+			UsersHash:       curUsersHash,
+			ConfigUnchanged: configUnchanged,
+			UsersUnchanged:  usersUnchanged,
+			QuotaPolicy:     &policy,
+		}
+		if !configUnchanged || diskStale {
+			resp.ConfigJSON = curConfigJSON
+		}
+		if !usersUnchanged {
+			resp.Users = curUsers
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	spoolDir := filepath.Join(dir, "spool")
+	ctrl := newStatefulRuntimeCtrl()
+	cmdRunner := &fakeCommandRunner{
+		fn: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "systemctl" {
+				if raw, err := os.ReadFile(cfgPath); err == nil {
+					ctrl.seedFromDiskConfig(string(raw))
+				}
+			}
+			return []byte("ok"), nil
+		},
+	}
+
+	client, _ := NewClient(srv.URL, "tok", srv.Client())
+	spool, _ := NewSpool(spoolDir)
+	quotaStore, err := NewQuotaStore(spoolDir)
+	if err != nil {
+		t.Fatalf("NewQuotaStore: %v", err)
+	}
+	cfgMgr, _ := NewConfigManager(ConfigManagerConfig{
+		ConfigPath:    cfgPath,
+		ProbeTimeout:  200 * time.Millisecond,
+		ProbeInterval: 10 * time.Millisecond,
+	}, cmdRunner, &fakeHealthProber{})
+	userSync, _ := NewUserSyncer(ctrl)
+
+	runner, err := NewRunner(RunnerConfig{AgentVersion: "1.0.0"}, client, spool, cfgMgr, userSync, nil, NewMetricsCollector())
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	runner.WithQuotaStore(quotaStore)
+
+	// Step 1: Initial sync writes quota_state.json & sync_state.json and sends initial ACK.
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("step 1 SyncOnce: %v", err)
+	}
+	mu.Lock()
+	if ackCount != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 ACK after initial config apply, got %d", ackCount)
+	}
+	mu.Unlock()
+
+	quotaPath := filepath.Join(spoolDir, quotaStateFileName)
+	syncPath := filepath.Join(spoolDir, syncStateFileName)
+	past := time.Now().Add(-15 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(quotaPath, past, past); err != nil {
+		t.Fatalf("Chtimes quota: %v", err)
+	}
+	if err := os.Chtimes(syncPath, past, past); err != nil {
+		t.Fatalf("Chtimes sync: %v", err)
+	}
+
+	// Step 2: Steady state (no config/user/policy change) -> zero disk rewrites, zero ACKs.
+	for i := 0; i < 3; i++ {
+		if err := runner.SyncOnce(context.Background()); err != nil {
+			t.Fatalf("steady SyncOnce #%d: %v", i, err)
+		}
+	}
+	qInfo, _ := os.Stat(quotaPath)
+	sInfo, _ := os.Stat(syncPath)
+	if !qInfo.ModTime().Equal(past) {
+		t.Fatalf("expected steady-state SyncOnce NOT to rewrite quota_state.json, modTime=%v want=%v", qInfo.ModTime(), past)
+	}
+	if !sInfo.ModTime().Equal(past) {
+		t.Fatalf("expected steady-state SyncOnce NOT to rewrite sync_state.json, modTime=%v want=%v", sInfo.ModTime(), past)
+	}
+	mu.Lock()
+	if ackCount != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 0 extra ACKs in steady state (still 1), got %d", ackCount)
+	}
+	mu.Unlock()
+
+	// Step 3: Pure local runtime drift (alice dropped from runtime; hashes & disk unchanged) ->
+	// runtime repaired via gRPC, zero disk rewrites, and NO redundant ACK sent!
+	ctrl.mu.Lock()
+	delete(ctrl.usersByTag["vless-1"], "alice@example.com")
+	ctrl.mu.Unlock()
+
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("drift-repair SyncOnce: %v", err)
+	}
+	ctrl.mu.Lock()
+	_, aliceRestored := ctrl.usersByTag["vless-1"]["alice@example.com"]
+	ctrl.mu.Unlock()
+	if !aliceRestored {
+		t.Fatalf("expected pure drift repair to restore alice@example.com")
+	}
+	qInfo, _ = os.Stat(quotaPath)
+	sInfo, _ = os.Stat(syncPath)
+	if !qInfo.ModTime().Equal(past) || !sInfo.ModTime().Equal(past) {
+		t.Fatalf("expected pure drift repair NOT to rewrite quota/sync state files")
+	}
+	mu.Lock()
+	if ackCount != 1 {
+		mu.Unlock()
+		t.Fatalf("expected pure local drift repair to skip redundant ACK (still 1), got %d", ackCount)
+	}
+	mu.Unlock()
+
+	// Step 4: New UsersHash + ConfigJSON persist -> MUST update sync_state.json and MUST send confirmation ACK!
+	mu.Lock()
+	curUsersHash = "usr-v2"
+	curConfigJSON = cfgV2
+	curFullHash = sha256HexForTest(cfgV2)
+	curUsers = []RemoteUser{
+		{InboundTag: "vless-1", Protocol: "vless", Email: "alice@example.com", UUID: "u1"},
+		{InboundTag: "vless-1", Protocol: "vless", Email: "bob@example.com", UUID: "u2"},
+	}
+	mu.Unlock()
+
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("user-update SyncOnce: %v", err)
+	}
+	sInfoAfter, _ := os.Stat(syncPath)
+	if sInfoAfter.ModTime().Equal(past) {
+		t.Fatalf("expected sync_state.json updated when UsersHash/FullConfigHash changed")
+	}
+	mu.Lock()
+	if ackCount != 2 {
+		mu.Unlock()
+		t.Fatalf("expected confirmation ACK on new UsersHash/persisted config (want 2), got %d", ackCount)
+	}
+	lastAck := allReqs[len(allReqs)-1]
+	if lastAck.UsersHash != "usr-v2" || lastAck.DiskConfigHash != curFullHash {
+		mu.Unlock()
+		t.Fatalf("unexpected confirmation ACK payload: %+v", lastAck)
+	}
+	mu.Unlock()
+}

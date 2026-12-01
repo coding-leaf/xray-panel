@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -38,7 +39,7 @@ func NewClient(masterURL, token string, httpClient *http.Client) (*Client, error
 		return nil, errors.New("agent token is required")
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+		httpClient = newDefaultHTTPClient()
 	}
 	return &Client{
 		baseURL:    base,
@@ -46,6 +47,27 @@ func NewClient(masterURL, token string, httpClient *http.Client) (*Client, error
 		token:      tok,
 		httpClient: httpClient,
 	}, nil
+}
+
+func newDefaultHTTPClient() *http.Client {
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		DisableCompression:    false,
+	}
+	return &http.Client{
+		Timeout:   defaultHTTPTimeout,
+		Transport: transport,
+	}
 }
 
 // Sync posts a heartbeat and optional traffic batch to Master and decodes the SyncResponse.

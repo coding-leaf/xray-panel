@@ -11,11 +11,27 @@ import (
 )
 
 type GormTrafficLogRepository struct {
-	db *gorm.DB
+	db     *gorm.DB
+	readDB *gorm.DB
 }
 
 func NewGormTrafficLogRepository(db *gorm.DB) *GormTrafficLogRepository {
-	return &GormTrafficLogRepository{db: db}
+	return &GormTrafficLogRepository{db: db, readDB: db}
+}
+
+// WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
+func (r *GormTrafficLogRepository) WithReadDB(readDB *gorm.DB) *GormTrafficLogRepository {
+	if readDB != nil {
+		r.readDB = readDB
+	}
+	return r
+}
+
+func (r *GormTrafficLogRepository) reader() *gorm.DB {
+	if r.readDB != nil {
+		return r.readDB
+	}
+	return r.db
 }
 
 func trafficLogOnConflictClause() clause.OnConflict {
@@ -52,7 +68,7 @@ func (r *GormTrafficLogRepository) GetHistoryByUserID(ctx context.Context, userI
 		days = 30
 	}
 	var logs []domain.TrafficLog
-	err := r.db.WithContext(ctx).
+	err := r.reader().WithContext(ctx).
 		Where("user_id = ? OR user_email = (SELECT email FROM users WHERE id = ?)", userID, userID).
 		Order("date DESC").
 		Limit(days).
@@ -65,7 +81,7 @@ func (r *GormTrafficLogRepository) GetHistoryByEmail(ctx context.Context, email 
 		days = 30
 	}
 	var logs []domain.TrafficLog
-	err := r.db.WithContext(ctx).
+	err := r.reader().WithContext(ctx).
 		Where("user_email = ?", email).
 		Order("date DESC").
 		Limit(days).

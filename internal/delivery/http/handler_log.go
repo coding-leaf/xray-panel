@@ -1,6 +1,8 @@
 package http
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -76,7 +78,12 @@ func (h *LogHandler) GetLogs(c *gin.Context) {
 
 	resp, err := h.logSvc.GetRecentLogs(c.Request.Context(), logType, lines, filter)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		if errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log path"})
+			return
+		}
+		slog.Error("failed to get recent logs", slog.String("type", logType), slog.Any("error", err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read logs"})
 		return
 	}
 
@@ -88,7 +95,12 @@ func (h *LogHandler) ClearLogs(c *gin.Context) {
 	logType := c.DefaultQuery("type", "access")
 
 	if err := h.logSvc.ClearLogs(c.Request.Context(), logType); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		if errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log path"})
+			return
+		}
+		slog.Error("failed to clear logs", slog.String("type", logType), slog.Any("error", err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to clear logs"})
 		return
 	}
 

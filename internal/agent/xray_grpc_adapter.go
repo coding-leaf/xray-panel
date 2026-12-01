@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"panel/internal/adapter/xray"
 	"panel/internal/domain"
+	"panel/internal/xrayrpc"
 )
 
 // TrafficCollector queries local Xray traffic counters and returns a non-empty delta batch.
@@ -16,14 +16,14 @@ type TrafficCollector interface {
 	CollectTrafficStats(ctx context.Context) (*TrafficBatch, error)
 }
 
-// XrayGRPCAdapter adapts internal/adapter/xray.GRPCClient to the narrow interfaces
+// XrayGRPCAdapter adapts internal/xrayrpc.GRPCClient to the narrow interfaces
 // required by ConfigManager, UserSyncer, and Runner.
 type XrayGRPCAdapter struct {
-	client *xray.GRPCClient
+	client *xrayrpc.GRPCClient
 }
 
-// NewXrayGRPCAdapter wraps a *xray.GRPCClient.
-func NewXrayGRPCAdapter(client *xray.GRPCClient) (*XrayGRPCAdapter, error) {
+// NewXrayGRPCAdapter wraps a *xrayrpc.GRPCClient.
+func NewXrayGRPCAdapter(client *xrayrpc.GRPCClient) (*XrayGRPCAdapter, error) {
 	if client == nil {
 		return nil, errors.New("xray grpc client is required")
 	}

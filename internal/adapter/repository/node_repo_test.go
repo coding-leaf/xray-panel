@@ -864,3 +864,232 @@ func TestNodeRepo_DeleteCascade_ExactTagCleanupAndAtomicity(t *testing.T) {
 		t.Fatalf("expected ErrNotFound deleting missing node, got %v", err)
 	}
 }
+
+func TestNodeRepo_ApplyNodeTrafficBatch_BlocksUnauthorizedCrossNodeUsers(t *testing.T) {
+	nodeRepo, userRepo, inboundRepo, trafficRepo := setupNodeTestRepos(t)
+	ctx := context.Background()
+
+	node1 := &domain.Node{Name: "Node 1", Host: "127.0.0.1", TokenHash: "aaaa111111111111111111111111111111111111111111111111111111111111", Enabled: true, DesiredState: domain.NodeStateActive}
+	node2 := &domain.Node{Name: "Node 2", Host: "127.0.0.2", TokenHash: "bbbb222222222222222222222222222222222222222222222222222222222222", Enabled: true, DesiredState: domain.NodeStateActive}
+	if err := nodeRepo.Create(ctx, node1); err != nil {
+		t.Fatalf("create node1: %v", err)
+	}
+	if err := nodeRepo.Create(ctx, node2); err != nil {
+		t.Fatalf("create node2: %v", err)
+	}
+
+	if err := inboundRepo.Create(ctx, &domain.Inbound{NodeID: node1.ID, Tag: "n1-enabled", Port: 443, Protocol: "vless", Enabled: true}); err != nil {
+		t.Fatalf("create n1-enabled: %v", err)
+	}
+	n1Disabled := &domain.Inbound{NodeID: node1.ID, Tag: "n1-disabled", Port: 444, Protocol: "vless", Enabled: false}
+	if err := inboundRepo.Create(ctx, n1Disabled); err != nil {
+		t.Fatalf("create n1-disabled: %v", err)
+	}
+	n1Disabled.Enabled = false
+	if err := inboundRepo.Update(ctx, n1Disabled); err != nil {
+		t.Fatalf("disable n1-disabled: %v", err)
+	}
+	if err := inboundRepo.Create(ctx, &domain.Inbound{NodeID: node2.ID, Tag: "n2-enabled", Port: 445, Protocol: "vless", Enabled: true}); err != nil {
+		t.Fatalf("create n2-enabled: %v", err)
+	}
+
+	alice := &domain.User{UUID: "11111111-0000-0000-0000-000000000001", Email: "alice@node1.test", SubToken: "sub-a1", InboundTags: "n1-enabled", Enabled: true}
+	bob := &domain.User{UUID: "11111111-0000-0000-0000-000000000002", Email: "bob@node2.test", SubToken: "sub-b2", InboundTags: "n2-enabled", Enabled: true}
+	charlie := &domain.User{UUID: "11111111-0000-0000-0000-000000000003", Email: "charlie@disabled.test", SubToken: "sub-c3", InboundTags: "n1-disabled", Enabled: true}
+	for _, u := range []*domain.User{alice, bob, charlie} {
+		if err := userRepo.Create(ctx, u); err != nil {
+			t.Fatalf("create user %s: %v", u.Email, err)
+		}
+	}
+
+	batch := &domain.AgentTrafficBatch{
+		BatchID: "cross-node-auth-1",
+		Users: []domain.AgentUserTrafficDelta{
+			{Email: alice.Email, UpBytes: 100, DownBytes: 200},
+			{Email: bob.Email, UpBytes: 9999, DownBytes: 9999},
+			{Email: charlie.Email, UpBytes: 5000, DownBytes: 5000},
+			{Email: "ghost@unknown.test", UpBytes: 777, DownBytes: 888},
+		},
+		Inbounds: []domain.AgentInboundTrafficDelta{
+			{Tag: "n1-enabled", UpBytes: 100, DownBytes: 200},
+		},
+	}
+
+	applied, affected, err := nodeRepo.ApplyNodeTrafficBatch(ctx, node1.ID, batch, "2026-12-01")
+	if err != nil {
+		t.Fatalf("ApplyNodeTrafficBatch failed: %v", err)
+	}
+	if !applied {
+		t.Fatalf("expected applied=true")
+	}
+	if len(affected) != 1 || affected[0].Email != alice.Email {
+		t.Fatalf("expected only alice affected, got %+v", affected)
+	}
+
+	aliceAfter, _ := userRepo.GetByEmail(ctx, alice.Email)
+	if aliceAfter.UpBytes != 100 || aliceAfter.DownBytes != 200 {
+		t.Fatalf("expected alice 100/200, got %d/%d", aliceAfter.UpBytes, aliceAfter.DownBytes)
+	}
+	bobAfter, _ := userRepo.GetByEmail(ctx, bob.Email)
+	if bobAfter.UpBytes != 0 || bobAfter.DownBytes != 0 {
+		t.Fatalf("cross-node user bob must NOT be charged by node1, got %d/%d", bobAfter.UpBytes, bobAfter.DownBytes)
+	}
+	charlieAfter, _ := userRepo.GetByEmail(ctx, charlie.Email)
+	if charlieAfter.UpBytes != 0 || charlieAfter.DownBytes != 0 {
+		t.Fatalf("disabled-inbound user charlie must NOT be charged, got %d/%d", charlieAfter.UpBytes, charlieAfter.DownBytes)
+	}
+	if logs, err := trafficRepo.GetHistoryByEmail(ctx, bob.Email, 7); err != nil || len(logs) != 0 {
+		t.Fatalf("expected 0 traffic logs for unauthorized bob, got %+v err=%v", logs, err)
+	}
+}
+
+func TestNodeRepo_ApplyNodeTrafficBatch_MultiBatchChunkedUpdates(t *testing.T) {
+	nodeRepo, userRepo, inboundRepo, _ := setupNodeTestRepos(t)
+	ctx := context.Background()
+
+	node := &domain.Node{Name: "Batch Node", Host: "127.0.0.3", TokenHash: "cccc333333333333333333333333333333333333333333333333333333333333", Enabled: true, DesiredState: domain.NodeStateActive}
+	if err := nodeRepo.Create(ctx, node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+
+	const total = 250
+	userDeltas := make([]domain.AgentUserTrafficDelta, 0, total+1)
+	inboundDeltas := make([]domain.AgentInboundTrafficDelta, 0, total+1)
+	for i := 0; i < total; i++ {
+		tag := fmt.Sprintf("in-%03d", i)
+		if err := inboundRepo.Create(ctx, &domain.Inbound{NodeID: node.ID, Tag: tag, Port: 20000 + i, Protocol: "vless", Enabled: true}); err != nil {
+			t.Fatalf("create inbound %d: %v", i, err)
+		}
+		email := fmt.Sprintf("u-%03d@batch.test", i)
+		if err := userRepo.Create(ctx, &domain.User{
+			UUID: fmt.Sprintf("22222222-0000-0000-0000-%012d", i), Email: email, SubToken: fmt.Sprintf("sub-b-%03d", i), InboundTags: tag, Enabled: true,
+		}); err != nil {
+			t.Fatalf("create user %d: %v", i, err)
+		}
+		userDeltas = append(userDeltas, domain.AgentUserTrafficDelta{Email: email, UpBytes: int64(i + 1), DownBytes: int64(2 * (i + 1))})
+		inboundDeltas = append(inboundDeltas, domain.AgentInboundTrafficDelta{Tag: tag, UpBytes: int64(i + 1), DownBytes: int64(2 * (i + 1))})
+	}
+	// Duplicate delta in same batch for item 0 to test pre-merge
+	userDeltas = append(userDeltas, domain.AgentUserTrafficDelta{Email: "u-000@batch.test", UpBytes: 10, DownBytes: 20})
+	inboundDeltas = append(inboundDeltas, domain.AgentInboundTrafficDelta{Tag: "in-000", UpBytes: 10, DownBytes: 20})
+
+	applied, affected, err := nodeRepo.ApplyNodeTrafficBatch(ctx, node.ID, &domain.AgentTrafficBatch{
+		BatchID:  "chunked-250",
+		Users:    userDeltas,
+		Inbounds: inboundDeltas,
+	}, "2026-12-01")
+	if err != nil || !applied {
+		t.Fatalf("ApplyNodeTrafficBatch failed: applied=%v err=%v", applied, err)
+	}
+	if len(affected) != total {
+		t.Fatalf("expected %d affected users, got %d", total, len(affected))
+	}
+	u0, _ := userRepo.GetByEmail(ctx, "u-000@batch.test")
+	if u0.UpBytes != 11 || u0.DownBytes != 22 {
+		t.Fatalf("expected u-000 11/22, got %d/%d", u0.UpBytes, u0.DownBytes)
+	}
+	u249, _ := userRepo.GetByEmail(ctx, "u-249@batch.test")
+	if u249.UpBytes != 250 || u249.DownBytes != 500 {
+		t.Fatalf("expected u-249 250/500, got %d/%d", u249.UpBytes, u249.DownBytes)
+	}
+	ib249, _ := inboundRepo.GetByTag(ctx, "in-249")
+	if ib249.UpBytes != 250 || ib249.DownBytes != 500 {
+		t.Fatalf("expected in-249 250/500, got %d/%d", ib249.UpBytes, ib249.DownBytes)
+	}
+}
+
+func TestNodeRepo_ListRecentDailyTrafficByNodes(t *testing.T) {
+	nodeRepo, _, _, _ := setupNodeTestRepos(t)
+	ctx := context.Background()
+
+	n1 := &domain.Node{Name: "N1", Host: "127.0.0.10", TokenHash: "1111000011110000111100001111000011110000111100001111000011110001", Enabled: true}
+	n2 := &domain.Node{Name: "N2", Host: "127.0.0.11", TokenHash: "1111000011110000111100001111000011110000111100001111000011110002", Enabled: true}
+	n3 := &domain.Node{Name: "N3", Host: "127.0.0.12", TokenHash: "1111000011110000111100001111000011110000111100001111000011110003", Enabled: true}
+	for _, n := range []*domain.Node{n1, n2, n3} {
+		if err := nodeRepo.Create(ctx, n); err != nil {
+			t.Fatalf("create node: %v", err)
+		}
+	}
+
+	dailies := []domain.NodeTrafficDaily{
+		{NodeID: n1.ID, Date: "2026-11-17", NicUpBytes: 10},
+		{NodeID: n1.ID, Date: "2026-11-18", NicUpBytes: 20},
+		{NodeID: n1.ID, Date: "2026-11-19", NicUpBytes: 30},
+		{NodeID: n2.ID, Date: "2026-11-18", NicDownBytes: 40},
+		{NodeID: n2.ID, Date: "2026-11-19", NicDownBytes: 50},
+		{NodeID: n3.ID, Date: "2026-11-19", NicUpBytes: 99},
+	}
+	for _, d := range dailies {
+		if err := nodeRepo.db.Create(&d).Error; err != nil {
+			t.Fatalf("seed daily: %v", err)
+		}
+	}
+
+	got, err := nodeRepo.ListRecentDailyTrafficByNodes(ctx, []uint{n1.ID, n2.ID, n1.ID}, 2)
+	if err != nil {
+		t.Fatalf("ListRecentDailyTrafficByNodes failed: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 node entries, got %d", len(got))
+	}
+	if len(got[n1.ID]) != 2 || got[n1.ID][0].Date != "2026-11-19" || got[n1.ID][1].Date != "2026-11-18" {
+		t.Fatalf("unexpected n1 dailies: %+v", got[n1.ID])
+	}
+	if len(got[n2.ID]) != 2 || got[n2.ID][0].Date != "2026-11-19" || got[n2.ID][1].Date != "2026-11-18" {
+		t.Fatalf("unexpected n2 dailies: %+v", got[n2.ID])
+	}
+	if _, exists := got[n3.ID]; exists {
+		t.Fatalf("unexpected n3 daily entry when n3 was not requested")
+	}
+}
+
+func TestNodeRepo_DeleteCascade_ChunkedUserTagCleanup(t *testing.T) {
+	nodeRepo, userRepo, inboundRepo, _ := setupNodeTestRepos(t)
+	ctx := context.Background()
+
+	node := &domain.Node{Name: "LargeCascade", Host: "127.0.0.20", TokenHash: "dddd444444444444444444444444444444444444444444444444444444444444", Enabled: true}
+	if err := nodeRepo.Create(ctx, node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	if err := inboundRepo.Create(ctx, &domain.Inbound{NodeID: node.ID, Tag: "edge-del", Port: 25000, Protocol: "vless", Enabled: true}); err != nil {
+		t.Fatalf("create remote inbound: %v", err)
+	}
+
+	const total = 220
+	for i := 0; i < total; i++ {
+		if err := userRepo.Create(ctx, &domain.User{
+			UUID:        fmt.Sprintf("33333333-0000-4000-8000-%012d", i+1),
+			Email:       fmt.Sprintf("cas-%03d@test.com", i),
+			SubToken:    fmt.Sprintf("cas-tok-%03d", i),
+			InboundTag:  "edge-del",
+			InboundTags: "edge-del,local-keep",
+			UpBytes:     777,
+			DownBytes:   888,
+			Enabled:     true,
+		}); err != nil {
+			t.Fatalf("create user %d: %v", i, err)
+		}
+	}
+
+	deletedTags, err := nodeRepo.DeleteCascade(ctx, node.ID)
+	if err != nil {
+		t.Fatalf("DeleteCascade failed: %v", err)
+	}
+	if len(deletedTags) != 1 || deletedTags[0] != "edge-del" {
+		t.Fatalf("unexpected deletedTags: %v", deletedTags)
+	}
+
+	for _, idx := range []int{0, 199, 219} {
+		u, err := userRepo.GetByEmail(ctx, fmt.Sprintf("cas-%03d@test.com", idx))
+		if err != nil {
+			t.Fatalf("GetByEmail %d failed: %v", idx, err)
+		}
+		if u.InboundTags != "local-keep" || u.InboundTag != "local-keep" {
+			t.Fatalf("user %d tags mismatch: got (%q, %q)", idx, u.InboundTags, u.InboundTag)
+		}
+		if u.UpBytes != 777 || u.DownBytes != 888 {
+			t.Fatalf("user %d traffic overwritten: %d/%d", idx, u.UpBytes, u.DownBytes)
+		}
+	}
+}
+

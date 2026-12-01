@@ -11,33 +11,26 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+
+	"panel/internal/domain"
 
 	"golang.org/x/net/http2"
 )
 
 // ProbeResult stores the network and TLS probing outcome for a Reality target.
-type ProbeResult struct {
-	TCPError      error
-	TLSVersion    uint16
-	CurveID       tls.CurveID
-	ALPN          string
-	Cert          *x509.Certificate
-	CertVerifyErr error
-	StatusCode    int
-	Location      string
-	Headers       http.Header
-	LatencyMs     int64
-}
+type ProbeResult = domain.RealityProbeResult
 
 // RealityProber defines the interface for probing a Reality destination.
-type RealityProber interface {
-	Probe(ctx context.Context, dest string, port int, serverName string) (*ProbeResult, error)
-}
+type RealityProber = domain.RealityProber
+
+var _ domain.RealityProber = (*DefaultRealityProber)(nil)
 
 // DefaultRealityProber implements RealityProber using Go's standard net and crypto/tls packages.
 type DefaultRealityProber struct {
-	DialTimeout time.Duration
+	DialTimeout  time.Duration
+	AllowPrivate bool
 }
 
 // NewDefaultRealityProber creates a DefaultRealityProber with a standard 3-second timeout.
@@ -66,7 +59,11 @@ func (p *DefaultRealityProber) Probe(ctx context.Context, dest string, port int,
 	}
 
 	// Parse host and port
-	targetHost := strings.TrimSpace(dest)
+	rawDest := strings.TrimSpace(dest)
+	if hasForbiddenProbeChars(rawDest) {
+		return nil, fmt.Errorf("invalid reality probe dest: contains forbidden whitespace or control characters")
+	}
+	targetHost := rawDest
 	targetPort := port
 	if h, pStr, err := net.SplitHostPort(targetHost); err == nil {
 		targetHost = h
@@ -74,19 +71,43 @@ func (p *DefaultRealityProber) Probe(ctx context.Context, dest string, port int,
 			targetPort = parsedPort
 		}
 	}
+	targetHost = strings.TrimSpace(targetHost)
+	if targetHost == "" || hasForbiddenProbeChars(targetHost) {
+		return nil, fmt.Errorf("invalid reality probe host")
+	}
 	if targetPort <= 0 {
 		targetPort = 443
 	}
 	addr := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
 
 	sni := strings.TrimSpace(serverName)
+	if hasForbiddenProbeChars(sni) {
+		return nil, fmt.Errorf("invalid reality probe serverName: contains forbidden whitespace or control characters")
+	}
 	if sni == "" {
-		sni = targetHost
+		sni = strings.Trim(targetHost, "[]")
 	}
 
 	start := time.Now()
 	dialer := &net.Dialer{
 		Timeout: timeout,
+	}
+	if !p.AllowPrivate {
+		dialer.Control = func(network, address string, _ syscall.RawConn) error {
+			h, _, err := net.SplitHostPort(address)
+			if err != nil {
+				h = address
+			}
+			cleanHost := strings.Trim(h, "[]")
+			if zoneIdx := strings.IndexByte(cleanHost, '%'); zoneIdx >= 0 {
+				cleanHost = cleanHost[:zoneIdx]
+			}
+			ip := net.ParseIP(cleanHost)
+			if isBlockedProbeIP(ip) {
+				return fmt.Errorf("reality probe target IP %s is blocked (non-public/private address)", cleanHost)
+			}
+			return nil
+		}
 	}
 
 	// 1. TCP connection
@@ -226,4 +247,32 @@ func probeHTTP1Headers(ctx context.Context, tlsConn *tls.Conn, sni string) (int,
 		_ = resp.Body.Close()
 	}()
 	return resp.StatusCode, resp.Header.Clone()
+}
+
+func hasForbiddenProbeChars(s string) bool {
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isBlockedProbeIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 0 {
+			return true
+		}
+		// 100.64.0.0/10 (CGNAT / shared address space)
+		if ip4[0] == 100 && ip4[1]&0xc0 == 64 {
+			return true
+		}
+	}
+	return false
 }

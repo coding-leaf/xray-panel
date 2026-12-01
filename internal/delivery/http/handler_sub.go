@@ -1,11 +1,14 @@
 package http
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"panel/internal/domain"
 	"panel/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -48,7 +51,20 @@ func (h *SubHandler) GetSubscription(c *gin.Context) {
 
 	payload, output, err := h.subSvc.ExportUserSubscription(c.Request.Context(), token, tagFilter, reqHost, format, routeFilters...)
 	if err != nil {
-		c.String(http.StatusForbidden, err.Error())
+		if errors.Is(err, domain.ErrSubscriptionToken) {
+			c.String(http.StatusForbidden, "invalid or missing subscription token")
+			return
+		}
+		if errors.Is(err, domain.ErrUserDisabled) {
+			c.String(http.StatusForbidden, "user is disabled")
+			return
+		}
+		if errors.Is(err, domain.ErrQuotaExceeded) {
+			c.String(http.StatusForbidden, "subscription quota exceeded or expired")
+			return
+		}
+		slog.ErrorContext(c.Request.Context(), "failed to export subscription", slog.Any("error", err))
+		c.String(http.StatusInternalServerError, "subscription temporarily unavailable")
 		return
 	}
 

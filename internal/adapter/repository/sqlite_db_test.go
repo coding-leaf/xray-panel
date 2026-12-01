@@ -2,11 +2,14 @@ package repository
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"panel/internal/domain"
@@ -303,4 +306,173 @@ func TestInitSQLite_PropagatesBcryptError(t *testing.T) {
 		}
 		t.Fatalf("expected InitSQLite to propagate bcrypt error for >72-byte password, got nil")
 	}
+}
+
+func TestInitSQLitePool_FileDualPoolAndConcurrentReads(t *testing.T) {
+	t.Setenv("PANEL_INIT_PASSWORD", "DualPool-Test-Pass-2026!")
+
+	dbPath := filepath.Join(t.TempDir(), "panel.db")
+	pool, err := InitSQLitePool(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLitePool failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("pool.Close failed: %v", err)
+		}
+	})
+
+	if pool.WriteDB == nil || pool.ReadDB == nil {
+		t.Fatalf("expected non-nil WriteDB and ReadDB")
+	}
+	if pool.ReadDB == pool.WriteDB {
+		t.Fatalf("expected file-backed SQLite pool to use distinct ReadDB and WriteDB")
+	}
+
+	writeSQL, err := pool.WriteDB.DB()
+	if err != nil {
+		t.Fatalf("WriteDB.DB() failed: %v", err)
+	}
+	readSQL, err := pool.ReadDB.DB()
+	if err != nil {
+		t.Fatalf("ReadDB.DB() failed: %v", err)
+	}
+	if got := writeSQL.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("expected WriteDB MaxOpenConnections=1, got %d", got)
+	}
+	if got := readSQL.Stats().MaxOpenConnections; got != sqliteReadPoolMaxConns {
+		t.Fatalf("expected ReadDB MaxOpenConnections=%d, got %d", sqliteReadPoolMaxConns, got)
+	}
+
+	var queryOnly int
+	if err := pool.ReadDB.Raw("PRAGMA query_only;").Scan(&queryOnly).Error; err != nil {
+		t.Fatalf("query_only check failed: %v", err)
+	}
+	if queryOnly != 1 {
+		t.Fatalf("expected ReadDB PRAGMA query_only=1, got %d", queryOnly)
+	}
+
+	// ReadDB must reject write operations.
+	if err := pool.ReadDB.Create(&domain.Setting{Key: "ro_test", Value: "1"}).Error; err == nil {
+		t.Fatalf("expected ReadDB write to fail due to read-only mode")
+	}
+
+	userRepo := NewUserRepository(pool.WriteDB).WithReadDB(pool.ReadDB)
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		if err := userRepo.Create(ctx, &domain.User{
+			UUID:     fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1),
+			Email:    fmt.Sprintf("pool-user-%d@test.com", i+1),
+			SubToken: fmt.Sprintf("pool-tok-%d", i+1),
+			Enabled:  true,
+		}); err != nil {
+			t.Fatalf("seed user %d failed: %v", i, err)
+		}
+	}
+
+	// Concurrent reads on ReadDB alongside writes on WriteDB under -race.
+	var wg sync.WaitGroup
+	for r := 0; r < 8; r++ {
+		wg.Add(1)
+		go func(rid int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				users, err := userRepo.ListAll(ctx)
+				if err != nil {
+					t.Errorf("reader %d ListAll failed: %v", rid, err)
+					return
+				}
+				if len(users) < 10 {
+					t.Errorf("reader %d expected >=10 users, got %d", rid, len(users))
+					return
+				}
+			}
+		}(r)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 10; j++ {
+			if err := userRepo.AddTraffic(ctx, "pool-user-1@test.com", 10, 20); err != nil {
+				t.Errorf("writer AddTraffic failed: %v", err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+func TestInitSQLitePool_MemorySinglePool(t *testing.T) {
+	t.Setenv("PANEL_INIT_PASSWORD", "MemoryPool-Test-Pass-2026!")
+
+	for _, dsn := range []string{":memory:", "file::memory:?cache=shared"} {
+		t.Run(dsn, func(t *testing.T) {
+			pool, err := InitSQLitePool(dsn)
+			if err != nil {
+				t.Fatalf("InitSQLitePool(%q) failed: %v", dsn, err)
+			}
+			if pool.ReadDB != pool.WriteDB {
+				t.Fatalf("expected ReadDB == WriteDB for memory SQLite %q", dsn)
+			}
+			raw, err := pool.WriteDB.DB()
+			if err != nil {
+				t.Fatalf("WriteDB.DB() failed: %v", err)
+			}
+			if got := raw.Stats().MaxOpenConnections; got != 1 {
+				t.Fatalf("expected single-pool MaxOpenConnections=1, got %d", got)
+			}
+			userRepo := NewUserRepository(pool.WriteDB).WithReadDB(pool.ReadDB)
+			if err := userRepo.Create(context.Background(), &domain.User{
+				UUID:     "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+				Email:    "mem@test.com",
+				SubToken: "mem-tok-1",
+				Enabled:  true,
+			}); err != nil {
+				t.Fatalf("create user failed: %v", err)
+			}
+			got, err := userRepo.GetByEmail(context.Background(), "mem@test.com")
+			if err != nil || got.Email != "mem@test.com" {
+				t.Fatalf("expected user visible on ReadDB, got=%+v err=%v", got, err)
+			}
+			if err := pool.Close(); err != nil {
+				t.Fatalf("pool.Close() failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestInitSQLite_CompositeIndexesCreated(t *testing.T) {
+	t.Setenv("PANEL_INIT_PASSWORD", "IndexCheck-Pass-2026!")
+
+	db, err := InitSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	raw, _ := db.DB()
+	t.Cleanup(func() { _ = raw.Close() })
+
+	assertCompositeIndex := func(table, indexName string, wantCols []string) {
+		t.Helper()
+		type idxCol struct {
+			SeqNo int    `gorm:"column:seqno"`
+			Cid   int    `gorm:"column:cid"`
+			Name  string `gorm:"column:name"`
+		}
+		var cols []idxCol
+		if err := db.Raw(fmt.Sprintf("PRAGMA index_info('%s')", indexName)).Scan(&cols).Error; err != nil {
+			t.Fatalf("PRAGMA index_info(%s) on %s failed: %v", indexName, table, err)
+		}
+		if len(cols) != len(wantCols) {
+			t.Fatalf("index %s on %s columns mismatch: got %+v, want %v", indexName, table, cols, wantCols)
+		}
+		for i, w := range wantCols {
+			if cols[i].Name != w {
+				t.Fatalf("index %s col[%d] = %q, want %q", indexName, i, cols[i].Name, w)
+			}
+		}
+	}
+
+	assertCompositeIndex("inbounds", "idx_inbounds_node_sort_id", []string{"node_id", "sort_order", "id"})
+	assertCompositeIndex("users", "idx_users_reset_day_month", []string{"reset_day", "last_reset_month"})
+	assertCompositeIndex("users", "idx_users_enabled_total_bytes", []string{"enabled", "total_bytes"})
 }

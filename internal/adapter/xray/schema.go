@@ -1,6 +1,10 @@
 package xray
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"panel/internal/xrayrpc"
+)
 
 // XrayConfigFile 代表 Xray-core 官方根配置
 type XrayConfigFile struct {
@@ -44,14 +48,7 @@ type XrayPolicySystem struct {
 	StatsOutboundDownlink bool `json:"statsOutboundDownlink,omitempty"`
 }
 
-type XrayClient struct {
-	ID       string `json:"id,omitempty"`       // VLESS / VMess UUID
-	Password string `json:"password,omitempty"` // Trojan / Shadowsocks
-	Method   string `json:"method,omitempty"`   // Shadowsocks cipher method
-	Email    string `json:"email,omitempty"`
-	Flow     string `json:"flow,omitempty"` // xtls-rprx-vision
-	Level    int    `json:"level,omitempty"`
-}
+type XrayClient = xrayrpc.XrayClient
 
 type XrayInboundSettings struct {
 	Clients    []XrayClient   `json:"clients,omitempty"`

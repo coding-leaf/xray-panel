@@ -1,0 +1,419 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"panel/internal/domain"
+	"panel/internal/pkg/crypto"
+)
+
+func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, error) {
+	s.mu.RLock()
+	list, err := s.inboundRepo.ListAll(ctx)
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+
+	needCoreStatus := false
+	for _, ib := range list {
+		if ib.NodeID == 0 && ib.Enabled && ib.Port > 0 && isPureUDPInbound(ib) {
+			needCoreStatus = true
+			break
+		}
+	}
+
+	coreRunning := false
+	if needCoreStatus {
+		coreRunning = s.isCoreRunning(ctx)
+	}
+
+	probeIndices := make([]int, 0, len(list))
+	for i := range list {
+		ib := &list[i]
+		if ib.SubExposed == nil {
+			v := true
+			ib.SubExposed = &v
+		}
+		ib.RealityPublicKey = deriveInboundRealityPublicKey(ib.StreamSettings)
+		if ib.NodeID != 0 {
+			ib.LatencyMs = 0
+			ib.IsAlive = false
+			continue
+		}
+		if !ib.Enabled || ib.Port <= 0 {
+			ib.LatencyMs = 0
+			ib.IsAlive = false
+			continue
+		}
+		if isPureUDPInbound(*ib) {
+			ib.LatencyMs = 0
+			ib.IsAlive = coreRunning
+			continue
+		}
+		probeIndices = append(probeIndices, i)
+	}
+
+	if len(probeIndices) > 0 {
+		const maxProbeWorkers = 16
+		workers := maxProbeWorkers
+		if len(probeIndices) < workers {
+			workers = len(probeIndices)
+		}
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for {
+					pos := int(next.Add(1) - 1)
+					if pos >= len(probeIndices) {
+						return
+					}
+					if ctx.Err() != nil {
+						return
+					}
+					idx := probeIndices[pos]
+					list[idx].LatencyMs, list[idx].IsAlive = probeInboundPort(ctx, list[idx].Listen, list[idx].Port)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	return list, nil
+}
+
+func deriveInboundRealityPublicKey(streamSettingsJSON string) string {
+	trimmed := strings.TrimSpace(streamSettingsJSON)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return ""
+	}
+	var stream struct {
+		Security        string `json:"security"`
+		RealitySettings *struct {
+			PrivateKey string `json:"privateKey"`
+			PublicKey  string `json:"publicKey"`
+		} `json:"realitySettings"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &stream); err != nil {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(stream.Security), "reality") || stream.RealitySettings == nil {
+		return ""
+	}
+	if priv := strings.TrimSpace(stream.RealitySettings.PrivateKey); priv != "" {
+		return crypto.DerivePublicKeyFromPrivate(priv)
+	}
+	return strings.TrimSpace(stream.RealitySettings.PublicKey)
+}
+
+func (s *ConfigService) isCoreRunning(ctx context.Context) bool {
+	if s.supervisor == nil {
+		return true
+	}
+	st, err := s.supervisor.GetStatus(ctx)
+	if err != nil {
+		slog.Warn("Failed to query core status for UDP inbound check", slog.String("error", err.Error()))
+		return false
+	}
+	return st.Active
+}
+
+func isPureUDPInbound(ib domain.Inbound) bool {
+	proto := strings.ToLower(strings.TrimSpace(ib.Protocol))
+	if proto == "hysteria2" || proto == "hy2" {
+		return true
+	}
+	if proto != "dokodemo-door" {
+		return false
+	}
+	var settings struct {
+		Network string `json:"network"`
+	}
+	if ib.SettingsJSON != "" {
+		if err := json.Unmarshal([]byte(ib.SettingsJSON), &settings); err == nil {
+			if netVal := strings.TrimSpace(settings.Network); netVal != "" {
+				return isPureUDPNetwork(netVal)
+			}
+		}
+	}
+	var stream struct {
+		Network string `json:"network"`
+	}
+	if ib.StreamSettings != "" {
+		if err := json.Unmarshal([]byte(ib.StreamSettings), &stream); err == nil {
+			if netVal := strings.TrimSpace(stream.Network); netVal != "" {
+				return isPureUDPNetwork(netVal)
+			}
+		}
+	}
+	return false
+}
+
+func isPureUDPNetwork(network string) bool {
+	hasUDP := false
+	for _, part := range strings.Split(strings.ToLower(network), ",") {
+		switch strings.TrimSpace(part) {
+		case "tcp":
+			return false
+		case "udp":
+			hasUDP = true
+		}
+	}
+	return hasUDP
+}
+
+func probeInboundPort(ctx context.Context, listen string, port int) (int64, bool) {
+	if port <= 0 {
+		return 0, false
+	}
+	host := strings.TrimSpace(listen)
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::", "[::]":
+		host = "::1"
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	start := time.Now()
+	dialer := net.Dialer{Timeout: 200 * time.Millisecond}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return 0, false
+	}
+	_ = conn.Close()
+	elapsed := time.Since(start).Milliseconds()
+	if elapsed == 0 {
+		elapsed = 1
+	}
+	return elapsed, true
+}
+
+func (s *ConfigService) CreateInbound(ctx context.Context, inbound *domain.Inbound) error {
+	if inbound.Tag == "" {
+		return fmt.Errorf("%w: tag is required", domain.ErrInvalidInput)
+	}
+	if inbound.SubExposed == nil {
+		v := true
+		inbound.SubExposed = &v
+	}
+	if inbound.NodeID != 0 && s.nodeRepo != nil {
+		if _, err := s.nodeRepo.GetByID(ctx, inbound.NodeID); err != nil {
+			return fmt.Errorf("target node %d lookup failed: %w", inbound.NodeID, err)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.inboundRepo.Create(ctx, inbound); err != nil {
+		return err
+	}
+
+	if inbound.NodeID != 0 {
+		s.invalidateNodeCache(inbound.NodeID)
+		return nil
+	}
+	if err := s.recompileAndApplyLocked(ctx, fmt.Sprintf("创建入站节点 %s", inbound.Tag)); err != nil {
+		compCtx, cancel := createCompensatingContext(ctx, 15*time.Second)
+		defer cancel()
+		targetID := inbound.ID
+		if targetID == 0 {
+			if created, lookupErr := s.inboundRepo.GetByTag(compCtx, inbound.Tag); lookupErr == nil && created != nil {
+				targetID = created.ID
+			}
+		}
+		if targetID > 0 {
+			if rbErr := s.inboundRepo.Delete(compCtx, targetID); rbErr != nil {
+				slog.Error("compensation: failed to delete inbound in db after recompile failure",
+					slog.Uint64("inbound_id", uint64(targetID)),
+					slog.String("tag", inbound.Tag),
+					slog.Any("error", rbErr))
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *ConfigService) UpdateInbound(ctx context.Context, inbound *domain.Inbound) error {
+	if inbound.NodeID != 0 && s.nodeRepo != nil {
+		if _, err := s.nodeRepo.GetByID(ctx, inbound.NodeID); err != nil {
+			return fmt.Errorf("target node %d lookup failed: %w", inbound.NodeID, err)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var prevNodeID uint
+	hasPrev := false
+	var existing *domain.Inbound
+	var existingSnapshot *domain.Inbound
+	if inbound.ID > 0 {
+		if ex, err := s.inboundRepo.GetByID(ctx, inbound.ID); err == nil && ex != nil {
+			existing = ex
+			cp := *ex
+			if ex.SubExposed != nil {
+				subExp := *ex.SubExposed
+				cp.SubExposed = &subExp
+			}
+			existingSnapshot = &cp
+			prevNodeID = ex.NodeID
+			hasPrev = true
+		}
+	}
+	if inbound.SubExposed == nil {
+		v := true
+		if existing != nil && existing.SubExposed != nil {
+			v = *existing.SubExposed
+		}
+		inbound.SubExposed = &v
+	}
+
+	if err := s.inboundRepo.Update(ctx, inbound); err != nil {
+		return err
+	}
+
+	if hasPrev && prevNodeID != 0 {
+		s.invalidateNodeCache(prevNodeID)
+	}
+	if inbound.NodeID != 0 {
+		s.invalidateNodeCache(inbound.NodeID)
+	}
+
+	if inbound.NodeID == 0 || (hasPrev && prevNodeID == 0) {
+		if err := s.recompileAndApplyLocked(ctx, fmt.Sprintf("更新入站节点 %s", inbound.Tag)); err != nil {
+			if existingSnapshot != nil {
+				compCtx, cancel := createCompensatingContext(ctx, 15*time.Second)
+				defer cancel()
+				if rbErr := s.inboundRepo.Update(compCtx, existingSnapshot); rbErr != nil {
+					slog.Error("compensation: failed to rollback inbound in db after recompile failure",
+						slog.Uint64("inbound_id", uint64(existingSnapshot.ID)),
+						slog.String("tag", existingSnapshot.Tag),
+						slog.Any("error", rbErr))
+				}
+			}
+			if hasPrev && prevNodeID != 0 {
+				s.invalidateNodeCache(prevNodeID)
+			}
+			if inbound.NodeID != 0 {
+				s.invalidateNodeCache(inbound.NodeID)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *ConfigService) DeleteInbound(ctx context.Context, id uint) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	inbound, err := s.inboundRepo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	inboundSnapshot := *inbound
+	if inbound.SubExposed != nil {
+		subExp := *inbound.SubExposed
+		inboundSnapshot.SubExposed = &subExp
+	}
+
+	type userTagPatch struct {
+		orig         domain.User
+		newTags      string
+		newLegacyTag string
+	}
+	var affectedUsers []userTagPatch
+	if s.userRepo != nil && strings.TrimSpace(inbound.Tag) != "" {
+		users, listErr := s.userRepo.ListAll(ctx)
+		if listErr != nil {
+			return fmt.Errorf("list users before deleting inbound %q failed: %w", inbound.Tag, listErr)
+		}
+		deletedSet := map[string]struct{}{strings.TrimSpace(inbound.Tag): {}}
+		for _, u := range users {
+			newTags, newLegacyTag, changed := domain.FilterDeletedInboundTags(u.InboundTags, u.InboundTag, deletedSet)
+			if !changed {
+				continue
+			}
+			affectedUsers = append(affectedUsers, userTagPatch{
+				orig:         u,
+				newTags:      newTags,
+				newLegacyTag: newLegacyTag,
+			})
+		}
+	}
+
+	if err := s.inboundRepo.Delete(ctx, id); err != nil {
+		return err
+	}
+
+	var updatedSnapshots []domain.User
+	if len(affectedUsers) > 0 {
+		for _, patch := range affectedUsers {
+			updated := patch.orig
+			updated.InboundTags = patch.newTags
+			updated.InboundTag = patch.newLegacyTag
+			updated.UpdatedAt = time.Now()
+			if err := s.userRepo.Update(ctx, &updated); err != nil {
+				compCtx, cancel := createCompensatingContext(ctx, 15*time.Second)
+				defer cancel()
+				for _, prevUser := range updatedSnapshots {
+					if rbErr := s.userRepo.Update(compCtx, &prevUser); rbErr != nil {
+						slog.Error("compensation: failed to restore user inbound tags after user update failure",
+							slog.Uint64("user_id", uint64(prevUser.ID)),
+							slog.Any("error", rbErr))
+					}
+				}
+				if rbErr := s.inboundRepo.Create(compCtx, &inboundSnapshot); rbErr != nil {
+					slog.Error("compensation: failed to restore deleted inbound after user update failure",
+						slog.Uint64("inbound_id", uint64(inboundSnapshot.ID)),
+						slog.String("tag", inboundSnapshot.Tag),
+						slog.Any("error", rbErr))
+				}
+				return fmt.Errorf("cleanup user %d inbound tags for %q failed: %w", patch.orig.ID, inbound.Tag, err)
+			}
+			updatedSnapshots = append(updatedSnapshots, patch.orig)
+		}
+	}
+
+	if inbound.NodeID != 0 {
+		s.invalidateNodeCache(inbound.NodeID)
+		return nil
+	}
+	if err := s.recompileAndApplyLocked(ctx, fmt.Sprintf("删除入站节点 %s", inbound.Tag)); err != nil {
+		compCtx, cancel := createCompensatingContext(ctx, 15*time.Second)
+		defer cancel()
+		if rbErr := s.inboundRepo.Create(compCtx, &inboundSnapshot); rbErr != nil {
+			slog.Error("compensation: failed to restore deleted inbound in db after recompile failure",
+				slog.Uint64("inbound_id", uint64(inboundSnapshot.ID)),
+				slog.String("tag", inboundSnapshot.Tag),
+				slog.Any("error", rbErr))
+		}
+		for _, prevUser := range updatedSnapshots {
+			if rbErr := s.userRepo.Update(compCtx, &prevUser); rbErr != nil {
+				slog.Error("compensation: failed to restore user inbound tags after delete inbound rollback",
+					slog.Uint64("user_id", uint64(prevUser.ID)),
+					slog.Any("error", rbErr))
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *ConfigService) SyncUserToFile(ctx context.Context, authorizedTags []string, user *domain.User, isDelete bool) error {
+	return s.SaveConfigQuietly(ctx, fmt.Sprintf("静默同步用户 %s 节点授权", user.Email))
+}

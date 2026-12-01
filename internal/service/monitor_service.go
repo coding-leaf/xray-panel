@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"panel/internal/domain"
 )
 
@@ -35,6 +37,8 @@ type MonitorService struct {
 	cachedData     *DashboardData
 	cacheExpiresAt time.Time
 	cacheTTL       time.Duration
+	cacheEpoch     uint64
+	sf             singleflight.Group
 }
 
 func NewMonitorService(
@@ -55,9 +59,11 @@ func NewMonitorService(
 // InvalidateCache 主动失效当前 Dashboard 快照缓存
 func (s *MonitorService) InvalidateCache() {
 	s.cacheMu.Lock()
-	defer s.cacheMu.Unlock()
+	s.cacheEpoch++
 	s.cachedData = nil
 	s.cacheExpiresAt = time.Time{}
+	s.cacheMu.Unlock()
+	s.sf.Forget("dashboard")
 }
 
 // SetCacheTTL 自定义 Dashboard 快照缓存有效时长 (默认 2 秒)
@@ -68,9 +74,13 @@ func (s *MonitorService) SetCacheTTL(ttl time.Duration) {
 }
 
 func (s *MonitorService) GetDashboardData(ctx context.Context) (*DashboardData, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	now := time.Now()
 
-	// 1. 快速读取锁检查缓存
+	// 1. 快速读锁检查缓存
 	s.cacheMu.RLock()
 	if s.cachedData != nil && now.Before(s.cacheExpiresAt) {
 		res := *s.cachedData
@@ -79,71 +89,114 @@ func (s *MonitorService) GetDashboardData(ctx context.Context) (*DashboardData, 
 	}
 	s.cacheMu.RUnlock()
 
-	// 2. 升写锁二次双重检查（DCL），阻断并发雪崩穿透数据库
-	s.cacheMu.Lock()
-	defer s.cacheMu.Unlock()
-
-	now = time.Now()
-	if s.cachedData != nil && now.Before(s.cacheExpiresAt) {
-		res := *s.cachedData
-		return &res, nil
-	}
-
-	metrics, err := s.monitor.GetSystemMetrics(ctx)
-	if err != nil {
-		metrics = &domain.SystemMetrics{}
-	}
-
-	serviceStatus, _ := s.xrayStatus.GetServiceStatus(ctx)
-	xrayVer, _ := s.xrayStatus.GetVersion(ctx)
-	metrics.XrayRunning = serviceStatus.Active
-	metrics.XrayVersion = xrayVer
-
-	users, err := s.userRepo.ListAll(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list users for dashboard failed: %w", err)
-	}
-
-	inbounds, err := s.inboundRepo.ListAll(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list inbounds for dashboard failed: %w", err)
-	}
-
-	var activeCount int
-	for _, u := range users {
-		if u.IsActive() {
-			activeCount++
+	// 2. 锁外 singleflight 聚合防惊群，临界区仅读写指针与过期时间
+	ch := s.sf.DoChan("dashboard", func() (interface{}, error) {
+		s.cacheMu.RLock()
+		nowCheck := time.Now()
+		if s.cachedData != nil && nowCheck.Before(s.cacheExpiresAt) {
+			res := *s.cachedData
+			s.cacheMu.RUnlock()
+			return &res, nil
 		}
-	}
+		startEpoch := s.cacheEpoch
+		s.cacheMu.RUnlock()
 
-	var totalUp, totalDown int64
-	for _, in := range inbounds {
-		if in.Tag == "api" {
-			continue
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+
+		metrics, err := s.monitor.GetSystemMetrics(loadCtx)
+		if err != nil {
+			metrics = &domain.SystemMetrics{}
 		}
-		totalUp += in.UpBytes
-		totalDown += in.DownBytes
-	}
 
-	data := &DashboardData{
-		Metrics:     metrics,
-		Service:     serviceStatus,
-		UserCount:   len(users),
-		ActiveUsers: activeCount,
-		Inbounds:    inbounds,
-		TotalUp:     totalUp,
-		TotalDown:   totalDown,
-	}
+		serviceStatus, _ := s.xrayStatus.GetServiceStatus(loadCtx)
+		xrayVer, _ := s.xrayStatus.GetVersion(loadCtx)
+		metrics.XrayRunning = serviceStatus.Active
+		metrics.XrayVersion = xrayVer
 
-	ttl := s.cacheTTL
-	if ttl <= 0 {
-		ttl = 2 * time.Second
-	}
-	s.cachedData = data
-	s.cacheExpiresAt = now.Add(ttl)
+		var userCount, activeCount int
+		if qRepo, ok := s.userRepo.(domain.UserQueryRepository); ok {
+			stats, err := qRepo.GetDashboardStats(loadCtx, nowCheck.UnixMilli())
+			if err != nil {
+				return nil, fmt.Errorf("query user stats for dashboard failed: %w", err)
+			}
+			userCount = int(stats.TotalUsers)
+			activeCount = int(stats.ActiveUsers)
+		} else {
+			users, err := s.userRepo.ListAll(loadCtx)
+			if err != nil {
+				return nil, fmt.Errorf("list users for dashboard failed: %w", err)
+			}
+			userCount = len(users)
+			for _, u := range users {
+				if u.IsActive() {
+					activeCount++
+				}
+			}
+		}
 
-	ret := *data
-	return &ret, nil
+		inbounds, err := s.inboundRepo.ListAll(loadCtx)
+		if err != nil {
+			return nil, fmt.Errorf("list inbounds for dashboard failed: %w", err)
+		}
+
+		var totalUp, totalDown int64
+		if iqRepo, ok := s.inboundRepo.(domain.InboundQueryRepository); ok {
+			summary, sumErr := iqRepo.GetDashboardTrafficSummary(loadCtx)
+			if sumErr != nil {
+				return nil, fmt.Errorf("query inbound traffic summary for dashboard failed: %w", sumErr)
+			}
+			totalUp = summary.TotalUp
+			totalDown = summary.TotalDown
+		} else {
+			for _, in := range inbounds {
+				if in.Tag == "api" {
+					continue
+				}
+				totalUp += in.UpBytes
+				totalDown += in.DownBytes
+			}
+		}
+
+		data := &DashboardData{
+			Metrics:     metrics,
+			Service:     serviceStatus,
+			UserCount:   userCount,
+			ActiveUsers: activeCount,
+			Inbounds:    inbounds,
+			TotalUp:     totalUp,
+			TotalDown:   totalDown,
+		}
+
+		s.cacheMu.Lock()
+		if s.cacheEpoch == startEpoch {
+			ttl := s.cacheTTL
+			if ttl <= 0 {
+				ttl = 2 * time.Second
+			}
+			s.cachedData = data
+			s.cacheExpiresAt = time.Now().Add(ttl)
+		}
+		s.cacheMu.Unlock()
+
+		ret := *data
+		return &ret, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		data, ok := res.Val.(*DashboardData)
+		if !ok || data == nil {
+			return nil, fmt.Errorf("invalid dashboard snapshot type")
+		}
+		ret := *data
+		return &ret, nil
+	}
 }
 
 func (s *MonitorService) GetServiceStatus(ctx context.Context) (domain.ServiceStatus, string, error) {

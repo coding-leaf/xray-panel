@@ -92,8 +92,9 @@ func (j *TrafficSyncJob) Start(ctx context.Context) error {
 	slog.Info("Traffic sync job started", slog.Duration("interval", j.interval))
 
 	var wg sync.WaitGroup
+	alertSem := make(chan struct{}, 1)
 
-	// 1. 独立外部告警与周期维护协程：执行 Telegram 外部网络通知、月度流量重置与节点批次表清理（不依赖 xrayManager）
+	// 1. 独立外部告警与周期维护协程：执行月度流量重置、节点批次表清理与异步有界 Telegram 告警（不依赖 xrayManager）
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -127,17 +128,30 @@ func (j *TrafficSyncJob) Start(ctx context.Context) error {
 					}
 				}
 				if j.alertSvc != nil {
-					if err := j.alertSvc.CheckTrafficQuotas(ctx); err != nil {
-						slog.Warn("Failed to check traffic quotas", slog.String("error", err.Error()))
-					}
-					if err := j.alertSvc.CheckNodeQuotas(ctx); err != nil {
-						slog.Warn("Failed to check node quotas", slog.String("error", err.Error()))
-					}
-					if err := j.alertSvc.CheckSystemLoad(ctx); err != nil {
-						slog.Warn("Failed to check system load", slog.String("error", err.Error()))
-					}
-					if err := j.alertSvc.CheckCertificates(ctx); err != nil {
-						slog.Warn("Failed to check certificates", slog.String("error", err.Error()))
+					select {
+					case alertSem <- struct{}{}:
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							defer func() { <-alertSem }()
+
+							alertCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+							defer cancel()
+							if err := j.alertSvc.CheckTrafficQuotas(alertCtx); err != nil {
+								slog.Warn("Failed to check traffic quotas", slog.String("error", err.Error()))
+							}
+							if err := j.alertSvc.CheckNodeQuotas(alertCtx); err != nil {
+								slog.Warn("Failed to check node quotas", slog.String("error", err.Error()))
+							}
+							if err := j.alertSvc.CheckSystemLoad(alertCtx); err != nil {
+								slog.Warn("Failed to check system load", slog.String("error", err.Error()))
+							}
+							if err := j.alertSvc.CheckCertificates(alertCtx); err != nil {
+								slog.Warn("Failed to check certificates", slog.String("error", err.Error()))
+							}
+						}()
+					default:
+						slog.Warn("Skipping overlapping periodic alert check while previous run is still active")
 					}
 				}
 			}

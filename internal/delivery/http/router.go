@@ -1,8 +1,13 @@
 package http
 
 import (
+	"compress/gzip"
+	"io"
 	"io/fs"
+	"mime"
 	"net/http"
+	stdpath "path"
+	"strconv"
 	"strings"
 
 	"panel/internal/delivery/http/middleware"
@@ -36,9 +41,17 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 	r := gin.New()
 	_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
 
-	// 全局日志与 Recovery 中间件
+	// 全局日志、Recovery 与基础安全响应头中间件
 	r.Use(middleware.SlogLogger())
 	r.Use(middleware.Recovery())
+	r.Use(func(c *gin.Context) {
+		h := c.Writer.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
+		c.Next()
+	})
 
 	// 严格同源默认 + 可选显式 Origin 白名单 CORS 中间件（永不放行通配符 *）
 	corsAllowlist := make(map[string]struct{})
@@ -233,41 +246,30 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 		}
 	}
 
-	// 嵌入静态前端资源 (SPA fallback)
+	// 嵌入静态前端资源 (SPA fallback，支持构建期预压缩 .gz 透明响应)
 	if staticFS != nil {
 		fileServer := http.FileServer(http.FS(staticFS))
 		r.NoRoute(func(c *gin.Context) {
-			path := c.Request.URL.Path
-			if strings.HasPrefix(path, "/api") || strings.HasPrefix(path, "/sub") {
+			reqPath := c.Request.URL.Path
+			if strings.HasPrefix(reqPath, "/api") || strings.HasPrefix(reqPath, "/sub") {
 				c.JSON(http.StatusNotFound, gin.H{"error": "route not found"})
 				return
 			}
 
-			// 检查静态资源是否存在（非目录），存在则按路径策略设置缓存头后返回
-			trimmed := strings.TrimPrefix(path, "/")
-			if trimmed != "" {
-				f, err := staticFS.Open(trimmed)
-				if err == nil {
-					info, statErr := f.Stat()
-					_ = f.Close()
-					if statErr == nil && !info.IsDir() {
-						if strings.HasPrefix(path, "/assets/") {
-							c.Header("Cache-Control", "public, max-age=31536000, immutable")
-						} else if path == "/index.html" {
-							c.Header("Cache-Control", "no-cache")
-						}
-						fileServer.ServeHTTP(c.Writer, c.Request)
-						return
-					}
-				}
+			cleanPath := stdpath.Clean("/" + reqPath)
+			var cacheControl string
+			if strings.HasPrefix(cleanPath, "/assets/") {
+				cacheControl = "public, max-age=31536000, immutable"
+			} else if cleanPath == "/index.html" {
+				cacheControl = "no-cache"
 			}
 
-			indexFile, err := staticFS.Open("index.html")
-			if err == nil {
-				_ = indexFile.Close()
-				c.Header("Cache-Control", "no-cache")
-				c.Request.URL.Path = "/"
-				fileServer.ServeHTTP(c.Writer, c.Request)
+			trimmed := strings.TrimPrefix(cleanPath, "/")
+			if trimmed != "" && serveStaticOrGzip(c, staticFS, fileServer, trimmed, cleanPath, cacheControl) {
+				return
+			}
+
+			if serveStaticOrGzip(c, staticFS, fileServer, "index.html", "/", "no-cache") {
 				return
 			}
 
@@ -276,4 +278,117 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 	}
 
 	return r
+}
+
+func serveStaticOrGzip(
+	c *gin.Context,
+	staticFS fs.FS,
+	fileServer http.Handler,
+	fsPath string,
+	serveURLPath string,
+	cacheControl string,
+) bool {
+	if f, err := staticFS.Open(fsPath); err == nil {
+		info, statErr := f.Stat()
+		_ = f.Close()
+		if statErr == nil && !info.IsDir() {
+			if cacheControl != "" {
+				c.Header("Cache-Control", cacheControl)
+			}
+			if serveURLPath != "" && c.Request.URL.Path != serveURLPath {
+				c.Request.URL.Path = serveURLPath
+			}
+			fileServer.ServeHTTP(c.Writer, c.Request)
+			return true
+		}
+	}
+
+	gzPath := fsPath + ".gz"
+	f, err := staticFS.Open(gzPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	info, statErr := f.Stat()
+	if statErr != nil || info.IsDir() {
+		return false
+	}
+
+	c.Writer.Header().Add("Vary", "Accept-Encoding")
+	if cacheControl != "" {
+		c.Header("Cache-Control", cacheControl)
+	}
+	contentType := detectStaticContentType(fsPath)
+	if contentType != "" {
+		c.Header("Content-Type", contentType)
+	}
+
+	if acceptsGzipEncoding(c.GetHeader("Accept-Encoding")) {
+		c.Header("Content-Encoding", "gzip")
+		if info.Size() >= 0 {
+			c.Header("Content-Length", strconv.FormatInt(info.Size(), 10))
+		}
+		c.Status(http.StatusOK)
+		if c.Request.Method != http.MethodHead {
+			_, _ = io.Copy(c.Writer, f)
+		}
+		return true
+	}
+
+	gzReader, gzErr := gzip.NewReader(f)
+	if gzErr != nil {
+		writeInternalError(c, "failed to decompress static asset", gzErr)
+		return true
+	}
+	defer gzReader.Close()
+
+	c.Status(http.StatusOK)
+	if c.Request.Method != http.MethodHead {
+		_, _ = io.Copy(c.Writer, gzReader)
+	}
+	return true
+}
+
+func detectStaticContentType(fsPath string) string {
+	ext := strings.ToLower(stdpath.Ext(fsPath))
+	switch ext {
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json; charset=utf-8"
+	}
+	return mime.TypeByExtension(ext)
+}
+
+func acceptsGzipEncoding(headerVal string) bool {
+	if strings.TrimSpace(headerVal) == "" {
+		return false
+	}
+	for _, part := range strings.Split(headerVal, ",") {
+		segments := strings.Split(strings.TrimSpace(part), ";")
+		encoding := strings.ToLower(strings.TrimSpace(segments[0]))
+		if encoding != "gzip" {
+			continue
+		}
+		rejected := false
+		for _, param := range segments[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+				if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
+					rejected = true
+				}
+			}
+		}
+		if !rejected {
+			return true
+		}
+	}
+	return false
 }

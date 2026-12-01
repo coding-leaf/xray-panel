@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bufio"
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -59,4 +61,50 @@ func TestParseProcStatAndMeminfo(t *testing.T) {
 func TestMetricsCollector_CollectCompilesAndRuns(t *testing.T) {
 	mc := NewMetricsCollector()
 	_ = mc.Collect(context.Background())
+}
+
+func TestProcParsers_OversizedLineAndZeroAllocs(t *testing.T) {
+	oversizedIntr := "intr " + strings.Repeat("1 ", 3000) + "\n"
+	statSample := "cpu  1000 100 200 7000 200 0 0 0 0 0\n" + oversizedIntr + "ctxt 12345\n"
+	memSample := "MemTotal:       1000000 kB\nMemFree:         200000 kB\nMemAvailable:    600000 kB\nBuffers:          10000 kB\n"
+	netSample := "Inter-|   Receive | Transmit\n  lo: 1 2 0 0 0 0 0 0 1 2 0 0 0 0 0 0\n  eth0: 500 1 0 0 0 0 0 0 200 1 0 0 0 0 0 0\n"
+
+	br := bufio.NewReaderSize(nil, 4096)
+	sr := strings.NewReader("")
+
+	allocStat := testing.AllocsPerRun(50, func() {
+		sr.Reset(statSample)
+		br.Reset(sr)
+		idle, total, ok := parseProcStatReader(br)
+		if !ok || idle != 7200 || total != 8500 {
+			t.Fatalf("unexpected stat: ok=%v idle=%d total=%d", ok, idle, total)
+		}
+	})
+	if allocStat > 0 {
+		t.Fatalf("expected 0 allocs in parseProcStatReader, got %v", allocStat)
+	}
+
+	allocMem := testing.AllocsPerRun(50, func() {
+		sr.Reset(memSample)
+		br.Reset(sr)
+		pct, ok := parseProcMeminfoReader(br)
+		if !ok || pct < 39.99 || pct > 40.01 {
+			t.Fatalf("unexpected meminfo: ok=%v pct=%v", ok, pct)
+		}
+	})
+	if allocMem > 0 {
+		t.Fatalf("expected 0 allocs in parseProcMeminfoReader, got %v", allocMem)
+	}
+
+	allocNet := testing.AllocsPerRun(50, func() {
+		sr.Reset(netSample)
+		br.Reset(sr)
+		rx, tx, ok := parseProcNetDevReader(br)
+		if !ok || rx != 500 || tx != 200 {
+			t.Fatalf("unexpected netdev: ok=%v rx=%d tx=%d", ok, rx, tx)
+		}
+	})
+	if allocNet > 0 {
+		t.Fatalf("expected 0 allocs in parseProcNetDevReader, got %v", allocNet)
+	}
 }

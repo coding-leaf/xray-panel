@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Error: please run this script as root (e.g. sudo bash ...)." >&2
+  exit 1
+fi
+
+# Node: __NODE_NAME__ (ID: __NODE_ID__, TokenPrefix: __TOKEN_PREFIX__)
+# Note: Compiled remote Xray configs bind the local gRPC API on 127.0.0.1:8080 (matching xray-agent default --xray-grpc).
+MASTER_URL="__MASTER_URL__"
+NODE_TOKEN="${NODE_TOKEN:-<YOUR_NODE_TOKEN>}"
+
+if [ "$NODE_TOKEN" = "<YOUR_NODE_TOKEN>" ]; then
+  echo "Error: set NODE_TOKEN to the one-time token issued for this node." >&2
+  exit 1
+fi
+
+ARCH_RAW="$(uname -m)"
+case "$ARCH_RAW" in
+  x86_64|amd64) ARCH="amd64" ;;
+  aarch64|arm64) ARCH="arm64" ;;
+  *)
+    echo "Error: unsupported CPU architecture: ${ARCH_RAW} (supported: amd64, arm64)" >&2
+    exit 1
+    ;;
+esac
+
+if ! command -v xray >/dev/null 2>&1 && [ ! -x /usr/local/bin/xray ]; then
+  echo "[WARN] xray binary not found in PATH or /usr/local/bin/xray. Please install Xray-core before expecting proxy traffic." >&2
+fi
+
+BIN_PATH="/usr/local/bin/xray-agent"
+DEFAULT_ASSET_NAME="xray-agent-linux-${ARCH}"
+DEFAULT_AGENT_BIN_URL="https://github.com/coding-leaf/xray-panel/releases/latest/download/xray-agent-linux-${ARCH}"
+AGENT_BIN_URL="${AGENT_BIN_URL:-${DEFAULT_AGENT_BIN_URL}}"
+AGENT_BIN_SHA256="${AGENT_BIN_SHA256:-}"
+AGENT_CHECKSUMS_URL="${AGENT_CHECKSUMS_URL:-}"
+
+URL_NO_QUERY="${AGENT_BIN_URL%%\?*}"
+URL_NO_QUERY="${URL_NO_QUERY%%#*}"
+URL_BASENAME="${URL_NO_QUERY##*/}"
+ASSET_NAME="${URL_BASENAME:-${DEFAULT_ASSET_NAME}}"
+
+TMP_BIN="$(mktemp /tmp/xray-agent.XXXXXX)"
+TMP_SUMS="$(mktemp /tmp/xray-agent-sums.XXXXXX)"
+BACKUP_BIN=""
+cleanup() {
+  rm -f "$TMP_BIN" "$TMP_SUMS"
+  if [ -n "$BACKUP_BIN" ]; then
+    rm -f "$BACKUP_BIN"
+  fi
+}
+trap cleanup EXIT
+
+download_file() {
+  local url="$1"
+  local dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --connect-timeout 15 "$url" -o "$dest"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$dest" "$url"
+  else
+    return 127
+  fi
+}
+
+compute_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$file" | awk '{print tolower($NF)}'
+  else
+    return 1
+  fi
+}
+
+extract_checksum_from_file() {
+  local sums_file="$1"
+  local target_name="$2"
+  awk -v a="$target_name" '
+    { sub(/\r$/, "") }
+    length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/ && ($2 == a || $2 == ("*" a) || $2 == ("./" a)) {
+      print tolower($1)
+      exit
+    }
+  ' "$sums_file"
+}
+
+verify_sha256_match() {
+  local file="$1"
+  local expected="$2"
+  local actual
+  if ! actual="$(compute_sha256 "$file")" || [ -z "$actual" ]; then
+    echo "Error: no SHA-256 tool (sha256sum / shasum / openssl) available to verify binary." >&2
+    return 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    echo "Error: SHA-256 checksum mismatch (expected=${expected}, actual=${actual})." >&2
+    return 1
+  fi
+}
+
+verify_elf64_arch() {
+  local file="$1"
+  local arch="$2"
+  local expected_machine=""
+  case "$arch" in
+    amd64) expected_machine="3e00" ;;
+    arm64) expected_machine="b700" ;;
+    *) return 1 ;;
+  esac
+  if ! command -v od >/dev/null 2>&1; then
+    echo "Error: od command not found; cannot verify ELF64 header." >&2
+    return 1
+  fi
+  local hdr
+  if ! hdr="$(od -An -tx1 -N20 "$file" | tr -d ' \t\r\n' | tr '[:upper:]' '[:lower:]')"; then
+    echo "Error: failed to read ELF header from downloaded binary." >&2
+    return 1
+  fi
+  if [ "${#hdr}" -lt 40 ]; then
+    echo "Error: downloaded file is too small to be a valid ELF64 binary." >&2
+    return 1
+  fi
+  if [ "${hdr:0:8}" != "7f454c46" ]; then
+    echo "Error: downloaded file is not a valid ELF binary (magic=${hdr:0:8})." >&2
+    return 1
+  fi
+  if [ "${hdr:8:2}" != "02" ]; then
+    echo "Error: downloaded file is not a 64-bit ELF64 binary (ei_class=${hdr:8:2})." >&2
+    return 1
+  fi
+  if [ "${hdr:36:4}" != "$expected_machine" ]; then
+    echo "Error: downloaded binary architecture mismatch (expected e_machine=${expected_machine} for ${arch}, got ${hdr:36:4})." >&2
+    return 1
+  fi
+}
+
+rollback_agent() {
+  if [ -n "$BACKUP_BIN" ] && [ -f "$BACKUP_BIN" ]; then
+    echo "[WARN] Rolling back ${BIN_PATH} from backup ..." >&2
+    if install -m 0755 "$BACKUP_BIN" "$BIN_PATH"; then
+      systemctl restart xray-agent.service >/dev/null 2>&1 || systemctl restart xray-agent >/dev/null 2>&1 || true
+    else
+      echo "Error: failed to restore backup binary to ${BIN_PATH}." >&2
+    fi
+  fi
+}
+
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+  echo "Error: neither curl nor wget is installed." >&2
+  exit 1
+fi
+
+echo "Downloading xray-agent (${ARCH}) from ${AGENT_BIN_URL} ..."
+download_file "$AGENT_BIN_URL" "$TMP_BIN"
+
+if [ ! -s "$TMP_BIN" ]; then
+  echo "Error: downloaded xray-agent binary is empty." >&2
+  exit 1
+fi
+
+AGENT_BIN_SHA256="$(printf '%s' "$AGENT_BIN_SHA256" | tr '[:upper:]' '[:lower:]')"
+if [ -n "$AGENT_BIN_SHA256" ]; then
+  if [[ ! "$AGENT_BIN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Error: AGENT_BIN_SHA256 must be a 64-character hex SHA-256 digest." >&2
+    exit 1
+  fi
+  verify_sha256_match "$TMP_BIN" "$AGENT_BIN_SHA256"
+  echo "SHA-256 checksum verified (AGENT_BIN_SHA256)."
+elif [ "$AGENT_BIN_URL" = "$DEFAULT_AGENT_BIN_URL" ] || [ -n "$AGENT_CHECKSUMS_URL" ]; then
+  CHECKSUMS_URL="${AGENT_CHECKSUMS_URL:-${URL_NO_QUERY%/*}/checksums-sha256.txt}"
+  if ! download_file "$CHECKSUMS_URL" "$TMP_SUMS" || [ ! -s "$TMP_SUMS" ]; then
+    echo "Error: failed to download checksums file from ${CHECKSUMS_URL} (fail-closed)." >&2
+    exit 1
+  fi
+  EXPECTED_SHA256="$(extract_checksum_from_file "$TMP_SUMS" "$ASSET_NAME")"
+  if [ -z "$EXPECTED_SHA256" ] && [ "$ASSET_NAME" != "$DEFAULT_ASSET_NAME" ]; then
+    EXPECTED_SHA256="$(extract_checksum_from_file "$TMP_SUMS" "$DEFAULT_ASSET_NAME")"
+  fi
+  if [ -z "$EXPECTED_SHA256" ]; then
+    echo "Error: no SHA-256 entry found for ${ASSET_NAME} in ${CHECKSUMS_URL} (fail-closed)." >&2
+    exit 1
+  fi
+  verify_sha256_match "$TMP_BIN" "$EXPECTED_SHA256"
+  echo "SHA-256 checksum verified (${CHECKSUMS_URL})."
+else
+  SIBLING_CHECKSUMS_URL="${URL_NO_QUERY%/*}/checksums-sha256.txt"
+  if download_file "$SIBLING_CHECKSUMS_URL" "$TMP_SUMS" 2>/dev/null && [ -s "$TMP_SUMS" ]; then
+    EXPECTED_SHA256="$(extract_checksum_from_file "$TMP_SUMS" "$ASSET_NAME")"
+    if [ -z "$EXPECTED_SHA256" ] && [ "$ASSET_NAME" != "$DEFAULT_ASSET_NAME" ]; then
+      EXPECTED_SHA256="$(extract_checksum_from_file "$TMP_SUMS" "$DEFAULT_ASSET_NAME")"
+    fi
+    if [ -n "$EXPECTED_SHA256" ]; then
+      verify_sha256_match "$TMP_BIN" "$EXPECTED_SHA256"
+      echo "SHA-256 checksum verified (${SIBLING_CHECKSUMS_URL})."
+    else
+      echo "[WARN] No matching entry for ${ASSET_NAME} in ${SIBLING_CHECKSUMS_URL}; skipping SHA-256 verification for custom AGENT_BIN_URL. Set AGENT_BIN_SHA256 for strict verification." >&2
+    fi
+  else
+    echo "[WARN] Sibling checksums-sha256.txt unavailable at ${SIBLING_CHECKSUMS_URL}; skipping SHA-256 verification for custom AGENT_BIN_URL. Set AGENT_BIN_SHA256 for strict verification." >&2
+  fi
+fi
+
+verify_elf64_arch "$TMP_BIN" "$ARCH"
+chmod 0755 "$TMP_BIN"
+if ! "$TMP_BIN" --version >/dev/null 2>&1 && ! "$TMP_BIN" --help >/dev/null 2>&1; then
+  echo "Error: downloaded xray-agent binary failed pre-stop smoke test (--version / --help)." >&2
+  exit 1
+fi
+
+if [ -f "$BIN_PATH" ]; then
+  BACKUP_BIN="$(mktemp /tmp/xray-agent-backup.XXXXXX)"
+  cp -p "$BIN_PATH" "$BACKUP_BIN"
+fi
+
+if systemctl is-active --quiet xray-agent 2>/dev/null; then
+  systemctl stop xray-agent
+fi
+if ! install -m 0755 "$TMP_BIN" /usr/local/bin/xray-agent; then
+  echo "Error: failed to install new xray-agent binary." >&2
+  rollback_agent
+  exit 1
+fi
+
+install -d -m 0750 /etc/xray-agent /var/lib/xray-agent
+(
+  umask 077
+  cat >/etc/xray-agent/agent.env <<XRAY_AGENT_ENV_EOF
+MASTER_URL=${MASTER_URL}
+AGENT_TOKEN=${NODE_TOKEN}
+XRAY_AGENT_ENV_EOF
+)
+chmod 0600 /etc/xray-agent/agent.env
+
+cat >/etc/systemd/system/xray-agent.service <<XRAY_AGENT_SERVICE_EOF
+[Unit]
+Description=Xray Panel Thin Agent
+After=network-online.target xray.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/xray-agent/agent.env
+ExecStart=/usr/local/bin/xray-agent --spool-dir /var/lib/xray-agent --interval 60s
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+XRAY_AGENT_SERVICE_EOF
+
+chmod 0644 /etc/systemd/system/xray-agent.service
+systemctl daemon-reload
+systemctl enable xray-agent.service
+if ! systemctl restart xray-agent.service; then
+  rollback_agent
+  echo "Error: failed to restart xray-agent.service." >&2
+  exit 1
+fi
+sleep 1
+if ! systemctl is-active --quiet xray-agent.service; then
+  rollback_agent
+  echo "Error: xray-agent.service is not active after restart; rolled back." >&2
+  exit 1
+fi

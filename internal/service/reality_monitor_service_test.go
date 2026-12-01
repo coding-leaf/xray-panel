@@ -12,18 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"panel/internal/adapter/reality"
 	"panel/internal/domain"
 )
 
 type mockRealityProber struct {
 	mu      sync.Mutex
-	results map[string]*reality.ProbeResult
+	results map[string]*domain.RealityProbeResult
 	errs    map[string]error
 	calls   int
 }
 
-func (m *mockRealityProber) Probe(ctx context.Context, dest string, port int, serverName string) (*reality.ProbeResult, error) {
+func (m *mockRealityProber) Probe(ctx context.Context, dest string, port int, serverName string) (*domain.RealityProbeResult, error) {
 	m.mu.Lock()
 	m.calls++
 	m.mu.Unlock()
@@ -93,7 +92,7 @@ func TestRealityMonitorService_CheckAll_NormalAndAbnormal(t *testing.T) {
 	}
 
 	prober := &mockRealityProber{
-		results: map[string]*reality.ProbeResult{
+		results: map[string]*domain.RealityProbeResult{
 			"example.com": {
 				TLSVersion: tls.VersionTLS13,
 				ALPN:       "h2",
@@ -148,7 +147,7 @@ func TestRealityMonitorService_EmptyInbounds(t *testing.T) {
 	ctx := context.Background()
 	inboundRepo := &mockInboundRepo{inbounds: []domain.Inbound{}}
 	prober := &mockRealityProber{
-		results: make(map[string]*reality.ProbeResult),
+		results: make(map[string]*domain.RealityProbeResult),
 		errs:    make(map[string]error),
 	}
 	svc := NewRealityMonitorService(inboundRepo, prober, nil)
@@ -184,7 +183,7 @@ func TestRealityMonitorService_RaceAndConcurrentAccess(t *testing.T) {
 	}
 
 	prober := &mockRealityProber{
-		results: map[string]*reality.ProbeResult{
+		results: map[string]*domain.RealityProbeResult{
 			"apple.com": {
 				TLSVersion: tls.VersionTLS13,
 				ALPN:       "h2",

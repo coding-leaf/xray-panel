@@ -70,12 +70,13 @@ flowchart LR
 
 ## 3. 核心持久化与安全不变量
 
-- **SQLite 单写并发模型**：选用纯 Go `glebarez/sqlite`（零 CGO），开启 `WAL` + `busy_timeout=5000` 并锁定 `MaxOpenConns=1` 消除锁竞争；定时流量通过 `BatchSyncTraffic` 单事务批量累加，用户流量重置后享有 **6 秒防冲正窗口**（`IsUserRecentlyReset`）丢弃在途采样。
-- **权限与认证基线**：面板默认绑定 `127.0.0.1`、默认严格同源 CORS；空库以 CSPRNG 生成 20 位初始密码写入 `0600 initial-password.txt`（改密自删）；`AdminUser.TokenVersion` 支持改密/改 2FA 全端即时吊销旧 JWT，`LastTOTPStep` 防止 TOTP 重放，`Setup2FA` 待绑定密钥仅服务端 10 分钟托管；`/api/agent/*` 挂独立 `120-M` 限流与 30s 内存 Token 缓存抗洪泛；`config.json` 按 `xray.service` 属主自动收敛为 `0640 root:<gid>` 或 `0600`（`.bak` 恒为 `0600`）。
+- **SQLite 读写分离并发模型**：选用纯 Go `glebarez/sqlite`（零 CGO），开启 `WAL` + `busy_timeout=5000`；写连接池锁定 `MaxOpenConns=1` 消除锁竞争，文件型 DB 额外提供 `InitSQLitePool` / `OpenSQLiteReadOnly` 并发只读池（`mode=ro&_pragma=query_only(1)`，`MaxOpenConns=4`）释放 WAL 无锁快照读（`:memory:` 测试路径强守单池）；流量上报与同步经 `batchIncrementTraffic` 按每批 200 条 `CASE` 批量更新，远端上报仅放行归属当前 `nodeID` 启用入站的授权用户；用户流量重置后享有 **6 秒防冲正窗口**（`IsUserRecentlyReset`）丢弃在途采样。
+- **并发防穿透与低功耗约束**：`MonitorService.GetDashboardData`、`SystemdSupervisor.GetStatus` 与 `NodeService.AuthenticateAgent` 采用 `singleflight` 锁外聚合；`ConfigService` 使用 `sync.RWMutex` 且纯远端用户变更跳过无意义的 Master 本机编译；`GeoDataService` 绑定生命周期优雅停机；`cmd/agent` 经轻量 `internal/xrayrpc` 与服务端编译器解耦，稳态心跳对 `QuotaStore` / `SyncState` 做脏检查消除无谓 `fsync`，`ConfigManager` 基于 `(ModTime, Size)` 缓存配置哈希与入站元数据，`/proc/*` 指标扫描维持低/零分配。
+- **权限与认证基线**：面板默认绑定 `127.0.0.1`、默认严格同源 CORS 并全局注入 `CSP` / `X-Frame-Options: DENY` / `nosniff` / `Referrer-Policy`；空库以 CSPRNG 生成 20 位初始密码写入 `0600 initial-password.txt`（改密自删，后端强制 `8..72` 字节）；`AdminUser.TokenVersion` 支持改密/改 2FA 全端即时吊销旧 JWT，`LastTOTPStep` 防止 TOTP 重放，`Setup2FA` 待绑定密钥仅服务端 10 分钟托管；4 项核心路径（`xray_config_path`/`xray_bin_path`/`xray_service_name`/`xray_geodata_dir`）运行期锁定只读（启动期平滑兼容旧 DB 升级并告警迁移），`tg_bot_token` API 脱敏往返，`LogService` 校验相对路径、符号链接与目录白名单，`DefaultRealityProber` 拨号钩子阻断私网 SSRF 与 CRLF，`GetRealClientIP` 仅在 `PANEL_TRUST_CF_HEADER=true` 时优先 `CF-Connecting-IP`；`/api/agent/*` 挂独立 `120-M` 限流与 30s 内存 Token 缓存抗洪泛；`config.json` 按 `xray.service` 属主自动收敛为 `0640 root:<gid>` 或 `0600`（`.bak` 恒为 `0600`）。
 
 ---
 
 ## 4. 前端控制台架构（`web/`）
 
 - **统一节点工作台**：一级导航收敛为 6 项（监控、节点、入站、用户、拓扑、系统与审计），废除易误操作的全局顶栏节点下拉切换；点击任意节点（含 Master `#0`）进入 `/nodes/:id` 7-Tab 工作台，旧路由（`/outbounds`/`/routing`/`/dns`/`/config`/`/logs`）自动重定向至 `/nodes/:id?tab=...`。
-- **轻量无 Store 设计**：基于 Vue 3.4 + Vite 5 + Tailwind CSS 3，无 Pinia/Vuex，全站节点列表统一由 `useActiveNode.ts` 单源引用计数轮询；`tsconfig.json` 保持 `"strict": false` 但强制 `noUnusedLocals` / `noUnusedParameters` / `noFallthroughCasesInSwitch`；构建产物通过 `embedded.go`（`//go:embed all:web/dist`）内嵌进单二进制。
+- **轻量无 Store、模块化与极速交付**：基于 Vue 3.4 + Vite 5 + Tailwind CSS 3，无 Pinia/Vuex，全站通过 `useActiveNode` / `useDesktopMedia` / `useNodeCommandPoll` / `useMasterDashboard` 与 `components/xray/`、`utils/crypto.ts` 共享抽象，大表格采用单分支断点挂载、`Map` 预解析与 `shallowRef` 降低重渲染开销；`web/src/mock/env.ts` 与动态 `import('../mock')` 将 Demo Mock 完全隔离为独立异步分包；生产构建自动预压缩 `.gz` 并经 `embedded.go`（`//go:embed all:web/dist`）与 `router.go` 透明 gzip 响应下发（`build:demo` 保留未压缩原文件供 GitHub Pages）。

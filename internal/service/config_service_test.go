@@ -164,7 +164,9 @@ type mockInboundRepoWithList struct {
 }
 
 func (m *mockInboundRepoWithList) ListAll(ctx context.Context) ([]domain.Inbound, error) {
-	return m.inbounds, nil
+	out := make([]domain.Inbound, len(m.inbounds))
+	copy(out, m.inbounds)
+	return out, nil
 }
 
 type mockConfigStorageWithContent struct {
@@ -716,6 +718,9 @@ type mockNoopSupervisor struct{}
 
 func (m *mockNoopSupervisor) Reload(ctx context.Context) error  { return nil }
 func (m *mockNoopSupervisor) Restart(ctx context.Context) error { return nil }
+func (m *mockNoopSupervisor) GetStatus(ctx context.Context) (domain.ServiceStatus, error) {
+	return domain.ServiceStatus{Active: true}, nil
+}
 
 func TestConfigService_ConcurrentSaveOutbound_NoLostUpdate(t *testing.T) {
 	ctx := context.Background()
@@ -2075,6 +2080,354 @@ func TestConfigService_ListInbounds_DerivesRealityPublicKey(t *testing.T) {
 		t.Fatalf("expected realityPublicKey to be omitted for non-reality inbound, got %s", string(rawTLS))
 	}
 }
+
+type failingConfigStorage struct {
+	service.ConfigStorage
+	raw          []byte
+	failValidate error
+	failWrite    error
+}
+
+func (f *failingConfigStorage) ReadRawConfig() ([]byte, error) {
+	if len(f.raw) > 0 {
+		return f.raw, nil
+	}
+	return []byte(`{"inbounds":[],"outbounds":[{"tag":"direct","protocol":"freedom"}]}`), nil
+}
+
+func (f *failingConfigStorage) ValidateConfig(ctx context.Context, raw []byte) error {
+	return f.failValidate
+}
+
+func (f *failingConfigStorage) WriteConfig(ctx context.Context, raw []byte) error {
+	if err := f.ValidateConfig(ctx, raw); err != nil {
+		return err
+	}
+	if f.failWrite != nil {
+		return f.failWrite
+	}
+	f.raw = raw
+	return nil
+}
+
+func TestConfigService_InboundCRUD_SagaRollback(t *testing.T) {
+	ctx := context.Background()
+	db, err := repository.InitSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+	compiler := xray.NewXrayCompiler(8080)
+	storage := &failingConfigStorage{}
+	svc := service.NewConfigService(storage, nil, inboundRepo, userRepo, snapshotRepo, compiler)
+
+	// 1. CreateInbound failure on recompile must roll back DB insertion (using WithoutCancel ctx even if caller ctx cancelled)
+	storage.failValidate = errors.New("xray -test validation failed")
+	newInb := &domain.Inbound{
+		Tag:          "vless-create-fail",
+		Port:         14431,
+		Listen:       "0.0.0.0",
+		Protocol:     "vless",
+		SettingsJSON: `{"decryption":"none"}`,
+		Enabled:      true,
+	}
+	if err := svc.CreateInbound(ctx, newInb); err == nil {
+		t.Fatalf("expected CreateInbound to fail when ValidateConfig fails")
+	}
+	if _, err := inboundRepo.GetByTag(ctx, "vless-create-fail"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected created inbound to be rolled back from DB, got err=%v", err)
+	}
+
+	// 2. Seed valid inbound + user referencing it, then test UpdateInbound rollback
+	storage.failValidate = nil
+	validInb := &domain.Inbound{
+		Tag:          "vless-saga",
+		Port:         14432,
+		Listen:       "0.0.0.0",
+		Protocol:     "vless",
+		Remark:       "before-update",
+		SettingsJSON: `{"decryption":"none"}`,
+		Enabled:      true,
+	}
+	if err := svc.CreateInbound(ctx, validInb); err != nil {
+		t.Fatalf("seed CreateInbound failed: %v", err)
+	}
+
+	storage.failWrite = errors.New("disk full")
+	updatedInb := *validInb
+	updatedInb.Port = 14499
+	updatedInb.Remark = "after-failed-update"
+	if err := svc.UpdateInbound(ctx, &updatedInb); err == nil {
+		t.Fatalf("expected UpdateInbound to fail when WriteConfig fails")
+	}
+	gotAfterUpdateFail, err := inboundRepo.GetByID(ctx, validInb.ID)
+	if err != nil {
+		t.Fatalf("GetByID after UpdateInbound rollback failed: %v", err)
+	}
+	if gotAfterUpdateFail.Port != 14432 || gotAfterUpdateFail.Remark != "before-update" {
+		t.Fatalf("expected UpdateInbound DB rollback to restore port=14432 remark='before-update', got port=%d remark=%q", gotAfterUpdateFail.Port, gotAfterUpdateFail.Remark)
+	}
+
+	// 3. Seed user referencing vless-saga + another tag, test DeleteInbound rollback restores BOTH inbound and user tags
+	user := &domain.User{
+		UUID:        "11111111-1111-1111-1111-111111111111",
+		Email:       "saga@example.com",
+		InboundTag:  "vless-saga",
+		InboundTags: "vless-saga,other-tag",
+		SubToken:    "tok-saga-1",
+		Enabled:     true,
+	}
+	if err := userRepo.Create(ctx, user); err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+
+	if err := svc.DeleteInbound(ctx, validInb.ID); err == nil {
+		t.Fatalf("expected DeleteInbound to fail when WriteConfig fails")
+	}
+	restoredInb, err := inboundRepo.GetByID(ctx, validInb.ID)
+	if err != nil || restoredInb == nil {
+		t.Fatalf("expected deleted inbound to be restored on rollback, got err=%v", err)
+	}
+	restoredUser, err := userRepo.GetByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("GetByID user failed: %v", err)
+	}
+	if restoredUser.InboundTags != "vless-saga,other-tag" || restoredUser.InboundTag != "vless-saga" {
+		t.Fatalf("expected user inbound tags rolled back to 'vless-saga,other-tag'/'vless-saga', got (%q, %q)", restoredUser.InboundTags, restoredUser.InboundTag)
+	}
+}
+
+func TestConfigService_DeleteInbound_CascadesUsersAndVlessRoutes(t *testing.T) {
+	ctx := context.Background()
+	db, err := repository.InitSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+	compiler := xray.NewXrayCompiler(8080)
+	storage := &failingConfigStorage{
+		raw: []byte(`{
+			"inbounds": [],
+			"outbounds": [{"tag": "direct", "protocol": "freedom"}, {"tag": "jp-out", "protocol": "freedom"}],
+			"routing": {
+				"domainStrategy": "IPIfNonMatch",
+				"rules": [
+					{"type": "field", "inboundTag": ["vless-del"], "vlessRoute": "7", "outboundTag": "jp-out"},
+					{"type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"}
+				]
+			}
+		}`),
+	}
+	svc := service.NewConfigService(storage, nil, inboundRepo, userRepo, snapshotRepo, compiler)
+
+	inbDel := &domain.Inbound{
+		Tag:           "vless-del",
+		Port:          14440,
+		Listen:        "0.0.0.0",
+		Protocol:      "vless",
+		SettingsJSON:  `{"decryption":"none"}`,
+		SubRoutesJson: `[{"routeId":7,"name":"JP","outboundTag":"jp-out","enabled":true}]`,
+		Enabled:       true,
+	}
+	inbKeep := &domain.Inbound{
+		Tag:          "vless-keep",
+		Port:         14441,
+		Listen:       "0.0.0.0",
+		Protocol:     "vless",
+		SettingsJSON: `{"decryption":"none"}`,
+		Enabled:      true,
+	}
+	if err := svc.CreateInbound(ctx, inbDel); err != nil {
+		t.Fatalf("create inbDel failed: %v", err)
+	}
+	if err := svc.CreateInbound(ctx, inbKeep); err != nil {
+		t.Fatalf("create inbKeep failed: %v", err)
+	}
+
+	uMulti := &domain.User{
+		UUID:        "22222222-2222-2222-2222-222222222221",
+		Email:       "multi@example.com",
+		InboundTag:  "vless-del",
+		InboundTags: "vless-del,vless-keep",
+		SubToken:    "tok-multi-1",
+		Enabled:     true,
+	}
+	uPrefix := &domain.User{
+		UUID:        "22222222-2222-2222-2222-222222222222",
+		Email:       "prefix@example.com",
+		InboundTag:  "vless-del-2",
+		InboundTags: "vless-del-2",
+		SubToken:    "tok-prefix-1",
+		Enabled:     true,
+	}
+	if err := userRepo.Create(ctx, uMulti); err != nil {
+		t.Fatalf("create uMulti failed: %v", err)
+	}
+	if err := userRepo.Create(ctx, uPrefix); err != nil {
+		t.Fatalf("create uPrefix failed: %v", err)
+	}
+
+	if err := svc.DeleteInbound(ctx, inbDel.ID); err != nil {
+		t.Fatalf("DeleteInbound failed: %v", err)
+	}
+
+	uMultiAfter, err := userRepo.GetByID(ctx, uMulti.ID)
+	if err != nil {
+		t.Fatalf("GetByID uMulti failed: %v", err)
+	}
+	if uMultiAfter.InboundTags != "vless-keep" || uMultiAfter.InboundTag != "vless-keep" {
+		t.Fatalf("expected uMulti tags cleaned to 'vless-keep', got (%q, %q)", uMultiAfter.InboundTags, uMultiAfter.InboundTag)
+	}
+
+	uPrefixAfter, err := userRepo.GetByID(ctx, uPrefix.ID)
+	if err != nil {
+		t.Fatalf("GetByID uPrefix failed: %v", err)
+	}
+	if uPrefixAfter.InboundTags != "vless-del-2" || uPrefixAfter.InboundTag != "vless-del-2" {
+		t.Fatalf("expected uPrefix tags untouched, got (%q, %q)", uPrefixAfter.InboundTags, uPrefixAfter.InboundTag)
+	}
+
+	routing, err := svc.GetRoutingConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetRoutingConfig failed: %v", err)
+	}
+	for _, r := range routing.Rules {
+		if r.VlessRoute == "7" {
+			t.Fatalf("expected zombie VlessRoute rule for deleted inbound to be removed, still got: %+v", r)
+		}
+	}
+}
+
+func TestConfigService_RWMutexAndBoundedPortProbe(t *testing.T) {
+	inbounds := make([]domain.Inbound, 0, 24)
+	for i := 0; i < 24; i++ {
+		inbounds = append(inbounds, domain.Inbound{
+			ID:       uint(i + 1),
+			NodeID:   0,
+			Tag:      fmt.Sprintf("local-tcp-%d", i),
+			Listen:   "127.0.0.1",
+			Port:     65000 - i, // closed ephemeral ports, quick connection refused or timeout
+			Protocol: "vless",
+			Enabled:  true,
+		})
+	}
+	inbRepo := &mockInboundRepoWithList{inbounds: inbounds}
+	userRepo := &mockUserRepoForConfig{}
+	cfgStorage := &mockConfigStorageWithContent{
+		content: []byte(`{"inbounds":[],"outbounds":[{"tag":"direct","protocol":"freedom"}],"routing":{"domainStrategy":"IPIfNonMatch","rules":[]},"dns":{"servers":["8.8.8.8"]}}`),
+	}
+	compiler := xray.NewXrayCompiler(10085)
+	svc := service.NewConfigService(cfgStorage, nil, inbRepo, userRepo, nil, compiler)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Concurrent RLock readers alongside writers must run cleanly under -race without deadlock.
+	var wg sync.WaitGroup
+	for r := 0; r < 6; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				list, err := svc.ListInbounds(ctx)
+				if err != nil || len(list) != 24 {
+					t.Errorf("ListInbounds failed: len=%d err=%v", len(list), err)
+					return
+				}
+				if _, err := svc.ListOutbounds(ctx); err != nil {
+					t.Errorf("ListOutbounds failed: %v", err)
+					return
+				}
+				if _, err := svc.GetRoutingConfig(ctx); err != nil {
+					t.Errorf("GetRoutingConfig failed: %v", err)
+					return
+				}
+				if _, err := svc.GetDNSConfig(ctx); err != nil {
+					t.Errorf("GetDNSConfig failed: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 3; j++ {
+			_ = svc.SaveOutbound(ctx, domain.Outbound{Tag: "direct", Protocol: "freedom"})
+		}
+	}()
+	wg.Wait()
+
+	// Canceled context must terminate ListInbounds probing immediately without panic.
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if list, err := svc.ListInbounds(canceledCtx); err != nil || len(list) != 24 {
+		t.Fatalf("expected ListInbounds with canceled ctx to return 24 items cleanly, got len=%d err=%v", len(list), err)
+	}
+}
+
+func TestConfigService_SaveRoutingConfigByNode_NormalizesThroughPipeline(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "remote_routing_norm.db")
+	db, err := repository.InitSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	nodeRepo := repository.NewNodeRepository(db)
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	snapRepo := repository.NewGormConfigSnapshotRepository(db)
+	cfgMgr := &syncConfigStorage{content: []byte(`{"inbounds":[],"outbounds":[{"tag":"direct","protocol":"freedom"}]}`)}
+	compiler := xray.NewXrayCompiler(10085)
+
+	svc := service.NewConfigService(cfgMgr, nil, inboundRepo, userRepo, snapRepo, compiler).WithNodeRepo(nodeRepo)
+	ctx := context.Background()
+
+	node := &domain.Node{Name: "edge-norm", Host: "198.51.100.42", TokenHash: "hash-norm-1", TokenPrefix: "hashnorm", Enabled: true}
+	if err := nodeRepo.Create(ctx, node); err != nil {
+		t.Fatalf("create node failed: %v", err)
+	}
+
+	dupRule := domain.RoutingRule{Type: "field", Domain: []string{"geosite:cn"}, OutboundTag: "direct"}
+	apiRule := domain.RoutingRule{Type: "field", InboundTag: []string{"api"}, OutboundTag: "api"}
+	if err := svc.SaveRoutingConfigByNode(ctx, node.ID, &domain.RoutingConfig{
+		DomainStrategy: "",
+		Rules:          []domain.RoutingRule{apiRule, dupRule, dupRule},
+	}); err != nil {
+		t.Fatalf("SaveRoutingConfigByNode failed: %v", err)
+	}
+
+	stored, err := nodeRepo.GetByID(ctx, node.ID)
+	if err != nil {
+		t.Fatalf("GetByID failed: %v", err)
+	}
+	var persisted domain.RoutingConfig
+	if err := json.Unmarshal([]byte(stored.RoutingJSON), &persisted); err != nil {
+		t.Fatalf("unmarshal persisted RoutingJSON failed: %v", err)
+	}
+	if persisted.DomainStrategy != "IPIfNonMatch" {
+		t.Fatalf("expected default DomainStrategy=IPIfNonMatch, got %q", persisted.DomainStrategy)
+	}
+	if len(persisted.Rules) != 1 || len(persisted.Rules[0].Domain) != 1 || persisted.Rules[0].Domain[0] != "geosite:cn" {
+		t.Fatalf("expected api rule stripped and duplicate rules deduplicated to 1 rule, got %+v", persisted.Rules)
+	}
+}
+
+
 
 
 

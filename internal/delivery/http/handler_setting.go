@@ -3,6 +3,7 @@ package http
 import (
 	"net/http"
 
+	"panel/internal/delivery/http/middleware"
 	"panel/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -21,7 +22,7 @@ func NewSettingHandler(settingSvc *service.SettingService) *SettingHandler {
 func (h *SettingHandler) GetSettings(c *gin.Context) {
 	settings, err := h.settingSvc.GetAllSettings(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to load settings", err)
 		return
 	}
 	c.JSON(http.StatusOK, settings)
@@ -34,8 +35,8 @@ func (h *SettingHandler) SaveSettings(c *gin.Context) {
 		return
 	}
 
-	if err := h.settingSvc.UpdateSettings(c.Request.Context(), body, c.ClientIP()); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	if err := h.settingSvc.UpdateSettings(c.Request.Context(), body, middleware.GetRealClientIP(c)); err != nil {
+		writeInternalError(c, "failed to update settings", err)
 		return
 	}
 

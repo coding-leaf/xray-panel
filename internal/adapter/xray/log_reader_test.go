@@ -822,6 +822,49 @@ func TestReadLastLinesFiltered_OutboundAndLevel(t *testing.T) {
 	}
 }
 
+func TestReadLastLinesFiltered_MultiChunkAndOversizedLine(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. Multi-chunk line (~200KB, >64KB chunk size, <1MB cap) must be reassembled accurately.
+	multiChunkFile := filepath.Join(tmpDir, "multichunk.log")
+	longBody := strings.Repeat("A", 200*1024)
+	longLine := "2026/09/12 10:00:01 127.0.0.1:1000 accepted tcp:example.com:443 [vless-in -> direct] " + longBody
+	content := "2026/09/12 10:00:00 [vless-in -> direct] before\n" + longLine + "\n2026/09/12 10:00:02 [vless-in -> direct] after\n"
+	if err := os.WriteFile(multiChunkFile, []byte(content), 0600); err != nil {
+		t.Fatalf("write multichunk log failed: %v", err)
+	}
+
+	got, err := ReadLastLinesFiltered(multiChunkFile, 10, LogFilter{InboundTag: "vless-in"})
+	if err != nil {
+		t.Fatalf("ReadLastLinesFiltered multichunk failed: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 lines, got %d", len(got))
+	}
+	if got[1] != longLine {
+		t.Fatalf("reassembled multi-chunk line mismatch: got len=%d, want len=%d", len(got[1]), len(longLine))
+	}
+
+	// 2. Oversized single line without newline (2.5MB > 1MB maxLineBytes) must be bounded safely without OOM / O(N^2).
+	oversizedFile := filepath.Join(tmpDir, "oversized.log")
+	oversizedPrefix := "2026/09/12 10:00:05 [vless-in -> direct] "
+	oversizedPayload := oversizedPrefix + strings.Repeat("Z", 2500*1024)
+	if err := os.WriteFile(oversizedFile, []byte(oversizedPayload), 0600); err != nil {
+		t.Fatalf("write oversized log failed: %v", err)
+	}
+
+	oversizedGot, err := ReadLastLinesFiltered(oversizedFile, 10, LogFilter{})
+	if err != nil {
+		t.Fatalf("ReadLastLinesFiltered oversized failed: %v", err)
+	}
+	if len(oversizedGot) != 1 {
+		t.Fatalf("expected 1 bounded line, got %d", len(oversizedGot))
+	}
+	if len(oversizedGot[0]) > 1024*1024 {
+		t.Fatalf("expected oversized single line capped at <= 1MB, got len=%d", len(oversizedGot[0]))
+	}
+}
+
 func BenchmarkParseAccessLogLine(b *testing.B) {
 	line := "2026/09/12 10:00:01.123 127.0.0.1:1000 accepted tcp:example.com:443 [vless-in -> direct] email: alice@test.com"
 	b.ResetTimer()
@@ -878,5 +921,120 @@ func BenchmarkMatchLevelBytes(b *testing.B) {
 		if !matchLevelBytes(line, "WARN") {
 			b.Fatal("not matched")
 		}
+	}
+}
+
+func BenchmarkReadLastLines(b *testing.B) {
+	tmpDir := b.TempDir()
+	logFile := filepath.Join(tmpDir, "bench.log")
+	var sb strings.Builder
+	for i := 0; i < 1000; i++ {
+		sb.WriteString("2026/09/12 10:00:01.123 127.0.0.1:1000 accepted tcp:example.com:443 [vless-in -> direct] email: alice@test.com\n")
+	}
+	if err := os.WriteFile(logFile, []byte(sb.String()), 0600); err != nil {
+		b.Fatal(err)
+	}
+	filter := LogFilter{InboundTag: "vless-in"}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		lines, err := ReadLastLinesFiltered(logFile, 100, filter)
+		if err != nil || len(lines) != 100 {
+			b.Fatalf("unexpected result: len=%d err=%v", len(lines), err)
+		}
+	}
+}
+
+func BenchmarkReadLastLines_LongLine(b *testing.B) {
+	tmpDir := b.TempDir()
+	logFile := filepath.Join(tmpDir, "bench_long.log")
+	longLine := "2026/09/12 10:00:01 [vless-in -> direct] " + strings.Repeat("X", 512*1024) + "\n"
+	if err := os.WriteFile(logFile, []byte(longLine), 0600); err != nil {
+		b.Fatal(err)
+	}
+	filter := LogFilter{InboundTag: "vless-in"}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		lines, err := ReadLastLinesFiltered(logFile, 10, filter)
+		if err != nil || len(lines) != 1 {
+			b.Fatalf("unexpected result: len=%d err=%v", len(lines), err)
+		}
+	}
+}
+
+func TestLogScannerBytes_ZeroAllocations(t *testing.T) {
+	accessLine := []byte("2026/09/12 10:00:01.123 127.0.0.1:1000 accepted tcp:example.com:443 [vless-in -> direct] email: alice@test.com")
+	errorLine := []byte("2026/09/12 10:00:01.456 [Warning] [12345] Core: failed to process inbound connection")
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !matchInboundTagBytes(accessLine, "vless-in") {
+			t.Fatal("expected inbound tag match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("matchInboundTagBytes allocs = %v, want 0", allocs)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !matchOutboundTagBytes(accessLine, "direct") {
+			t.Fatal("expected outbound tag match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("matchOutboundTagBytes allocs = %v, want 0", allocs)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !matchLevelBytes(errorLine, "WARN") {
+			t.Fatal("expected level match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("matchLevelBytes allocs = %v, want 0", allocs)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !containsFoldASCII(accessLine, "ALICE@TEST.COM") {
+			t.Fatal("expected keyword match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("containsFoldASCII allocs = %v, want 0", allocs)
+	}
+
+	matchFilter := LogFilter{InboundTag: "vless-in", OutboundTag: "direct", Keyword: "ALICE"}
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !matchLineBytes(accessLine, matchFilter) {
+			t.Fatal("expected matchLineBytes match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("matchLineBytes allocs = %v, want 0", allocs)
+	}
+
+	missFilter := LogFilter{InboundTag: "other-in"}
+	if allocs := testing.AllocsPerRun(100, func() {
+		matched, _, _, _ := ParseLogLineFast(accessLine, missFilter)
+		if matched {
+			t.Fatal("expected filter miss")
+		}
+	}); allocs != 0 {
+		t.Fatalf("ParseLogLineFast (miss) allocs = %v, want 0", allocs)
+	}
+
+	errFilter := LogFilter{Level: "WARN", Keyword: "inbound"}
+	if allocs := testing.AllocsPerRun(100, func() {
+		matched, _, _, _ := ParseLogLineFast(errorLine, errFilter)
+		if !matched {
+			t.Fatal("expected error line match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("ParseLogLineFast (error line) allocs = %v, want 0", allocs)
+	}
+
+	// On an access log hit, only the 3 returned metadata strings (timeStr, fromIP, target) allocate.
+	if allocs := testing.AllocsPerRun(100, func() {
+		matched, ts, ip, tgt := ParseLogLineFast(accessLine, matchFilter)
+		if !matched || ts == "" || ip == "" || tgt == "" {
+			t.Fatal("expected access line match with metadata")
+		}
+	}); allocs > 3 {
+		t.Fatalf("ParseLogLineFast (access hit) allocs = %v, want <= 3", allocs)
 	}
 }

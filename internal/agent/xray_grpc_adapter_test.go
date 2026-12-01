@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"panel/internal/adapter/xray"
-	"panel/internal/adapter/xray/proto"
+	"panel/internal/xrayrpc"
+	"panel/internal/xrayrpc/proto"
 
 	"google.golang.org/grpc"
 	protobuf "google.golang.org/protobuf/proto"
@@ -37,7 +37,7 @@ func TestXrayGRPCAdapter_AddUser_ShadowsocksMethods(t *testing.T) {
 	go func() { _ = srv.Serve(lis) }()
 	defer srv.Stop()
 
-	grpcClient := xray.NewGRPCClient(lis.Addr().String())
+	grpcClient := xrayrpc.NewGRPCClient(lis.Addr().String())
 	defer func() { _ = grpcClient.Close() }()
 
 	adapter, err := NewXrayGRPCAdapter(grpcClient)

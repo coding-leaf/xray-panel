@@ -4,6 +4,29 @@
 
 ---
 
+## Unreleased (2026-12) - 安全纵深加固、全栈包体瘦身、并发与 Agent 低功耗优化及前后端巨石模块化拆解
+
+- **安全基线纵深加固与生产缺陷修复 (`internal/config`, `internal/service`, `internal/adapter`, `internal/delivery/http`, `web/src/views/settings/`)**：
+  - **跨节点 Agent 流量归属隔离**：`ApplyNodeTrafficBatch` 仅累加归属于当前 `nodeID` 启用入站的授权用户流量，忽略越权/未知 `email` 并记录告警，阻断受损边缘节点触发全局用户配额断网（DoS）；
+  - **1A 核心路径运行期只读锁定（平滑兼容旧版直接升级）**：新增 `-xray-geodata-dir` / `XRAY_GEODATA_DIR` 与显式覆盖追踪；启动期兼容加载旧版 DB 遗留路径并规范化相对路径、输出 `slog.Warn` 迁移提示；运行期 `POST /api/settings` 忽略 `xray_config_path`/`xray_bin_path`/`xray_service_name`/`xray_geodata_dir` 写入，前端设置页改为只读展示与迁移提示条；`GeoDataService` 锁定启动期不可变目录；`LogService` 按配置目录解析相对日志路径、阻断 `..` 穿越与符号链接越界，限定受控目录（支持 `PANEL_ALLOWED_LOG_DIRS` 追加）；
+  - **代理头、响应头、Reality SSRF 与脱敏加固**：`GetRealClientIP` 默认优先 `X-Real-IP`/`X-Forwarded-For`（仅 `PANEL_TRUST_CF_HEADER=true` 优先 `CF-Connecting-IP`），抽共享 `ResolveRequestOrigin` 仅对受信代理采信转发头并统一审计 IP 口径；`SetupRouter` 全局注入 `CSP` / `X-Frame-Options: DENY` / `X-Content-Type-Options: nosniff` / `Referrer-Policy`；`DefaultRealityProber` 拨号钩子阻断私网/环回/云元数据 SSRF，编译与探测拒绝 `dest`/`serverNames` CRLF 与空白；`GET /api/settings` 对 `tg_bot_token` 脱敏返回 `********` 且前端改 `password` 输入框；后端改密强制 `8..72` 字节返 `400`；`/sub/:token` 与 500 内部错误统一脱敏；
+  - **高危业务缺陷与测试修复**：修复 Telegram 内联按钮 `user:toggle` 零值覆写清零用户配额/到期时间/重置日/IP 限制（新增 `UserService.SetUserEnabled` 与真实 SQLite 联调单测）；为本机入站 CRUD 补齐独立超时上下文 Saga 回滚与 `DeleteInbound` 级联清理用户 `InboundTags` 及僵尸 `VlessRoute` 规则；修复 `GormConfigSnapshotRepository.GetByID` 映射 `domain.ErrNotFound` 使缺失快照回滚正确返 `404`；修复 `router_protection_test.go` 10MB 请求体防护假阳性断言与 `SettingService.UpdateSettings` 静默吞错。
+- **全栈包体瘦身与静态传输优化 (`.github/workflows/`, `web/vite.config.ts`, `web/src/mock/`, `internal/delivery/http/router.go`)**：
+  - 全链路构建参数补齐 `-trimpath -tags "nomsgpack grpcnotrace" -ldflags="-s -w"`（`agent` 配 `-tags "grpcnotrace"`），Linux amd64 `panel` 由 `31.58 MiB` 降至 **`24.92 MiB`（-21.1%）**、`cmd/agent` 由 `11.90 MiB` 降至 **`9.62 MiB`（-19.2%）**；
+  - 抽离轻量 `web/src/mock/env.ts`，业务代码改为按需动态 `import('../mock')` 独立 `mock-demo` 异步分包（生产主入口 JS 原始体积 **-65.5%**，gzip 后仅 **8.98 KB**），并补齐 Mock `/outbounds`/`/routing`/`/dns` 的 `?nodeId=` 隔离；
+  - `web/vite.config.ts` 新增零依赖内联 `.gz` 预压缩插件（仅生产模式生效，`build:demo` 保留原文件兼容 GitHub Pages），`router.go` 实现预压缩 `.gz` 透明流式响应与解压兜底，嵌入 `web/dist` 体积由 `1,068 KB` 降至 **`329 KB`（-69.2%）**；移除 `App.vue` 冗余导入 `package.json` 并删除 1,420 行零引用孤儿文件 `NodeOpsDrawer.vue`。
+- **SQLite 并发读、后端锁控、Agent 零无谓落盘与前端运行时性能优化 (`internal/adapter/repository`, `internal/service`, `internal/agent`, `internal/adapter/xray`, `web/src/`)**：
+  - 新增 `InitSQLitePool` / `OpenSQLiteReadOnly` 文件型 WAL 并发只读池（`query_only(1)`，`MaxOpenConns=4`，`:memory:` 强守单池），补充 3 组复合索引，Dashboard/告警/月度重置改 SQL 聚合与过滤查询，`ApplyNodeTrafficBatch`/`BatchSyncTraffic` 改每批 200 条 `CASE` 批量更新，`CheckNodeQuotasAt` 改为批量查节点日流量消除 N+1；
+  - `MonitorService.GetDashboardData`、`SystemdSupervisor.GetStatus`、`NodeService.AuthenticateAgent` 接入 `singleflight`；`ConfigService.mu` 升级 `sync.RWMutex` 且端口探测/Reality 巡检改有界并发池；纯远端用户变更跳过 Master 本地重编译；`GeoDataService` 接入根 `ctx` 与 `Shutdown` 优雅退出；`log_reader.go` 修复极长单行 `O(N²)` 内存分配并设 1MB 单行上限、新增 `testing.AllocsPerRun == 0` 门禁单测；
+  - Agent 稳态心跳为 `QuotaStore` 与 `SyncStateStore` 增加脏检查消除每日无谓 `fsync`，`ConfigManager` 基于 `(ModTime, Size)` 缓存配置哈希与入站元数据，稳态跳过整片深拷贝与无哈希变更漂移 ACK，`/proc/*` 指标扫描改复用 `bufio.Reader` 0-alloc 解析，`agent.Client` 配独立 `http.Transport`；
+  - 前端新增 `useDesktopMedia` 将 `UserTable`/`NodesView`/`RoutingView` 改为单分支 `v-if` 挂载（DOM 减半），`useUserList` 改用 `computed Map` 预解析入站与子路由并引入 `shallowRef` + `Set`，`DashboardView` 并发拉取并降频 `/reality/status` 至 60s，清理 `App.vue` 残留定时器与重叠轮询。
+- **前后端巨石模块化拆解、依赖隔离与测试补强 (`web/src/`, `internal/xrayrpc/`, `internal/domain/`, `internal/service/`, `internal/adapter/`, `internal/delivery/http/`)**：
+  - 下沉 `CreateUserDTO` / `RealityProber` 至 `internal/domain`，抽出轻量 `internal/xrayrpc` 彻底剥离 `cmd/agent` 对 `adapter/xray`、`x/crypto`、`jsonc` 的依赖；同包拆分 7 大后端巨石（`node_service`、`config_service`、`user_service`、`telegram/bot`、`agent/runner`、`xray/compiler`、`xray/log_reader`，安装脚本迁出为 `//go:embed` 模板），全仓非测试 Go 文件全部 ≤ 680 行；
+  - 拆分前端 8 大超千行巨石（`LogsView`、`InboundFormDrawer`、`mock/`、`RoutingView`、`NodeWorkbenchView`、`SettingsView`、`OutboundFormDrawer`、`NodesView`），下沉 `useNodeCommandPoll`、`useMasterDashboard`、`components/xray/*`、`utils/crypto.ts`、`constants/xray.ts` 并统一弹窗至 `Modal.vue`，全仓 `web/src` 零文件 > 900 行；
+  - 补齐 11 个新单测文件（含 6 个原零单测核心 HTTP Handler、`domain`、`xrayrpc`、`agent/client` 与确定性月末重置测试），同步对齐全量 `.trellis/spec/**` 文档。
+
+---
+
 ## v2.9.0 (2026-11) - 多节点工作台化重构、删节点依赖级联闭环与跨节点快捷中转互联
 
 - **节点工作台化与 6 入口极简导航收敛 (`web/src/App.vue`, `web/src/router/index.ts`, `web/src/views/NodeWorkbenchView.vue`, `web/src/views/NodesView.vue`)**：

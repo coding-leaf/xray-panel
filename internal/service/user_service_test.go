@@ -431,6 +431,10 @@ func (m *mockSupervisor) Restart(ctx context.Context) error {
 	return nil
 }
 
+func (m *mockSupervisor) GetStatus(ctx context.Context) (domain.ServiceStatus, error) {
+	return domain.ServiceStatus{Active: true}, nil
+}
+
 type xrayCall struct {
 	op    string // "add" or "remove"
 	tag   string
@@ -1763,5 +1767,215 @@ func TestUserService_DeleteUser_OrphanCleanupTolerance(t *testing.T) {
 		t.Fatalf("expected user 7 to remain deleted, got %+v", repo.users)
 	}
 }
+
+func TestUserService_PureRemoteVsMixedSkipsMasterRecompile(t *testing.T) {
+	ctx := context.Background()
+
+	inbRepo := &mockInboundRepo{
+		inbounds: []domain.Inbound{
+			{ID: 1, NodeID: 0, Tag: "local-vless", Protocol: "vless", Port: 443, Enabled: true},
+			{ID: 2, NodeID: 1, Tag: "remote-jp", Protocol: "vless", Port: 8443, Enabled: true},
+			{ID: 3, NodeID: 2, Tag: "remote-sg", Protocol: "vless", Port: 9443, Enabled: true},
+		},
+	}
+	userRepo := &mockUserRepo{}
+	mockXray := &mockXrayManager{}
+	mockCfg := &mockConfigSynchronizer{}
+	svc := NewUserService(userRepo, inbRepo, nil, mockXray, mockCfg)
+
+	// 1. Pure remote user: Create / Update (remote->remote) / ResetTraffic / ResetSubToken / Batch* / Delete must skip Master sync.
+	remoteUser, err := svc.CreateUser(ctx, CreateUserDTO{
+		Email:       "pure-remote@test.com",
+		InboundTags: []string{"remote-jp"},
+		TotalBytes:  1000,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser pure remote failed: %v", err)
+	}
+	if _, err := svc.UpdateUser(ctx, remoteUser.ID, domain.UpdateUserDTO{
+		Email:       "pure-remote@test.com",
+		InboundTags: []string{"remote-jp", "remote-sg"},
+		Remark:      "remote-only",
+		TotalBytes:  1000,
+	}); err != nil {
+		t.Fatalf("UpdateUser remote->remote failed: %v", err)
+	}
+	if err := svc.ResetTraffic(ctx, remoteUser.ID); err != nil {
+		t.Fatalf("ResetTraffic pure remote failed: %v", err)
+	}
+	if _, err := svc.ResetSubToken(ctx, remoteUser.ID); err != nil {
+		t.Fatalf("ResetSubToken pure remote failed: %v", err)
+	}
+	if err := svc.BatchRenew(ctx, []uint{remoteUser.ID}, 7); err != nil {
+		t.Fatalf("BatchRenew pure remote failed: %v", err)
+	}
+	if err := svc.BatchSetStatus(ctx, []uint{remoteUser.ID}, false); err != nil {
+		t.Fatalf("BatchSetStatus pure remote failed: %v", err)
+	}
+	if err := svc.BatchSetStatus(ctx, []uint{remoteUser.ID}, true); err != nil {
+		t.Fatalf("BatchSetStatus re-enable pure remote failed: %v", err)
+	}
+	if err := svc.BatchResetTraffic(ctx, []uint{remoteUser.ID}); err != nil {
+		t.Fatalf("BatchResetTraffic pure remote failed: %v", err)
+	}
+	mockCfg.mu.Lock()
+	syncAfterRemote := mockCfg.syncCalls
+	saveAfterRemote := mockCfg.saveCalls
+	mockCfg.mu.Unlock()
+	if syncAfterRemote != 0 || saveAfterRemote != 0 {
+		t.Fatalf("expected 0 Master config sync/save calls for pure remote user, got sync=%d save=%d", syncAfterRemote, saveAfterRemote)
+	}
+
+	// 2. Migrating remote -> local must trigger Master sync.
+	if _, err := svc.UpdateUser(ctx, remoteUser.ID, domain.UpdateUserDTO{
+		Email:       "pure-remote@test.com",
+		InboundTags: []string{"remote-jp", "local-vless"},
+	}); err != nil {
+		t.Fatalf("UpdateUser remote->mixed failed: %v", err)
+	}
+	mockCfg.mu.Lock()
+	syncAfterMix := mockCfg.syncCalls
+	mockCfg.mu.Unlock()
+	if syncAfterMix != 1 {
+		t.Fatalf("expected 1 Master sync when adding local inbound, got %d", syncAfterMix)
+	}
+
+	// 3. Migrating mixed -> pure remote must STILL trigger Master sync to remove user from Master config.
+	if _, err := svc.UpdateUser(ctx, remoteUser.ID, domain.UpdateUserDTO{
+		Email:       "pure-remote@test.com",
+		InboundTags: []string{"remote-sg"},
+	}); err != nil {
+		t.Fatalf("UpdateUser mixed->remote failed: %v", err)
+	}
+	mockCfg.mu.Lock()
+	syncAfterEvict := mockCfg.syncCalls
+	mockCfg.mu.Unlock()
+	if syncAfterEvict != 2 {
+		t.Fatalf("expected 2 Master syncs when removing local inbound, got %d", syncAfterEvict)
+	}
+
+	// 4. Deleting now pure-remote user must skip Master sync.
+	if err := svc.DeleteUser(ctx, remoteUser.ID); err != nil {
+		t.Fatalf("DeleteUser pure remote failed: %v", err)
+	}
+	mockCfg.mu.Lock()
+	syncAfterDeleteRemote := mockCfg.syncCalls
+	mockCfg.mu.Unlock()
+	if syncAfterDeleteRemote != 2 {
+		t.Fatalf("expected syncCalls to remain 2 on pure-remote DeleteUser, got %d", syncAfterDeleteRemote)
+	}
+
+	// 5. Mixed user creation and BatchDelete must trigger Master sync.
+	mixedUser, err := svc.CreateUser(ctx, CreateUserDTO{
+		Email:       "mixed@test.com",
+		InboundTags: []string{"local-vless", "remote-jp"},
+	})
+	if err != nil {
+		t.Fatalf("CreateUser mixed failed: %v", err)
+	}
+	if err := svc.BatchDelete(ctx, []uint{mixedUser.ID}); err != nil {
+		t.Fatalf("BatchDelete mixed failed: %v", err)
+	}
+	mockCfg.mu.Lock()
+	finalSync := mockCfg.syncCalls
+	finalSave := mockCfg.saveCalls
+	mockCfg.mu.Unlock()
+	if finalSync != 3 || finalSave != 1 {
+		t.Fatalf("expected syncCalls=3 saveCalls=1 after mixed create & batch delete, got sync=%d save=%d", finalSync, finalSave)
+	}
+}
+
+func TestCheckAndResetMonthlyTrafficAt_ShortMonthAndLeapYearClamping(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("non_leap_year_feb_28_clamps_29_and_31", func(t *testing.T) {
+		repo := &mockUserRepo{
+			users: []domain.User{
+				{ID: 1, Email: "d29@test.com", ResetDay: 29, LastResetMonth: 202501, UpBytes: 100, DownBytes: 200, Enabled: true},
+				{ID: 2, Email: "d31@test.com", ResetDay: 31, LastResetMonth: 202501, UpBytes: 300, DownBytes: 400, Enabled: true},
+				{ID: 3, Email: "done@test.com", ResetDay: 31, LastResetMonth: 202502, UpBytes: 500, DownBytes: 600, Enabled: true},
+			},
+		}
+		svc := NewUserService(repo, nil, nil, nil, nil)
+		now := time.Date(2025, time.February, 28, 10, 0, 0, 0, time.UTC)
+		if err := svc.CheckAndResetMonthlyTrafficAt(ctx, now); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		u1, _ := repo.GetByID(ctx, 1)
+		if u1.UpBytes != 0 || u1.DownBytes != 0 || u1.LastResetMonth != 202502 {
+			t.Fatalf("ResetDay=29 should reset on non-leap Feb 28, got %+v", u1)
+		}
+		u2, _ := repo.GetByID(ctx, 2)
+		if u2.UpBytes != 0 || u2.DownBytes != 0 || u2.LastResetMonth != 202502 {
+			t.Fatalf("ResetDay=31 should reset on non-leap Feb 28, got %+v", u2)
+		}
+		u3, _ := repo.GetByID(ctx, 3)
+		if u3.UpBytes != 500 || u3.DownBytes != 600 {
+			t.Fatalf("already reset user should remain untouched, got %+v", u3)
+		}
+	})
+
+	t.Run("leap_year_feb_28_does_not_trigger_29_or_31_until_feb_29", func(t *testing.T) {
+		repo := &mockUserRepo{
+			users: []domain.User{
+				{ID: 1, Email: "d28@test.com", ResetDay: 28, LastResetMonth: 202401, UpBytes: 100, DownBytes: 100, Enabled: true},
+				{ID: 2, Email: "d29@test.com", ResetDay: 29, LastResetMonth: 202401, UpBytes: 200, DownBytes: 200, Enabled: true},
+				{ID: 3, Email: "d31@test.com", ResetDay: 31, LastResetMonth: 202401, UpBytes: 300, DownBytes: 300, Enabled: true},
+			},
+		}
+		svc := NewUserService(repo, nil, nil, nil, nil)
+
+		feb28 := time.Date(2024, time.February, 28, 12, 0, 0, 0, time.UTC)
+		if err := svc.CheckAndResetMonthlyTrafficAt(ctx, feb28); err != nil {
+			t.Fatalf("unexpected error on feb28: %v", err)
+		}
+		if u1, _ := repo.GetByID(ctx, 1); u1.UpBytes != 0 || u1.LastResetMonth != 202402 {
+			t.Fatalf("ResetDay=28 should reset on leap Feb 28, got %+v", u1)
+		}
+		if u2, _ := repo.GetByID(ctx, 2); u2.UpBytes != 200 || u2.LastResetMonth != 202401 {
+			t.Fatalf("ResetDay=29 must NOT reset on leap Feb 28, got %+v", u2)
+		}
+		if u3, _ := repo.GetByID(ctx, 3); u3.UpBytes != 300 || u3.LastResetMonth != 202401 {
+			t.Fatalf("ResetDay=31 must NOT reset on leap Feb 28, got %+v", u3)
+		}
+
+		feb29 := time.Date(2024, time.February, 29, 0, 5, 0, 0, time.UTC)
+		if err := svc.CheckAndResetMonthlyTrafficAt(ctx, feb29); err != nil {
+			t.Fatalf("unexpected error on feb29: %v", err)
+		}
+		if u2, _ := repo.GetByID(ctx, 2); u2.UpBytes != 0 || u2.DownBytes != 0 || u2.LastResetMonth != 202402 {
+			t.Fatalf("ResetDay=29 should reset on leap Feb 29, got %+v", u2)
+		}
+		if u3, _ := repo.GetByID(ctx, 3); u3.UpBytes != 0 || u3.DownBytes != 0 || u3.LastResetMonth != 202402 {
+			t.Fatalf("ResetDay=31 should reset on leap Feb 29, got %+v", u3)
+		}
+	})
+
+	t.Run("thirty_day_month_clamps_31_to_30", func(t *testing.T) {
+		repo := &mockUserRepo{
+			users: []domain.User{
+				{ID: 1, Email: "d31@test.com", ResetDay: 31, LastResetMonth: 202503, UpBytes: 700, DownBytes: 800, Enabled: true},
+			},
+		}
+		svc := NewUserService(repo, nil, nil, nil, nil)
+		apr29 := time.Date(2025, time.April, 29, 23, 59, 0, 0, time.UTC)
+		if err := svc.CheckAndResetMonthlyTrafficAt(ctx, apr29); err != nil {
+			t.Fatalf("unexpected error on apr29: %v", err)
+		}
+		if u1, _ := repo.GetByID(ctx, 1); u1.UpBytes != 700 || u1.LastResetMonth != 202503 {
+			t.Fatalf("ResetDay=31 must NOT reset on Apr 29, got %+v", u1)
+		}
+
+		apr30 := time.Date(2025, time.April, 30, 0, 0, 0, 0, time.UTC)
+		if err := svc.CheckAndResetMonthlyTrafficAt(ctx, apr30); err != nil {
+			t.Fatalf("unexpected error on apr30: %v", err)
+		}
+		if u1, _ := repo.GetByID(ctx, 1); u1.UpBytes != 0 || u1.DownBytes != 0 || u1.LastResetMonth != 202504 {
+			t.Fatalf("ResetDay=31 should reset on Apr 30, got %+v", u1)
+		}
+	})
+}
+
 
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -339,3 +340,44 @@ func TestSubHandler_ClashVergeRealityIncludesMLKEM(t *testing.T) {
 		t.Fatalf("expected vless:// URI not to contain support-x25519mlkem768, got: %s", string(decoded))
 	}
 }
+
+type failingSubInboundRepo struct {
+	stubSubInboundRepo
+	err error
+}
+
+func (f *failingSubInboundRepo) ListAll(ctx context.Context) ([]domain.Inbound, error) {
+	return nil, f.err
+}
+
+func TestSubHandler_SanitizesInternalErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	user := &domain.User{
+		ID:       1,
+		Email:    "err@example.com",
+		UUID:     "11111111-1111-4111-8111-111111111111",
+		SubToken: "err-token-123",
+		Enabled:  true,
+	}
+	subSvc := service.NewSubService(
+		&stubSubUserRepo{user: user},
+		&failingSubInboundRepo{err: errors.New("sqlite3: unable to open /var/lib/xray-panel/panel.db")},
+		&stubSubSettingRepo{settings: map[string]string{}},
+	)
+	handler := NewSubHandler(subSvc)
+	router := gin.New()
+	router.GET("/sub/:token", handler.GetSubscription)
+
+	req := httptest.NewRequest(http.MethodGet, "/sub/"+user.SubToken, nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusOK {
+		t.Fatalf("expected non-200 on internal DB failure")
+	}
+	if strings.Contains(rec.Body.String(), "sqlite3") || strings.Contains(rec.Body.String(), "panel.db") {
+		t.Fatalf("subscription error leaked internal DB details: %q", rec.Body.String())
+	}
+}
+

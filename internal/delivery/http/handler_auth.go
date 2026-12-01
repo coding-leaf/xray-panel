@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	"panel/internal/delivery/http/middleware"
+	"panel/internal/domain"
 	"panel/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -41,7 +43,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	res, err := h.authSvc.Login(c.Request.Context(), req.Username, req.Password, req.Passcode, c.ClientIP())
+	res, err := h.authSvc.Login(c.Request.Context(), req.Username, req.Password, req.Passcode, middleware.GetRealClientIP(c))
 	if err != nil {
 		if errors.Is(err, service.ErrRequire2FA) || errors.Is(err, service.ErrInvalid2FACode) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid 2fa passcode", "require2fa": true})
@@ -71,7 +73,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	}
 
 	username, _ := c.Get("username")
-	newToken, err := h.authSvc.ChangePassword(c.Request.Context(), username.(string), req.OldPassword, req.NewPassword, c.ClientIP())
+	newToken, err := h.authSvc.ChangePassword(c.Request.Context(), username.(string), req.OldPassword, req.NewPassword, middleware.GetRealClientIP(c))
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
@@ -81,7 +83,11 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "incorrect old password"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "update password failed"})
+		if errors.Is(err, service.ErrInvalidPasswordLength) || errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		writeInternalError(c, "update password failed", err)
 		return
 	}
 
@@ -116,7 +122,7 @@ func (h *AuthHandler) Setup2FA(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate 2fa key"})
+		writeInternalError(c, "failed to generate 2fa key", err)
 		return
 	}
 
@@ -139,7 +145,7 @@ func (h *AuthHandler) Enable2FA(c *gin.Context) {
 	}
 
 	username, _ := c.Get("username")
-	newToken, err := h.authSvc.Enable2FA(c.Request.Context(), username.(string), req.Secret, req.Passcode, c.ClientIP())
+	newToken, err := h.authSvc.Enable2FA(c.Request.Context(), username.(string), req.Secret, req.Passcode, middleware.GetRealClientIP(c))
 	if err != nil {
 		if errors.Is(err, service.ErrInvalid2FACode) ||
 			errors.Is(err, service.Err2FAAlreadyEnabled) ||
@@ -152,7 +158,7 @@ func (h *AuthHandler) Enable2FA(c *gin.Context) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to enable 2fa"})
+		writeInternalError(c, "failed to enable 2fa", err)
 		return
 	}
 
@@ -176,7 +182,7 @@ func (h *AuthHandler) Disable2FA(c *gin.Context) {
 	}
 
 	username, _ := c.Get("username")
-	newToken, err := h.authSvc.Disable2FA(c.Request.Context(), username.(string), req.Password, req.Passcode, c.ClientIP())
+	newToken, err := h.authSvc.Disable2FA(c.Request.Context(), username.(string), req.Password, req.Passcode, middleware.GetRealClientIP(c))
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
@@ -194,7 +200,7 @@ func (h *AuthHandler) Disable2FA(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid 2fa passcode"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to disable 2fa"})
+		writeInternalError(c, "failed to disable 2fa", err)
 		return
 	}
 

@@ -217,7 +217,7 @@ import {
 } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import api from '../api'
-import { isMockMode } from '../mock'
+import { isMockMode } from '../mock/env'
 
 const router = useRouter()
 const username = ref('admin')

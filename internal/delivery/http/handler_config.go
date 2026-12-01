@@ -36,7 +36,7 @@ func writePerNodeConfigError(c *gin.Context, err error) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	writeInternalError(c, "node config operation failed", err)
 }
 
 type ConfigHandler struct {
@@ -69,7 +69,7 @@ func (h *ConfigHandler) GetRaw(c *gin.Context) {
 
 	raw, err := h.configSvc.GetRawConfig(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to read raw config", err)
 		return
 	}
 	c.Data(http.StatusOK, "application/json; charset=utf-8", raw)
@@ -109,7 +109,7 @@ func (h *ConfigHandler) SaveAndApply(c *gin.Context) {
 
 func (h *ConfigHandler) RestartService(c *gin.Context) {
 	if err := h.configSvc.RestartService(c.Request.Context()); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to restart xray service", err)
 		return
 	}
 
@@ -121,7 +121,7 @@ func (h *ConfigHandler) RestartService(c *gin.Context) {
 func (h *ConfigHandler) ListSnapshots(c *gin.Context) {
 	list, err := h.configSvc.ListSnapshots(c.Request.Context(), 20)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to list config snapshots", err)
 		return
 	}
 	c.JSON(http.StatusOK, list)
@@ -136,7 +136,11 @@ func (h *ConfigHandler) RollbackSnapshot(c *gin.Context) {
 	}
 
 	if err := h.configSvc.RollbackSnapshot(c.Request.Context(), id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		if errors.Is(err, domain.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "snapshot not found"})
+			return
+		}
+		writeInternalError(c, "failed to rollback config snapshot", err)
 		return
 	}
 

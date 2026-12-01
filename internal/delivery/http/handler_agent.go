@@ -46,7 +46,7 @@ func (h *AgentHandler) Sync(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "agent sync failed", err)
 		return
 	}
 
@@ -93,7 +93,7 @@ func (h *AgentHandler) ReportCommandResult(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to record agent command result", err)
 		return
 	}
 

@@ -1,13 +1,14 @@
 package middleware
 
 import (
-	"fmt"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"panel/internal/pkg/clientip"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
@@ -24,110 +25,25 @@ const (
 	limiterEntryTTL   = 10 * time.Minute
 )
 
-var (
-	trustedProxiesMu sync.RWMutex
-	trustedProxyNets = defaultTrustedProxyNets()
-)
-
-func defaultTrustedProxyNets() []*net.IPNet {
-	nets, err := ParseTrustedProxyCIDRs([]string{"127.0.0.1/8", "::1/128"})
-	if err != nil {
-		return nil
-	}
-	return nets
-}
-
 // ParseTrustedProxyCIDRs parses a list of CIDR strings or bare IP addresses into []*net.IPNet.
 func ParseTrustedProxyCIDRs(cidrs []string) ([]*net.IPNet, error) {
-	nets := make([]*net.IPNet, 0, len(cidrs))
-	for _, raw := range cidrs {
-		s := strings.TrimSpace(raw)
-		if s == "" {
-			continue
-		}
-		if strings.Contains(s, "/") {
-			_, ipNet, err := net.ParseCIDR(s)
-			if err != nil {
-				return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", raw, err)
-			}
-			nets = append(nets, ipNet)
-			continue
-		}
-		ip := net.ParseIP(s)
-		if ip == nil {
-			return nil, fmt.Errorf("invalid trusted proxy IP %q", raw)
-		}
-		maskBits := 128
-		if ip4 := ip.To4(); ip4 != nil {
-			ip = ip4
-			maskBits = 32
-		}
-		nets = append(nets, &net.IPNet{
-			IP:   ip,
-			Mask: net.CIDRMask(maskBits, maskBits),
-		})
-	}
-	return nets, nil
+	return clientip.ParseTrustedProxyCIDRs(cidrs)
 }
 
 // SetTrustedProxyCIDRs configures optional extra trusted proxy CIDRs alongside loopback (127.0.0.1/8, ::1/128).
 // Passing nil or an empty slice resets trusted proxies to loopback defaults.
 func SetTrustedProxyCIDRs(extraCIDRs []string) error {
-	extraNets, err := ParseTrustedProxyCIDRs(extraCIDRs)
-	if err != nil {
-		return err
-	}
-	combined := defaultTrustedProxyNets()
-	combined = append(combined, extraNets...)
-
-	trustedProxiesMu.Lock()
-	trustedProxyNets = combined
-	trustedProxiesMu.Unlock()
-	return nil
+	return clientip.SetTrustedProxyCIDRs(extraCIDRs)
 }
 
-func isTrustedProxyIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	trustedProxiesMu.RLock()
-	nets := trustedProxyNets
-	trustedProxiesMu.RUnlock()
-
-	for _, ipNet := range nets {
-		if ipNet != nil && ipNet.Contains(ip) {
-			return true
-		}
-	}
-	return false
+// IsTrustedProxyRequest reports whether the direct peer of c is a configured trusted proxy.
+func IsTrustedProxyRequest(c *gin.Context) bool {
+	return clientip.IsTrustedProxyRequest(c)
 }
 
-func extractRemoteIP(remoteAddr string) (net.IP, string) {
-	raw := strings.TrimSpace(remoteAddr)
-	if raw == "" {
-		return nil, ""
-	}
-	host := raw
-	if h, _, err := net.SplitHostPort(raw); err == nil {
-		host = h
-	}
-	host = strings.TrimPrefix(host, "[")
-	host = strings.TrimSuffix(host, "]")
-	if ip := net.ParseIP(host); ip != nil {
-		return ip, ip.String()
-	}
-	return nil, host
-}
-
-func parseValidIP(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if ip := net.ParseIP(s); ip != nil {
-		return ip.String()
-	}
-	return ""
+// ResolveRequestOrigin 安全解析请求外部访问 Origin（scheme://host）。
+func ResolveRequestOrigin(c *gin.Context) string {
+	return clientip.ResolveRequestOrigin(c)
 }
 
 type ipLimiterShard struct {
@@ -247,42 +163,9 @@ func parseRate(rateFormatted string, defaultLimit int) (rate.Limit, int) {
 	return rate.Limit(float64(limit) / period.Seconds()), limit
 }
 
-// GetRealClientIP 通用获取客户端真实 IP 函数：
-// 仅当直连 RemoteAddr 属于受信代理（默认 127.0.0.1/8、::1/128 及空 RemoteAddr，支持 SetTrustedProxyCIDRs 扩展）时，
-// 才按 CF-Connecting-IP -> X-Real-IP -> X-Forwarded-For 顺序解析有效 IP；
-// 非受信直连对端强制忽略所有转发请求头并直接返回直连 socket IP，防止伪造头绕过限流。
+// GetRealClientIP 通用获取客户端真实 IP 函数（委托 clientip.GetRealClientIP）。
 func GetRealClientIP(c *gin.Context) string {
-	if c == nil || c.Request == nil {
-		return ""
-	}
-
-	remoteAddr := strings.TrimSpace(c.Request.RemoteAddr)
-	remoteIP, socketIP := extractRemoteIP(remoteAddr)
-	if remoteAddr != "" && !isTrustedProxyIP(remoteIP) {
-		if socketIP != "" {
-			return socketIP
-		}
-		return strings.TrimSpace(c.ClientIP())
-	}
-
-	if cfIP := parseValidIP(c.GetHeader("CF-Connecting-IP")); cfIP != "" {
-		return cfIP
-	}
-	if realIP := parseValidIP(c.GetHeader("X-Real-IP")); realIP != "" {
-		return realIP
-	}
-	if xff := strings.TrimSpace(c.GetHeader("X-Forwarded-For")); xff != "" {
-		for _, part := range strings.Split(xff, ",") {
-			if ip := parseValidIP(part); ip != "" {
-				return ip
-			}
-		}
-	}
-
-	if socketIP != "" {
-		return socketIP
-	}
-	return strings.TrimSpace(c.ClientIP())
+	return clientip.GetRealClientIP(c)
 }
 
 func NewRateLimiter(rateFormatted string) gin.HandlerFunc {

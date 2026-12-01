@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"panel/internal/domain"
 
@@ -263,6 +264,7 @@ func TestUserRepo_BatchSyncTraffic_MultiBatchUpsert(t *testing.T) {
 	const totalUsers = 250
 	deltas1 := make([]domain.UserTrafficDelta, 0, totalUsers)
 	deltas2 := make([]domain.UserTrafficDelta, 0, totalUsers)
+	inDeltas := make([]domain.InboundTrafficDelta, 0, totalUsers)
 	for i := 0; i < totalUsers; i++ {
 		email := fmt.Sprintf("user-%03d@test.com", i)
 		u := &domain.User{
@@ -273,15 +275,27 @@ func TestUserRepo_BatchSyncTraffic_MultiBatchUpsert(t *testing.T) {
 		if err := repo.Create(ctx, u); err != nil {
 			t.Fatalf("create user %d failed: %v", i, err)
 		}
+		tag := fmt.Sprintf("in-batch-%03d", i)
+		if err := db.Create(&domain.Inbound{Tag: tag, Port: 30000 + i, Protocol: "vless"}).Error; err != nil {
+			t.Fatalf("create inbound %d failed: %v", i, err)
+		}
 		deltas1 = append(deltas1, domain.UserTrafficDelta{Email: email, Up: 100 + int64(i), Down: 200 + int64(i)})
 		deltas2 = append(deltas2, domain.UserTrafficDelta{Email: email, Up: 50, Down: 75})
+		inDeltas = append(inDeltas, domain.InboundTrafficDelta{Tag: tag, Up: 10 + int64(i), Down: 20 + int64(i)})
 	}
 
-	if _, err := repo.BatchSyncTraffic(ctx, deltas1, nil, "2026-11-13"); err != nil {
+	if _, err := repo.BatchSyncTraffic(ctx, deltas1, inDeltas, "2026-11-13"); err != nil {
 		t.Fatalf("round 1 BatchSyncTraffic failed: %v", err)
 	}
 	if _, err := repo.BatchSyncTraffic(ctx, deltas2, nil, "2026-11-13"); err != nil {
 		t.Fatalf("round 2 BatchSyncTraffic failed: %v", err)
+	}
+	var sampleInbound domain.Inbound
+	if err := db.Where("tag = ?", "in-batch-249").First(&sampleInbound).Error; err != nil {
+		t.Fatalf("query sample inbound failed: %v", err)
+	}
+	if sampleInbound.UpBytes != 259 || sampleInbound.DownBytes != 269 {
+		t.Fatalf("unexpected sample inbound traffic: up=%d down=%d", sampleInbound.UpBytes, sampleInbound.DownBytes)
 	}
 
 	var count int64
@@ -298,5 +312,73 @@ func TestUserRepo_BatchSyncTraffic_MultiBatchUpsert(t *testing.T) {
 	}
 	if sample.UpBytes != (100+249+50) || sample.DownBytes != (200+249+75) {
 		t.Fatalf("unexpected accumulated sample log: up=%d down=%d", sample.UpBytes, sample.DownBytes)
+	}
+}
+
+func TestUserRepo_SQLAggregationsAndFilteredQueries(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewUserRepository(db)
+	ctx := context.Background()
+
+	nowMs := time.Now().UnixMilli()
+	users := []*domain.User{
+		{
+			UUID: "u-1", Email: "active-unlimited@test.com", SubToken: "tok-1",
+			Enabled: true, TotalBytes: 0, ResetDay: 15, LastResetMonth: 202611,
+		},
+		{
+			UUID: "u-2", Email: "active-quota@test.com", SubToken: "tok-2",
+			Enabled: true, TotalBytes: 1000, UpBytes: 400, DownBytes: 450,
+			ExpireTime: nowMs + 86400_000, ResetDay: 1, LastResetMonth: 202612,
+		},
+		{
+			UUID: "u-3", Email: "over-quota@test.com", SubToken: "tok-3",
+			Enabled: true, TotalBytes: 1000, UpBytes: 600, DownBytes: 400,
+			ResetDay: 5, LastResetMonth: 202611,
+		},
+		{
+			UUID: "u-4", Email: "expired@test.com", SubToken: "tok-4",
+			Enabled: true, TotalBytes: 0, ExpireTime: nowMs - 1000,
+		},
+		{
+			UUID: "u-5", Email: "disabled@test.com", SubToken: "tok-5",
+			Enabled: true, TotalBytes: 2000,
+		},
+	}
+	for _, u := range users {
+		if err := repo.Create(ctx, u); err != nil {
+			t.Fatalf("create %s failed: %v", u.Email, err)
+		}
+	}
+	// Explicitly disable u-5 (GORM default:true skips false on Create unless updated or pointer)
+	if err := repo.UpdateFields(ctx, users[4].ID, map[string]interface{}{"enabled": false}); err != nil {
+		t.Fatalf("disable u-5 failed: %v", err)
+	}
+
+	stats, err := repo.GetDashboardStats(ctx, nowMs)
+	if err != nil {
+		t.Fatalf("GetDashboardStats failed: %v", err)
+	}
+	if stats.TotalUsers != 5 {
+		t.Fatalf("expected TotalUsers=5, got %d", stats.TotalUsers)
+	}
+	if stats.ActiveUsers != 2 {
+		t.Fatalf("expected ActiveUsers=2, got %d", stats.ActiveUsers)
+	}
+
+	alertCandidates, err := repo.ListQuotaAlertCandidates(ctx)
+	if err != nil {
+		t.Fatalf("ListQuotaAlertCandidates failed: %v", err)
+	}
+	if len(alertCandidates) != 2 {
+		t.Fatalf("expected 2 enabled quota-limited candidates, got %d", len(alertCandidates))
+	}
+
+	resetCandidates, err := repo.ListMonthlyResetCandidates(ctx, 202612)
+	if err != nil {
+		t.Fatalf("ListMonthlyResetCandidates failed: %v", err)
+	}
+	if len(resetCandidates) != 2 {
+		t.Fatalf("expected 2 reset candidates for 202612, got %d", len(resetCandidates))
 	}
 }

@@ -15,14 +15,14 @@ type User struct {
 	Flow        string    `gorm:"type:varchar(32)" json:"flow"`
 	SubToken    string    `gorm:"type:varchar(64);uniqueIndex" json:"subToken"`
 	Remark      string    `gorm:"type:varchar(255)" json:"remark"`
-	TotalBytes  int64     `gorm:"default:0" json:"totalBytes"` // 0 为不限制
+	TotalBytes  int64     `gorm:"index:idx_users_enabled_total_bytes,priority:2;default:0" json:"totalBytes"` // 0 为不限制
 	UpBytes     int64     `gorm:"default:0" json:"upBytes"`
 	DownBytes   int64     `gorm:"default:0" json:"downBytes"`
 	ExpireTime  int64     `gorm:"default:0" json:"expireTime"` // 毫秒时间戳，0 为永不过期
-	ResetDay    int       `gorm:"column:reset_day;default:0" json:"resetDay"` // 每月几号重置流量 (0为不重置, 1-31)
-	LastResetMonth int    `gorm:"column:last_reset_month;default:0" json:"lastResetMonth"` // 最近一次重置年月 (格式如 202608)
+	ResetDay    int       `gorm:"column:reset_day;index:idx_users_reset_day_month,priority:1;default:0" json:"resetDay"` // 每月几号重置流量 (0为不重置, 1-31)
+	LastResetMonth int    `gorm:"column:last_reset_month;index:idx_users_reset_day_month,priority:2;default:0" json:"lastResetMonth"` // 最近一次重置年月 (格式如 202608)
 	IPLimit     int       `gorm:"column:ip_limit;default:0" json:"ipLimit"`   // 并发连接限制 (0为不限制)
-	Enabled     bool      `gorm:"default:true" json:"enabled"`
+	Enabled     bool      `gorm:"index:idx_users_enabled_total_bytes,priority:1;default:true" json:"enabled"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 
@@ -53,6 +53,55 @@ func (u *User) GetInboundTagList() []string {
 	}
 	return nil
 }
+
+// FilterDeletedInboundTags 从用户授权的 InboundTags 与遗留 InboundTag 中移除已删除的入站标签集合。
+func FilterDeletedInboundTags(rawTags, rawLegacyTag string, deletedSet map[string]struct{}) (string, string, bool) {
+	var remaining []string
+	tagsChanged := false
+	if rawTags != "" {
+		parts := strings.Split(rawTags, ",")
+		remaining = make([]string, 0, len(parts))
+		for _, part := range parts {
+			tag := strings.TrimSpace(part)
+			if tag == "" {
+				continue
+			}
+			if _, removed := deletedSet[tag]; removed {
+				tagsChanged = true
+				continue
+			}
+			remaining = append(remaining, tag)
+		}
+	}
+
+	legacyTag := strings.TrimSpace(rawLegacyTag)
+	legacyRemoved := false
+	if legacyTag != "" {
+		if _, removed := deletedSet[legacyTag]; removed {
+			legacyRemoved = true
+		}
+	}
+
+	if !tagsChanged && !legacyRemoved {
+		return rawTags, rawLegacyTag, false
+	}
+
+	newTags := rawTags
+	if tagsChanged {
+		newTags = strings.Join(remaining, ",")
+	}
+
+	newLegacyTag := rawLegacyTag
+	if legacyRemoved {
+		if len(remaining) > 0 {
+			newLegacyTag = remaining[0]
+		} else {
+			newLegacyTag = ""
+		}
+	}
+	return newTags, newLegacyTag, true
+}
+
 
 // HasInbound 检查用户是否拥有指定节点的权限
 func (u *User) HasInbound(tag string) bool {
@@ -102,6 +151,21 @@ type UserShareResponse struct {
 	SubToken   string          `json:"subToken"`
 	AllSubURL  string          `json:"allSubUrl"`
 	Nodes      []NodeShareInfo `json:"nodes"`
+}
+
+type CreateUserDTO struct {
+	Email       string   `json:"email" binding:"required"`
+	UUID        string   `json:"uuid"`
+	SubToken    string   `json:"subToken"`
+	Remark      string   `json:"remark"`
+	InboundTag  string   `json:"inboundTag"`
+	InboundTags []string `json:"inboundTags"`
+	Flow        string   `json:"flow"`
+	TotalBytes  int64    `json:"totalBytes"`
+	ExpireDays  int      `json:"expireDays"`
+	ExpireTime  int64    `json:"expireTime"`
+	ResetDay    int      `json:"resetDay"`
+	IPLimit     int      `json:"ipLimit"`
 }
 
 type UpdateUserDTO struct {
@@ -158,4 +222,5 @@ func (u *UpdateUserDTO) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
+
 

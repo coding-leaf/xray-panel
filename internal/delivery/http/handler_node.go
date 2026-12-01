@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"panel/internal/delivery/http/middleware"
 	"panel/internal/domain"
 	"panel/internal/service"
 
@@ -46,7 +47,7 @@ func parseUintIDParam(c *gin.Context, name string) (uint, bool) {
 func (h *NodeHandler) List(c *gin.Context) {
 	nodes, err := h.nodeSvc.ListNodes(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to list nodes", err)
 		return
 	}
 	c.JSON(http.StatusOK, nodes)
@@ -63,7 +64,7 @@ func (h *NodeHandler) Get(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to get node", err)
 		return
 	}
 	c.JSON(http.StatusOK, node)
@@ -82,7 +83,7 @@ func (h *NodeHandler) Create(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to create node", err)
 		return
 	}
 
@@ -112,7 +113,7 @@ func (h *NodeHandler) Update(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to update node", err)
 		return
 	}
 
@@ -131,7 +132,7 @@ func (h *NodeHandler) Dependencies(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to get node dependencies", err)
 		return
 	}
 	c.JSON(http.StatusOK, deps)
@@ -157,7 +158,7 @@ func (h *NodeHandler) Delete(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to delete node", err)
 		return
 	}
 
@@ -190,7 +191,7 @@ func (h *NodeHandler) RotateToken(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to rotate node token", err)
 		return
 	}
 
@@ -210,7 +211,7 @@ func (h *NodeHandler) ResetTraffic(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to reset node traffic", err)
 		return
 	}
 
@@ -225,18 +226,8 @@ func (h *NodeHandler) InstallScript(c *gin.Context) {
 	}
 
 	masterURL := c.Query("masterUrl")
-	if masterURL == "" && c.Request.Host != "" {
-		scheme := "http"
-		if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
-			scheme = "https"
-		}
-		reqHost := c.GetHeader("X-Forwarded-Host")
-		if reqHost == "" {
-			reqHost = c.Request.Host
-		}
-		if reqHost != "" {
-			masterURL = fmt.Sprintf("%s://%s", scheme, reqHost)
-		}
+	if masterURL == "" {
+		masterURL = middleware.ResolveRequestOrigin(c)
 	}
 
 	script, err := h.nodeSvc.RenderInstallScript(c.Request.Context(), id, masterURL)
@@ -249,7 +240,7 @@ func (h *NodeHandler) InstallScript(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to render node install script", err)
 		return
 	}
 
@@ -284,7 +275,7 @@ func (h *NodeHandler) GetCommandStatus(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to get node command status", err)
 		return
 	}
 

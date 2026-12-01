@@ -33,11 +33,12 @@ type LocalQuotaState struct {
 // QuotaStore atomically persists LocalQuotaState to spoolDir/quota_state.json
 // so the agent can enforce autonomous circuit breaking when Master is unreachable.
 type QuotaStore struct {
-	mu    sync.Mutex
-	dir   string
-	path  string
-	state LocalQuotaState
-	now   func() time.Time
+	mu        sync.Mutex
+	dir       string
+	path      string
+	state     LocalQuotaState
+	persisted bool
+	now       func() time.Time
 }
 
 // NewQuotaStore creates a QuotaStore backed by quota_state.json inside dir and loads any existing state.
@@ -64,15 +65,33 @@ func (s *QuotaStore) State() LocalQuotaState {
 }
 
 // UpdatePolicy refreshes the Master quota baseline, resets offline pending usage, and persists to disk.
+// When the policy, circuit-breaker flag, and zero offline pending usage are unchanged from the persisted
+// state, it skips rewriting quota_state.json and avoids unnecessary fsyncs.
 func (s *QuotaStore) UpdatePolicy(p QuotaPolicy, masterBroken bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.persisted &&
+		quotaPolicyEqual(s.state.Policy, p) &&
+		s.state.LocalCircuitBroken == masterBroken &&
+		s.state.LocalPendingUsedBytes == 0 {
+		return nil
+	}
 
 	s.state.Policy = p
 	s.state.LocalPendingUsedBytes = 0
 	s.state.LocalCircuitBroken = masterBroken
 	s.state.UpdatedAt = s.now().UTC()
 	return s.saveLocked()
+}
+
+func quotaPolicyEqual(a, b QuotaPolicy) bool {
+	return a.TrafficLimitBytes == b.TrafficLimitBytes &&
+		a.BreakThresholdPct == b.BreakThresholdPct &&
+		a.CountMode == b.CountMode &&
+		a.Multiplier == b.Multiplier &&
+		a.CycleUsedBytes == b.CycleUsedBytes &&
+		a.CycleMonth == b.CycleMonth
 }
 
 // RecordOfflineUsage accumulates offline traffic delta using the stored policy, persists it,
@@ -159,6 +178,7 @@ func (s *QuotaStore) loadLocked() error {
 	}
 
 	s.state = st
+	s.persisted = true
 	return nil
 }
 
@@ -197,5 +217,6 @@ func (s *QuotaStore) saveLocked() error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("rename quota state file: %w", err)
 	}
+	s.persisted = true
 	return nil
 }

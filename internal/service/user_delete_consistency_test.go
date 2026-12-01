@@ -36,6 +36,10 @@ func (m *mockSupervisorForConsistency) Restart(ctx context.Context) error {
 	return nil
 }
 
+func (m *mockSupervisorForConsistency) GetStatus(ctx context.Context) (domain.ServiceStatus, error) {
+	return domain.ServiceStatus{Active: true}, nil
+}
+
 type xrayHistoryCall struct {
 	op    string
 	tag   string

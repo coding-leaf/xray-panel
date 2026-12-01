@@ -5,7 +5,10 @@
       :users="users"
       :filtered-users="filteredUsers"
       :selected-user-ids="selectedUserIds"
+      :selected-user-id-set="selectedUserIdSet"
       :available-inbounds="availableInbounds"
+      :inbound-meta-map="inboundMetaMap"
+      :user-speeds="userSpeeds"
       :current-inspector-user-id="currentInspectorUser?.id"
       :online-users-count="onlineUsersCount"
       :enabled-users-count="enabledUsersCount"
@@ -96,7 +99,10 @@ const UserTrafficModal = defineAsyncComponent(
 const {
   users,
   availableInbounds,
+  inboundMetaMap,
+  userSpeeds,
   selectedUserIds,
+  selectedUserIdSet,
   searchQuery,
   statusFilter,
   filteredUsers,
@@ -128,9 +134,18 @@ const showInspectorDrawer = ref(false)
 const selectedInspectorUser = ref<UserItem | null>(null)
 const currentInspectorUser = computed(() => {
   if (!selectedInspectorUser.value) return null
-  return (
+  const base =
     users.value.find((u) => u.id === selectedInspectorUser.value?.id) || selectedInspectorUser.value
-  )
+  const speed = userSpeeds.value[base.email]
+  if (speed) {
+    return {
+      ...base,
+      upSpeed: speed.upSpeed,
+      downSpeed: speed.downSpeed,
+      isOnline: speed.isOnline,
+    }
+  }
+  return base
 })
 
 const showFormDrawer = ref(false)

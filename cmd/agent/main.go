@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"panel/internal/adapter/xray"
 	"panel/internal/agent"
 	"panel/internal/pkg/logger"
+	"panel/internal/xrayrpc"
 )
 
 // Version can be overridden at build time via -ldflags "-X 'main.Version=...'".
@@ -127,7 +127,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	grpcClient := xray.NewGRPCClient(cfg.xrayGRPC)
+	grpcClient := xrayrpc.NewGRPCClient(cfg.xrayGRPC)
 	defer func() {
 		if closeErr := grpcClient.Close(); closeErr != nil {
 			slog.Warn("Failed to close xray gRPC client", slog.String("error", closeErr.Error()))

@@ -4,7 +4,7 @@ import {
   type RouteLocationNormalized,
   type RouteRecordRaw,
 } from 'vue-router'
-import { isMockMode } from '../mock'
+import { isMockMode } from '../mock/env'
 
 const LoginView = () => import('../views/LoginView.vue')
 const PortalClaimView = () => import('../views/PortalClaimView.vue')

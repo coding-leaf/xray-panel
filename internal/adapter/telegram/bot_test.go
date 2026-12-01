@@ -824,6 +824,10 @@ func (m *mockUserService) UpdateUser(ctx context.Context, id uint, dto panelDoma
 	return u, nil
 }
 
+func (m *mockUserService) SetUserEnabled(ctx context.Context, id uint, enabled bool) (*panelDomain.User, error) {
+	return m.UpdateUser(ctx, id, panelDomain.UpdateUserDTO{Enabled: &enabled})
+}
+
 func (m *mockUserService) ResetTraffic(ctx context.Context, id uint) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1696,5 +1700,154 @@ func TestBotHandler_NodeCommands(t *testing.T) {
 		t.Fatalf("unexpected invalid id output: %s", invalidMsg.Params["text"])
 	}
 }
+
+func TestBotHandler_UserToggle_PreservesQuotaAndMetadata_RealUserService(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "tg_toggle_real.db")
+	db, err := repository.InitSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	userRepo := repository.NewUserRepository(db)
+	inboundRepo := repository.NewInboundRepository(db)
+	trafficLogRepo := repository.NewGormTrafficLogRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+
+	compiler := xray.NewXrayCompiler(8080)
+	cfgMgr := xray.NewConfigManager(filepath.Join(t.TempDir(), "tg_toggle_xray.json"), "")
+	configSvc := service.NewConfigService(cfgMgr, nil, inboundRepo, userRepo, snapshotRepo, compiler)
+	userSvc := service.NewUserService(userRepo, inboundRepo, trafficLogRepo, nil, configSvc)
+
+	ctx := context.Background()
+	if err := inboundRepo.Create(ctx, &panelDomain.Inbound{
+		NodeID:   0,
+		Tag:      "local-vless",
+		Port:     18451,
+		Protocol: "vless",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("create local inbound failed: %v", err)
+	}
+
+	wantExpire := time.Now().Add(30 * 24 * time.Hour).UnixMilli()
+	wantTotalBytes := int64(50 * 1024 * 1024 * 1024)
+	created, err := userSvc.CreateUser(ctx, service.CreateUserDTO{
+		Email:       "keep-quota@example.com",
+		InboundTags: []string{"local-vless"},
+		Flow:        "xtls-rprx-vision",
+		Remark:      "VIP-user",
+		TotalBytes:  wantTotalBytes,
+		ExpireTime:  wantExpire,
+		ResetDay:    15,
+		IPLimit:     3,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser failed: %v", err)
+	}
+
+	server := newMockTelegramServer(t)
+	endpoint := server.server.URL + "/bot%s/%s"
+	bot, err := tgbotapi.NewBotAPIWithAPIEndpoint("123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11", endpoint)
+	if err != nil {
+		t.Fatalf("failed to init mock bot: %v", err)
+	}
+	adminID := int64(88890)
+	adapter := telegram.NewBotAdapter("", adminID)
+	adapter.SetBotForTest(bot)
+
+	handler := telegram.NewBotHandler(adapter, userRepo, inboundRepo, nil, nil, userSvc, "https://panel.example.test")
+	runCtx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- handler.Start(runCtx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-errCh
+	})
+
+	server.SendCallbackUpdate(adminID, adminID, 2001, fmt.Sprintf("user:toggle:%d", created.ID))
+	_ = server.WaitEditMsg(t, 2*time.Second)
+	ans := server.WaitAnswerCb(t, 2*time.Second)
+	if !strings.Contains(ans.Params["text"], "已禁用") {
+		t.Fatalf("expected toggle disable toast, got: %s", ans.Params["text"])
+	}
+
+	afterDisable, err := userRepo.GetByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetByID after disable failed: %v", err)
+	}
+	if afterDisable.Enabled {
+		t.Fatalf("expected user to be disabled")
+	}
+	if afterDisable.TotalBytes != wantTotalBytes ||
+		afterDisable.ExpireTime != wantExpire ||
+		afterDisable.ResetDay != 15 ||
+		afterDisable.IPLimit != 3 ||
+		afterDisable.Remark != "VIP-user" ||
+		afterDisable.Flow != "xtls-rprx-vision" ||
+		afterDisable.InboundTags != "local-vless" {
+		t.Fatalf("user:toggle overwrote non-enabled fields: %+v", afterDisable)
+	}
+
+	server.SendCallbackUpdate(adminID, adminID, 2001, fmt.Sprintf("user:toggle:%d", created.ID))
+	_ = server.WaitEditMsg(t, 2*time.Second)
+	ans2 := server.WaitAnswerCb(t, 2*time.Second)
+	if !strings.Contains(ans2.Params["text"], "已启用") {
+		t.Fatalf("expected toggle enable toast, got: %s", ans2.Params["text"])
+	}
+	afterEnable, err := userRepo.GetByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetByID after enable failed: %v", err)
+	}
+	if !afterEnable.Enabled {
+		t.Fatalf("expected user to be re-enabled")
+	}
+	if afterEnable.TotalBytes != wantTotalBytes || afterEnable.ExpireTime != wantExpire || afterEnable.ResetDay != 15 || afterEnable.IPLimit != 3 || afterEnable.Remark != "VIP-user" {
+		t.Fatalf("user:toggle re-enable corrupted fields: %+v", afterEnable)
+	}
+}
+
+func TestBotAdapter_SendMessageRespectsContextTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "getMe") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":123,"is_bot":true,"first_name":"TestBot","username":"test_bot"}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "sendMessage") {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(5 * time.Second):
+				_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer server.Close()
+
+	adapter := telegram.NewBotAdapter("123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11", 999)
+	adapter.SetAPIEndpointForTest(server.URL + "/bot%s/%s")
+	if err := adapter.Init(); err != nil {
+		t.Fatalf("adapter.Init failed: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := adapter.SendMessage(ctx, "hello")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected SendMessage to fail on short context timeout")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected SendMessage to abort promptly on ctx timeout, took %v", elapsed)
+	}
+}
+
 
 

@@ -2674,6 +2674,48 @@ func TestXrayCompiler_BuildRemoteNodeUsers_ShadowsocksMethod(t *testing.T) {
 	}
 }
 
+func TestXrayCompiler_RejectsRealityCRLFAndWhitespace(t *testing.T) {
+	compiler := xray.NewXrayCompiler()
+	cases := []struct {
+		name           string
+		streamSettings string
+	}{
+		{
+			name:           "serverNames with CRLF",
+			streamSettings: `{"network":"tcp","security":"reality","realitySettings":{"dest":"example.com:443","serverNames":["example.com\r\nHost: evil"],"privateKey":"priv"}}`,
+		},
+		{
+			name:           "serverNames with internal whitespace",
+			streamSettings: `{"network":"tcp","security":"reality","realitySettings":{"dest":"example.com:443","serverNames":["example.com evil.com"],"privateKey":"priv"}}`,
+		},
+		{
+			name:           "dest with CRLF",
+			streamSettings: `{"network":"tcp","security":"reality","realitySettings":{"dest":"example.com\r\n:443","serverNames":["example.com"],"privateKey":"priv"}}`,
+		},
+		{
+			name:           "dest with internal whitespace",
+			streamSettings: `{"network":"tcp","security":"reality","realitySettings":{"dest":"example.com :443","serverNames":["example.com"],"privateKey":"priv"}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inbounds := []domain.Inbound{{
+				Tag:            "vless-reality-bad",
+				Port:           443,
+				Protocol:       "vless",
+				Enabled:        true,
+				SettingsJSON:   `{"decryption":"none"}`,
+				StreamSettings: tc.streamSettings,
+			}}
+			if _, err := compiler.CompileToJSON(inbounds, nil, nil, nil, nil); err == nil {
+				t.Fatalf("expected CompileToJSON to reject %s", tc.name)
+			}
+		})
+	}
+}
+
+
 
 
 

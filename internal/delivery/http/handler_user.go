@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"panel/internal/delivery/http/middleware"
 	"panel/internal/domain"
 	"panel/internal/service"
 
@@ -32,7 +33,7 @@ func NewUserHandler(userSvc *service.UserService, subSvc *service.SubService, au
 func (h *UserHandler) List(c *gin.Context) {
 	users, err := h.userSvc.ListUsers(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to list users", err)
 		return
 	}
 	c.JSON(http.StatusOK, users)
@@ -80,7 +81,11 @@ func (h *UserHandler) Update(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		if errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		writeInternalError(c, "failed to update user", err)
 		return
 	}
 
@@ -102,7 +107,7 @@ func (h *UserHandler) Delete(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to delete user", err)
 		return
 	}
 
@@ -124,7 +129,7 @@ func (h *UserHandler) ResetTraffic(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to reset user traffic", err)
 		return
 	}
 
@@ -141,11 +146,7 @@ func (h *UserHandler) GetShareLink(c *gin.Context) {
 		return
 	}
 
-	scheme := "http"
-	if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
-		scheme = "https"
-	}
-	baseURL := fmt.Sprintf("%s://%s", scheme, c.Request.Host)
+	baseURL := middleware.ResolveRequestOrigin(c)
 
 	shareInfo, err := h.subSvc.GetUserShareInfo(c.Request.Context(), uint(id), baseURL)
 	if err != nil {
@@ -153,7 +154,7 @@ func (h *UserHandler) GetShareLink(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to generate share link", err)
 		return
 	}
 
@@ -180,7 +181,7 @@ func (h *UserHandler) GetTrafficHistory(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to get traffic history", err)
 		return
 	}
 
@@ -201,7 +202,7 @@ func (h *UserHandler) ResetToken(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to reset subscription token", err)
 		return
 	}
 
@@ -227,7 +228,7 @@ func (h *UserHandler) BatchRenew(c *gin.Context) {
 	}
 
 	if err := h.userSvc.BatchRenew(c.Request.Context(), req.IDs, req.Days); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "batch renew failed", err)
 		return
 	}
 
@@ -248,7 +249,7 @@ func (h *UserHandler) BatchResetTraffic(c *gin.Context) {
 	}
 
 	if err := h.userSvc.BatchResetTraffic(c.Request.Context(), req.IDs); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "batch reset traffic failed", err)
 		return
 	}
 
@@ -270,7 +271,7 @@ func (h *UserHandler) BatchStatus(c *gin.Context) {
 	}
 
 	if err := h.userSvc.BatchSetStatus(c.Request.Context(), req.IDs, req.Enabled); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "batch update user status failed", err)
 		return
 	}
 
@@ -292,7 +293,7 @@ func (h *UserHandler) BatchDelete(c *gin.Context) {
 	}
 
 	if err := h.userSvc.BatchDelete(c.Request.Context(), req.IDs); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "batch delete failed", err)
 		return
 	}
 

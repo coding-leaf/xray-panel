@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -17,6 +19,7 @@ type Config struct {
 	XrayGRPCAddr   string
 	XrayConfigPath string
 	XrayBinPath    string
+	XrayGeoDataDir string
 	DBPath         string
 	JWTSecret      string
 	LogLevel       string
@@ -25,11 +28,18 @@ type Config struct {
 	PublicURL      string
 	CORSOrigins    []string
 
+	XrayConfigPathExplicit bool
+	XrayBinPathExplicit    bool
+	ServiceNameExplicit    bool
+	XrayGeoDataDirExplicit bool
+
 	// 面板版本元数据
 	PanelVersion string
 	Commit       string
 	BuildTime    string
 }
+
+var validServiceNamePattern = regexp.MustCompile(`^[a-zA-Z0-9@_.:-]+$`)
 
 var exitFunc = os.Exit
 
@@ -59,6 +69,7 @@ func LoadWithFlagSet(fs *flag.FlagSet, args []string, version, commit, buildTime
 	fs.StringVar(&cfg.XrayGRPCAddr, "xray-grpc", getEnv("XRAY_GRPC_ADDR", "127.0.0.1:8080"), "Xray API gRPC listen address")
 	fs.StringVar(&cfg.XrayConfigPath, "xray-config", getEnv("XRAY_CONFIG_PATH", defaultConfig), "Path to xray config.json")
 	fs.StringVar(&cfg.XrayBinPath, "xray-bin", getEnv("XRAY_BIN_PATH", defaultBin), "Path to xray binary")
+	fs.StringVar(&cfg.XrayGeoDataDir, "xray-geodata-dir", getEnv("XRAY_GEODATA_DIR", ""), "Path to directory containing geoip.dat and geosite.dat")
 	fs.StringVar(&cfg.DBPath, "db", getEnv("DB_PATH", "data/panel.db"), "Path to SQLite database")
 	fs.StringVar(&cfg.JWTSecret, "jwt-secret", getEnv("PANEL_JWT_SECRET", getEnv("JWT_SECRET", "")), "JWT secret key (leave empty to auto-generate and persist in database)")
 	fs.StringVar(&cfg.LogLevel, "log-level", getEnv("LOG_LEVEL", "info"), "Log level (debug, info, warn, error)")
@@ -71,8 +82,21 @@ func LoadWithFlagSet(fs *flag.FlagSet, args []string, version, commit, buildTime
 
 	_ = fs.Parse(args)
 
+	visitedFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		visitedFlags[f.Name] = true
+	})
+	cfg.XrayConfigPathExplicit = strings.TrimSpace(os.Getenv("XRAY_CONFIG_PATH")) != "" || visitedFlags["xray-config"]
+	cfg.XrayBinPathExplicit = strings.TrimSpace(os.Getenv("XRAY_BIN_PATH")) != "" || visitedFlags["xray-bin"]
+	cfg.ServiceNameExplicit = strings.TrimSpace(os.Getenv("SERVICE_NAME")) != "" || visitedFlags["service"]
+	cfg.XrayGeoDataDirExplicit = strings.TrimSpace(os.Getenv("XRAY_GEODATA_DIR")) != "" || visitedFlags["xray-geodata-dir"]
+
 	cfg.ListenHost = strings.TrimSpace(cfg.ListenHost)
 	cfg.ListenPort = strings.TrimSpace(cfg.ListenPort)
+	cfg.XrayConfigPath = strings.TrimSpace(cfg.XrayConfigPath)
+	cfg.XrayBinPath = strings.TrimSpace(cfg.XrayBinPath)
+	cfg.ServiceName = strings.TrimSpace(cfg.ServiceName)
+	cfg.XrayGeoDataDir = strings.TrimSpace(cfg.XrayGeoDataDir)
 	cfg.CORSOrigins = parseCORSOrigins(rawCORSOrigins)
 
 	if *showVersion || *showVersionLong {
@@ -165,3 +189,70 @@ func parseCORSOrigins(raw string) []string {
 	}
 	return origins
 }
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidServiceName(name string) bool {
+	return name != "" && !strings.Contains(name, "..") && validServiceNamePattern.MatchString(name)
+}
+
+// ApplyLegacyCorePaths 在启动阶段一次性兼容旧版本持久化在数据库 settings 表中的核心路径配置。
+// 若对应项已通过 CLI 参数或环境变量显式指定，则始终以 CLI/Env 为准；否则对非空旧配置做合法性校验与 filepath.Clean 归一化后生效并告警提示迁移。
+func ApplyLegacyCorePaths(cfg *Config, dbSettings map[string]string) []string {
+	if cfg == nil || len(dbSettings) == 0 {
+		return nil
+	}
+
+	var legacyKeys []string
+
+	applyPath := func(key string, explicit bool, target *string) {
+		if explicit {
+			return
+		}
+		rawOrig := dbSettings[key]
+		if hasControlChars(rawOrig) {
+			slog.Warn("Ignoring invalid legacy DB core path setting containing control characters",
+				slog.String("key", key))
+			return
+		}
+		raw := strings.TrimSpace(rawOrig)
+		if raw == "" {
+			return
+		}
+		*target = filepath.Clean(raw)
+		legacyKeys = append(legacyKeys, key)
+	}
+
+	applyPath("xray_config_path", cfg.XrayConfigPathExplicit, &cfg.XrayConfigPath)
+	applyPath("xray_bin_path", cfg.XrayBinPathExplicit, &cfg.XrayBinPath)
+	if !cfg.ServiceNameExplicit {
+		rawOrig := dbSettings["xray_service_name"]
+		if hasControlChars(rawOrig) {
+			slog.Warn("Ignoring invalid legacy DB xray_service_name setting",
+				slog.String("key", "xray_service_name"))
+		} else if raw := strings.TrimSpace(rawOrig); raw != "" {
+			if !isValidServiceName(raw) {
+				slog.Warn("Ignoring invalid legacy DB xray_service_name setting",
+					slog.String("key", "xray_service_name"))
+			} else {
+				cfg.ServiceName = raw
+				legacyKeys = append(legacyKeys, "xray_service_name")
+			}
+		}
+	}
+	applyPath("xray_geodata_dir", cfg.XrayGeoDataDirExplicit, &cfg.XrayGeoDataDir)
+
+	if len(legacyKeys) > 0 {
+		slog.Warn("Loaded legacy core path settings from database; runtime modification is disabled, please migrate to CLI flags or environment variables",
+			slog.Any("legacy_path_keys", legacyKeys))
+	}
+	return legacyKeys
+}
+

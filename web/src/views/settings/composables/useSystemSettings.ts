@@ -1,0 +1,128 @@
+import { ref } from 'vue'
+import api from '../../../api'
+import { toast } from '../../../utils/toast'
+
+const READONLY_SETTING_KEYS = new Set([
+  'xray_service_name',
+  'xray_config_path',
+  'xray_bin_path',
+  'xray_geodata_dir',
+  'legacy_path_keys',
+])
+
+export function useSystemSettings() {
+  const settings = ref<any>({
+    xray_service_name: 'xray',
+    xray_grpc_addr: '127.0.0.1:8080',
+    xray_config_path: '/usr/local/etc/xray/config.json',
+    xray_bin_path: '/usr/local/bin/xray',
+    xray_geodata_dir: '/usr/local/share/xray',
+    xray_log_level: 'warning',
+    public_url: '',
+    portal_url: '',
+    sub_domain: '',
+    public_port: 443,
+    tg_bot_token: '',
+    tg_admin_chat_id: '',
+    sub_show_info_nodes: true,
+    sub_custom_announcement: '',
+    sub_node_name_template: '{remark}',
+    sub_profile_title: 'Xray Panel',
+    sub_update_interval: 24,
+    sub_default_fingerprint: 'chrome',
+    sub_clash_mixed_port: 7890,
+    sub_clash_allow_lan: false,
+    sub_clash_mode: 'rule',
+  })
+
+  const saving = ref(false)
+  const testingTG = ref(false)
+  const legacyPathKeys = ref<string[]>([])
+
+  const fetchSettings = async () => {
+    try {
+      const res: any = await api.get('/settings')
+      if (res) {
+        const rawLegacy = String(res.legacy_path_keys || '').trim()
+        legacyPathKeys.value = rawLegacy
+          ? rawLegacy
+              .split(',')
+              .map((k: string) => k.trim())
+              .filter(Boolean)
+          : []
+        settings.value = {
+          ...settings.value,
+          ...res,
+        }
+        if (res.sub_show_info_nodes !== undefined) {
+          settings.value.sub_show_info_nodes =
+            res.sub_show_info_nodes === true ||
+            res.sub_show_info_nodes === 'true' ||
+            res.sub_show_info_nodes === '1'
+        }
+        if (res.sub_clash_allow_lan !== undefined) {
+          settings.value.sub_clash_allow_lan =
+            res.sub_clash_allow_lan === true ||
+            res.sub_clash_allow_lan === 'true' ||
+            res.sub_clash_allow_lan === '1'
+        }
+        if (res.sub_update_interval !== undefined) {
+          settings.value.sub_update_interval = Number(res.sub_update_interval) || 24
+        }
+        if (res.sub_clash_mixed_port !== undefined) {
+          settings.value.sub_clash_mixed_port = Number(res.sub_clash_mixed_port) || 7890
+        }
+      }
+      if (!settings.value.public_url || settings.value.public_url.includes('127.0.0.1')) {
+        settings.value.public_url = `${window.location.protocol}//${window.location.host}`
+      }
+    } catch (err) {
+      console.error(err)
+    }
+  }
+
+  const saveSystemSettings = async (onAfterSave?: () => Promise<void>) => {
+    saving.value = true
+    try {
+      const payload = Object.fromEntries(
+        Object.entries(settings.value).filter(([key]) => !READONLY_SETTING_KEYS.has(key))
+      )
+      await api.post('/settings', payload)
+      toast.success('系统与解耦设置已保存并生效')
+      await fetchSettings()
+      if (onAfterSave) {
+        await onAfterSave()
+      }
+    } catch (err: any) {
+      toast.error('保存失败：' + err)
+    } finally {
+      saving.value = false
+    }
+  }
+
+  const testTelegram = async () => {
+    if (!settings.value.tg_bot_token || !settings.value.tg_admin_chat_id) {
+      toast.warning('请先填写 Bot Token 与 Admin Chat ID 并保存')
+      return
+    }
+    testingTG.value = true
+    try {
+      await api.post('/settings/test-telegram')
+      toast.success('测试消息已发送至 Telegram，请在客户端查看')
+    } catch (err: any) {
+      toast.error('发送失败：' + err)
+    } finally {
+      testingTG.value = false
+    }
+  }
+
+  return {
+    settings,
+    saving,
+    testingTG,
+    legacyPathKeys,
+    fetchSettings,
+    saveSystemSettings,
+    testTelegram,
+  }
+}

@@ -10,16 +10,33 @@ import (
 )
 
 type GORMUserRepository struct {
-	db *gorm.DB
+	db     *gorm.DB
+	readDB *gorm.DB
 }
 
 var (
-	_ domain.UserRepository        = (*GORMUserRepository)(nil)
+	_ domain.UserRepository         = (*GORMUserRepository)(nil)
+	_ domain.UserQueryRepository    = (*GORMUserRepository)(nil)
 	_ domain.TrafficBatchRepository = (*GORMUserRepository)(nil)
 )
 
 func NewUserRepository(db *gorm.DB) *GORMUserRepository {
-	return &GORMUserRepository{db: db}
+	return &GORMUserRepository{db: db, readDB: db}
+}
+
+// WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
+func (r *GORMUserRepository) WithReadDB(readDB *gorm.DB) *GORMUserRepository {
+	if readDB != nil {
+		r.readDB = readDB
+	}
+	return r
+}
+
+func (r *GORMUserRepository) reader() *gorm.DB {
+	if r.readDB != nil {
+		return r.readDB
+	}
+	return r.db
 }
 
 func (r *GORMUserRepository) Create(ctx context.Context, user *domain.User) error {
@@ -36,7 +53,7 @@ func (r *GORMUserRepository) Delete(ctx context.Context, id uint) error {
 
 func (r *GORMUserRepository) GetByID(ctx context.Context, id uint) (*domain.User, error) {
 	var user domain.User
-	err := r.db.WithContext(ctx).First(&user, id).Error
+	err := r.reader().WithContext(ctx).First(&user, id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, domain.ErrNotFound
 	}
@@ -45,7 +62,7 @@ func (r *GORMUserRepository) GetByID(ctx context.Context, id uint) (*domain.User
 
 func (r *GORMUserRepository) GetByUUID(ctx context.Context, uuid string) (*domain.User, error) {
 	var user domain.User
-	err := r.db.WithContext(ctx).Where("uuid = ?", uuid).First(&user).Error
+	err := r.reader().WithContext(ctx).Where("uuid = ?", uuid).First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, domain.ErrNotFound
 	}
@@ -54,7 +71,7 @@ func (r *GORMUserRepository) GetByUUID(ctx context.Context, uuid string) (*domai
 
 func (r *GORMUserRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
 	var user domain.User
-	err := r.db.WithContext(ctx).Where("email = ?", email).First(&user).Error
+	err := r.reader().WithContext(ctx).Where("email = ?", email).First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, domain.ErrNotFound
 	}
@@ -63,7 +80,7 @@ func (r *GORMUserRepository) GetByEmail(ctx context.Context, email string) (*dom
 
 func (r *GORMUserRepository) GetBySubToken(ctx context.Context, token string) (*domain.User, error) {
 	var user domain.User
-	err := r.db.WithContext(ctx).Where("sub_token = ?", token).First(&user).Error
+	err := r.reader().WithContext(ctx).Where("sub_token = ?", token).First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, domain.ErrNotFound
 	}
@@ -76,7 +93,7 @@ func (r *GORMUserRepository) UpdateFields(ctx context.Context, id uint, values m
 
 func (r *GORMUserRepository) ListByInboundTag(ctx context.Context, tag string) ([]domain.User, error) {
 	var candidates []domain.User
-	err := r.db.WithContext(ctx).Where("inbound_tag = ? OR inbound_tags LIKE ?", tag, "%"+tag+"%").Find(&candidates).Error
+	err := r.reader().WithContext(ctx).Where("inbound_tag = ? OR inbound_tags LIKE ?", tag, "%"+tag+"%").Find(&candidates).Error
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +108,48 @@ func (r *GORMUserRepository) ListByInboundTag(ctx context.Context, tag string) (
 
 func (r *GORMUserRepository) ListAll(ctx context.Context) ([]domain.User, error) {
 	var users []domain.User
-	err := r.db.WithContext(ctx).Find(&users).Error
+	err := r.reader().WithContext(ctx).Find(&users).Error
+	return users, err
+}
+
+// GetDashboardStats computes total and active user counts directly via SQL aggregation.
+func (r *GORMUserRepository) GetDashboardStats(ctx context.Context, nowUnixMilli int64) (domain.UserDashboardStats, error) {
+	var row struct {
+		TotalUsers  int64 `gorm:"column:total_users"`
+		ActiveUsers int64 `gorm:"column:active_users"`
+	}
+	err := r.reader().WithContext(ctx).
+		Model(&domain.User{}).
+		Select(
+			"COUNT(*) AS total_users, "+
+				"COALESCE(SUM(CASE WHEN enabled = 1 AND (total_bytes <= 0 OR (up_bytes + down_bytes) < total_bytes) AND (expire_time <= 0 OR expire_time > ?) THEN 1 ELSE 0 END), 0) AS active_users",
+			nowUnixMilli,
+		).
+		Scan(&row).Error
+	if err != nil {
+		return domain.UserDashboardStats{}, err
+	}
+	return domain.UserDashboardStats{
+		TotalUsers:  row.TotalUsers,
+		ActiveUsers: row.ActiveUsers,
+	}, nil
+}
+
+// ListQuotaAlertCandidates returns only enabled users with a positive traffic quota limit.
+func (r *GORMUserRepository) ListQuotaAlertCandidates(ctx context.Context) ([]domain.User, error) {
+	var users []domain.User
+	err := r.reader().WithContext(ctx).
+		Where("enabled = 1 AND total_bytes > 0").
+		Find(&users).Error
+	return users, err
+}
+
+// ListMonthlyResetCandidates returns users configured for monthly reset that have not yet reset in currentYearMonth.
+func (r *GORMUserRepository) ListMonthlyResetCandidates(ctx context.Context, currentYearMonth int) ([]domain.User, error) {
+	var users []domain.User
+	err := r.reader().WithContext(ctx).
+		Where("reset_day > 0 AND last_reset_month != ?", currentYearMonth).
+		Find(&users).Error
 	return users, err
 }
 
@@ -129,7 +187,7 @@ func (r *GORMUserRepository) BatchSyncTraffic(
 	var updatedUsers []domain.User
 
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. 批量累加用户流量
+		// 1. 聚合用户流量并分批 CASE 批量更新
 		emails := make([]string, 0, len(userDeltas))
 		deltaMap := make(map[string]domain.UserTrafficDelta, len(userDeltas))
 		for _, d := range userDeltas {
@@ -144,21 +202,24 @@ func (r *GORMUserRepository) BatchSyncTraffic(
 				emails = append(emails, d.Email)
 				deltaMap[d.Email] = d
 			}
-			if err := tx.Model(&domain.User{}).
-				Where("email = ?", d.Email).
-				Updates(map[string]interface{}{
-					"up_bytes":   gorm.Expr("up_bytes + ?", d.Up),
-					"down_bytes": gorm.Expr("down_bytes + ?", d.Down),
-					"updated_at": now,
-				}).Error; err != nil {
+		}
+		if len(emails) > 0 {
+			userRows := make([]trafficDeltaRow, 0, len(emails))
+			for _, email := range emails {
+				d := deltaMap[email]
+				userRows = append(userRows, trafficDeltaRow{key: email, up: d.Up, down: d.Down})
+			}
+			if err := batchIncrementTraffic(tx, "users", "email", userRows, now, ""); err != nil {
 				return err
 			}
 		}
 
 		// 2. 查询受影响的最新用户信息并按 200 条分批原子 ON CONFLICT UPSERT 每日 TrafficLog
 		if len(emails) > 0 {
-			if err := tx.Where("email IN ?", emails).Find(&updatedUsers).Error; err != nil {
-				return err
+			var findErr error
+			updatedUsers, findErr = findUsersByEmailsChunked(tx, emails)
+			if findErr != nil {
+				return findErr
 			}
 
 			logsToUpsert := make([]domain.TrafficLog, 0, len(updatedUsers))
@@ -183,19 +244,32 @@ func (r *GORMUserRepository) BatchSyncTraffic(
 			}
 		}
 
-		// 3. 批量累加入站流量
-		for _, d := range inboundDeltas {
-			if d.Up <= 0 && d.Down <= 0 {
-				continue
+		// 3. 聚合入站流量并分批 CASE 批量更新
+		if len(inboundDeltas) > 0 {
+			inboundTags := make([]string, 0, len(inboundDeltas))
+			inboundMap := make(map[string]domain.InboundTrafficDelta, len(inboundDeltas))
+			for _, d := range inboundDeltas {
+				if d.Up <= 0 && d.Down <= 0 {
+					continue
+				}
+				if existing, ok := inboundMap[d.Tag]; ok {
+					existing.Up += d.Up
+					existing.Down += d.Down
+					inboundMap[d.Tag] = existing
+				} else {
+					inboundTags = append(inboundTags, d.Tag)
+					inboundMap[d.Tag] = d
+				}
 			}
-			if err := tx.Model(&domain.Inbound{}).
-				Where("tag = ?", d.Tag).
-				Updates(map[string]interface{}{
-					"up_bytes":   gorm.Expr("up_bytes + ?", d.Up),
-					"down_bytes": gorm.Expr("down_bytes + ?", d.Down),
-					"updated_at": now,
-				}).Error; err != nil {
-				return err
+			if len(inboundTags) > 0 {
+				inboundRows := make([]trafficDeltaRow, 0, len(inboundTags))
+				for _, tag := range inboundTags {
+					d := inboundMap[tag]
+					inboundRows = append(inboundRows, trafficDeltaRow{key: tag, up: d.Up, down: d.Down})
+				}
+				if err := batchIncrementTraffic(tx, "inbounds", "tag", inboundRows, now, ""); err != nil {
+					return err
+				}
 			}
 		}
 

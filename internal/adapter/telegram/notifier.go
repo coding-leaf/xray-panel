@@ -14,7 +14,10 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
-const defaultTelegramHTTPTimeout = 45 * time.Second
+const (
+	defaultTelegramHTTPTimeout   = 45 * time.Second
+	defaultTelegramNotifyTimeout = 10 * time.Second
+)
 
 type BotAdapter struct {
 	mu          sync.RWMutex
@@ -126,10 +129,23 @@ func (b *BotAdapter) SendMessage(ctx context.Context, text string) error {
 	if bot == nil || chatID == 0 {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, defaultTelegramNotifyTimeout)
+	defer cancel()
+
+	// 浅拷贝 BotAPI 以挂载带 10s 短超时的 contextAwareHTTPClient，既防阻塞又不与长轮询产生竞态
+	sendBot := *bot
+	sendBot.Client = &contextAwareHTTPClient{
+		base: bot.Client,
+		ctx:  sendCtx,
+	}
 
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "HTML"
-	_, err := bot.Send(msg)
+	_, err := sendBot.Send(msg)
 	if err != nil {
 		logger.FromContext(ctx).Error("Failed to send telegram message", slog.String("error", err.Error()))
 		return err

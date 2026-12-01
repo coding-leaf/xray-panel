@@ -20,6 +20,21 @@ export interface NodeFormData {
   remark: string
 }
 
+export type NodeTokenModalMode = 'created' | 'rotated' | 'install'
+
+export type WorkbenchTabKey =
+  'overview' | 'inbounds' | 'outbounds' | 'routing' | 'dns' | 'config' | 'logs'
+
+export const WORKBENCH_VALID_TABS: ReadonlySet<WorkbenchTabKey> = new Set([
+  'overview',
+  'inbounds',
+  'outbounds',
+  'routing',
+  'dns',
+  'config',
+  'logs',
+])
+
 export interface NodeTokenModalState {
   nodeId: number
   nodeName: string

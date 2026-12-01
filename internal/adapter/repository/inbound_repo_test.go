@@ -236,3 +236,28 @@ func TestInboundRepository_SubExposedRoundTrip(t *testing.T) {
 		t.Fatalf("expected SubExposed=false after update")
 	}
 }
+
+func TestInboundRepository_GetDashboardTrafficSummary(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewInboundRepository(db)
+	ctx := context.Background()
+
+	seed := []*domain.Inbound{
+		{Tag: "vless-in", Port: 443, Protocol: "vless", UpBytes: 1000, DownBytes: 2000, Enabled: true},
+		{Tag: "trojan-disabled", Port: 8443, Protocol: "trojan", UpBytes: 500, DownBytes: 700, Enabled: false},
+		{Tag: "api", Port: 10085, Protocol: "dokodemo-door", UpBytes: 99999, DownBytes: 99999, Enabled: true},
+	}
+	for _, inb := range seed {
+		if err := repo.Create(ctx, inb); err != nil {
+			t.Fatalf("create inbound %s failed: %v", inb.Tag, err)
+		}
+	}
+
+	summary, err := repo.GetDashboardTrafficSummary(ctx)
+	if err != nil {
+		t.Fatalf("GetDashboardTrafficSummary failed: %v", err)
+	}
+	if summary.TotalCount != 3 || summary.TotalUp != 1500 || summary.TotalDown != 2700 {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+}

@@ -27,11 +27,13 @@ type SyncState struct {
 
 // SyncStateStore atomically persists SyncState to spoolDir/sync_state.json (or stays in-memory if dir == "").
 type SyncStateStore struct {
-	mu   sync.Mutex
-	dir  string
-	path string
-	now  func() time.Time
-	mem  *SyncState
+	mu      sync.Mutex
+	dir     string
+	path    string
+	now     func() time.Time
+	mem     *SyncState
+	hasLast bool
+	last    SyncState
 }
 
 // NewSyncStateStore creates a SyncStateStore inside dir, or an in-memory store when dir is empty.
@@ -75,15 +77,30 @@ func (s *SyncStateStore) Load() (SyncState, bool, error) {
 			_ = os.Remove(s.path)
 		}
 		slog.Warn("Quarantined corrupted sync state file", slog.String("path", s.path), slog.String("error", unmarshalErr.Error()))
+		s.hasLast = false
+		s.last = SyncState{}
 		return SyncState{}, false, nil
 	}
+	s.last = cloneSyncState(st)
+	s.hasLast = true
 	return cloneSyncState(st), true, nil
 }
 
-// Save atomically persists st to disk (or memory when dir == "").
+// Save atomically persists st to disk (or memory when dir == ""), skipping disk writes
+// when the effective sync state has not changed since the last load or save.
 func (s *SyncStateStore) Save(st SyncState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.hasLast && syncStateEqual(s.last, st) {
+		if s.path == "" {
+			if s.mem != nil {
+				return nil
+			}
+		} else if _, err := os.Stat(s.path); err == nil {
+			return nil
+		}
+	}
 
 	st = cloneSyncState(st)
 	if st.UpdatedAt == 0 {
@@ -93,6 +110,8 @@ func (s *SyncStateStore) Save(st SyncState) error {
 	if s.path == "" {
 		copied := cloneSyncState(st)
 		s.mem = &copied
+		s.last = cloneSyncState(st)
+		s.hasLast = true
 		return nil
 	}
 
@@ -114,7 +133,26 @@ func (s *SyncStateStore) Save(st SyncState) error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("rename sync state file: %w", err)
 	}
+	s.last = cloneSyncState(st)
+	s.hasLast = true
 	return nil
+}
+
+func syncStateEqual(a, b SyncState) bool {
+	if a.ConfigHash != b.ConfigHash ||
+		a.UsersHash != b.UsersHash ||
+		a.FullConfigHash != b.FullConfigHash ||
+		a.HasDesiredUsers != b.HasDesiredUsers ||
+		a.CircuitBroken != b.CircuitBroken ||
+		len(a.DesiredUsers) != len(b.DesiredUsers) {
+		return false
+	}
+	for i := range a.DesiredUsers {
+		if a.DesiredUsers[i] != b.DesiredUsers[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func cloneSyncState(st SyncState) SyncState {

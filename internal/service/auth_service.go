@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -32,8 +33,9 @@ var (
 	Err2FANotEnabled        = errors.New("2fa is not enabled")
 	ErrTokenRevoked         = errors.New("token has been revoked")
 	Err2FAAlreadyEnabled    = errors.New("2fa is already enabled")
-	Err2FASetupExpired      = errors.New("2fa setup session expired or not initiated, please restart setup")
-	ErrInvalid2FASecret     = errors.New("invalid 2fa setup secret")
+	Err2FASetupExpired       = errors.New("2fa setup session expired or not initiated, please restart setup")
+	ErrInvalid2FASecret      = errors.New("invalid 2fa setup secret")
+	ErrInvalidPasswordLength = fmt.Errorf("%w: new password must be between 8 and 72 characters", domain.ErrInvalidInput)
 )
 
 type LoginResult struct {
@@ -216,6 +218,10 @@ func (s *AuthService) ChangePassword(ctx context.Context, username, oldPassword,
 
 	if err := bcrypt.CompareHashAndPassword([]byte(admin.PasswordHash), []byte(oldPassword)); err != nil {
 		return "", ErrIncorrectOldPassword
+	}
+
+	if len(newPassword) < 8 || len(newPassword) > 72 {
+		return "", ErrInvalidPasswordLength
 	}
 
 	newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)

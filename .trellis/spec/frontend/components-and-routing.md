@@ -5,6 +5,8 @@ covers:
   - web/src/components/**
   - web/src/views/nodes/**
   - web/src/views/logs/**
+  - web/src/views/routing/**
+  - web/src/views/settings/**
   - web/src/views/topology/**
   - web/src/utils/**
 ---
@@ -18,7 +20,7 @@ covers:
 ## 1. SFC、兼容基线与 Design Tokens
 
 - **Vue 3.4 禁 `useId()`**：当前锁定 `vue ^3.4.x`，不可使用 Vue 3.5+ 的 `useId()`，唯一 ID 统一走 `web/src/utils/uid.ts` 的 `nextUid(prefix)`；包裹型输入原语必须 `defineOptions({ inheritAttrs: false })` 透传 `$attrs` 至原生控件。
-- **SFC 与按钮规范**：全 `<script setup lang="ts">`，块序 `<template> → <script> → <style>`，全站 `<button>` 显式声明 `type`（ESLint 强制）；重型抽屉/弹窗用 `defineAsyncComponent` 懒加载。
+- **SFC 与按钮规范**：全 `<script setup lang="ts">`，块序 `<template> → <script> → <style>`，全站 `<button>` 显式声明 `type`（ESLint 强制）；重型抽屉/弹窗用 `defineAsyncComponent` 懒加载。全站业务弹窗统一基于 `components/ui/Modal.vue`（如 `NodeDeleteModal`、`NodeTokenModal`、`LogClearModal`、`UserShareModal`、`UserTrafficModal`、`TotpSetupModal`、`TotpDisableModal`、`RoutingPresetModal`、`RoutingReorderModal`）；入出站共用传输层与 TLS/REALITY 字段收敛至 `components/xray/`（`TransportConfigFields.vue`、`SecurityTlsRealityFields.vue`）。
 - **保守渐进增强**：`Modal.vue` / `Drawer.vue` 保留 `Teleport + Transition` 骨架与底部安全区 `pb-[max(0.875rem, env(safe-area-inset-bottom))]`（不强迁原生 `<dialog>`），补齐 `role="dialog"` / `aria-modal` / 焦点恢复；滚动条遵循 `@supports not (scrollbar-color: auto)` 回退；动效支持 `prefers-reduced-motion`。
 - **Neutral Design Tokens（`web/src/style.css`）**：全站暗色语义变量，**严禁毛玻璃 `backdrop-blur`/`glass-card`、彩色发光渐变与散落内联 Hex**；图标统一 `lucide-vue-next`，二维码 `qrcode.vue`，严禁引入重型图表/流程图库。
 
@@ -27,7 +29,7 @@ covers:
 ## 2. 6 入口导航与 `/nodes/:id` 工作台契约
 
 - **单一上下文范式**：顶栏已彻底废除全局 `activeNodeId` 下拉切换器；一级导航收敛为 6 项（`/`、`/nodes`、`/inbounds`、`/users`、`/topology`、`/settings`），旧路由 `/outbounds`/`/routing`/`/dns`/`/config`/`/logs` 自动重定向至 `/nodes/:id?tab=...`（`/logs?type=audit` → `/settings?tab=audit`）。
-- **工作台嵌入视图 Props 契约**：6 个嵌入视图统一支持 `defineProps<{ nodeId?: number; embedded?: boolean }>()`，监听 `nodeId` 即时重载；`embedded` 模式下精简页头且**严禁调用 `router.push/replace` 冲刷工作台 `?tab=` 参数**。远端节点的 Outbounds/Routing/DNS 顶部须明示“独立配置，不继承 Master”。
+- **工作台嵌入视图 Props 契约**：6 个嵌入视图统一支持 `defineProps<{ nodeId?: number; embedded?: boolean }>()`，监听 `nodeId` 即时重载；`embedded` 模式下精简页头且**严禁调用 `router.push/replace` 冲刷工作台 `?tab=` 参数**。远端节点的 Outbounds/Routing/DNS 顶部须明示“独立配置，不继承 Master”。节点运维已全面收敛至独立工作台 `NodeWorkbenchView.vue` 及 `views/nodes/`（原孤儿 `NodeOpsDrawer.vue` 已删除），异步命令轮询统一复用 `useNodeCommandPoll.ts`，Master 概览复用 `useMasterDashboard.ts`。
 - **单源节点轮询安全（`useActiveNode.ts`）**：共享 `inflightLoad` 必须始终 resolve 为结构化结果 `{ list, err, failed }`（仅 `{ rethrow: true }` 在外层抛错），严禁引发 Unhandled Promise Rejection；在线心跳文案对齐后端 `180s` 窗口。
 - **删除预检**：删除托管节点必须经 `NodeDeleteModal` 先调 `/admin/nodes/:id/dependencies` 展示依赖与中转断流预警，再按需执行 `?action=cascade`。
 
@@ -35,6 +37,10 @@ covers:
 
 ## 3. 定时轮询、拓扑画布与高行数视图约束
 
-- **轮询清理与防乱序**：所有 `setInterval` 必须配 `inFlight`（`try/finally`）防重入守卫、`visibilitychange` 降噪，并在切节点、`onUnmounted` 时清理；异步拉取（工作台/日志/命令轮询）须带单调递增序号拦截过期响应。
-- **高行数视图与日志精确匹配**：`LogsView` 与 `AuditLogsPanel` 通过 `window.matchMedia` 单套挂载 DOM（避免千行双倍 DOM）；`LogsView` 以 `route.query` 为单一驱动源，按入站过滤须精确匹配 `inbound_tag` 或 `[tag ->`/`[tag]` 边界（禁宽松子串误伤）。普通实体列表用 `sm:` 桌面表格 + 移动卡片流，卡片内复选框/操作栏须 `@click.stop` 防误触检视抽屉。
+- **轮询清理与防乱序**：所有 `setInterval` 必须配 `inFlight`（`try/finally`）防重入守卫、`visibilitychange` 降噪，并在切节点、`onUnmounted` 时清理；异步拉取（工作台/日志/`useNodeCommandPoll` 命令轮询/`useMasterDashboard`）须带单调递增序号拦截过期响应。
+- **高行数视图、单分支 DOM 与响应式性能约束**：
+  - 双形态/高行数视图（`LogsView`、`AuditLogsPanel`、`NodesView`、`RoutingView`、`UserTable`）统一复用 `useDesktopMedia()`（`window.matchMedia`）实现桌面/移动端**单分支 DOM 挂载**，严禁双倍渲染千行 DOM；
+  - 大列表与聚合只读数据优先使用 **`shallowRef`**（`useUserList`、`useMasterLogs`、`useRemoteLogs`、`useRoutingRules`、`AuditLogsPanel`、`useMasterDashboard`）降低深层响应式代理开销；
+  - 关联查询必须通过 **`Map` 预解析**（如 `UserSubscriptionService.buildInboundMetaMap`、`OutboundRelayImportCard`、`useTopologyGraph`），严禁在 `v-for` 渲染热路径重复 `JSON.parse` 或线性查找；
+  - `LogsView` 以 `route.query` 为单一驱动源，按入站过滤须精确匹配 `inbound_tag` 或 `[tag ->`/`[tag]` 边界（禁宽松子串误伤）。卡片内复选框/操作栏须 `@click.stop` 防误触检视抽屉。
 - **拓扑 SVG SMIL 兼容（`TopologyCanvas.vue`）**：原生三次贝塞尔 + `ResizeObserver`/`rAF` 重绘；`<animateMotion>` 须同时提供 `path` 与 `<mpath>`，外层 `<circle>` 绑定 `edge.id + pathD + isActive` 复合 `:key` 保障重算后动画重启。

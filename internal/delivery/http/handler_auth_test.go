@@ -264,6 +264,23 @@ func TestAuthHandler_ChangePasswordAndValidateTokenVersion(t *testing.T) {
 	if err := nilHandler.ValidateTokenVersion(context.Background(), "admin", 0); err == nil {
 		t.Fatalf("expected nil AuthHandler.ValidateTokenVersion to fail closed")
 	}
+
+	// Password length validation (<8 or >72 bytes must return 400 Bad Request)
+	for _, badPwd := range []string{"1234567", strings.Repeat("p", 73)} {
+		badBody, _ := json.Marshal(map[string]string{
+			"oldPassword": "new-pass-123",
+			"newPassword": badPwd,
+		})
+		bw := httptest.NewRecorder()
+		bc, _ := gin.CreateTestContext(bw)
+		bc.Set("username", "admin")
+		bc.Request = httptest.NewRequest("POST", "/api/auth/change-password", bytes.NewReader(badBody))
+		bc.Request.Header.Set("Content-Type", "application/json")
+		handler.ChangePassword(bc)
+		if bw.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request for invalid newPassword length (%d bytes), got %d: %s", len(badPwd), bw.Code, bw.Body.String())
+		}
+	}
 }
 
 func TestAuthRouter_TokenRevocationAndInitialPasswordCleanup(t *testing.T) {
@@ -430,3 +447,55 @@ func TestAuthRouter_TokenRevocationAndInitialPasswordCleanup(t *testing.T) {
 		t.Fatalf("expected 200 for fresh token3 after 2fa/disable, got %d: %s", wNew.Code, wNew.Body.String())
 	}
 }
+
+func TestAuthHandler_AuditIPUsesRealClientIP(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "audit_ip.db")
+	db, err := repository.InitSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	adminRepo := repository.NewAdminRepository(db)
+	auditRepo := repository.NewGormAuditLogRepository(db)
+	auditSvc := service.NewAuditLogService(auditRepo)
+	pwdHash, _ := bcrypt.GenerateFromPassword([]byte("admin-pass-123"), bcrypt.MinCost)
+	if err := adminRepo.Update(context.Background(), &domain.AdminUser{
+		ID:           1,
+		Username:     "admin",
+		PasswordHash: string(pwdHash),
+	}); err != nil {
+		t.Fatalf("seed admin password failed: %v", err)
+	}
+
+	authSvc := service.NewAuthService(adminRepo, "audit-ip-secret", auditSvc)
+	router := SetupRouter(&Handlers{
+		Auth:     NewAuthHandler(authSvc),
+		AuditLog: NewAuditLogHandler(auditSvc),
+	}, "audit-ip-secret", nil)
+
+	body, _ := json.Marshal(map[string]string{
+		"username": "admin",
+		"password": "admin-pass-123",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:43210"
+	req.Header.Set("X-Real-IP", "198.51.100.77")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 login, got %d: %s", w.Code, w.Body.String())
+	}
+
+	logs, _, err := auditSvc.List(context.Background(), 1, 10, domain.ActionAuthLogin, "", "")
+	if err != nil || len(logs) == 0 {
+		t.Fatalf("expected login audit log, got len=%d err=%v", len(logs), err)
+	}
+	if logs[0].IP != "198.51.100.77" {
+		t.Fatalf("expected audit log IP to use GetRealClientIP '198.51.100.77', got %q", logs[0].IP)
+	}
+}
+

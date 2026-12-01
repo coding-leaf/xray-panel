@@ -58,6 +58,13 @@ func (c *ConfigManager) UpdateConfig(configPath, xrayBinPath string) {
 	c.invalidateLogPathsCacheLocked()
 }
 
+// GetConfigPath returns the configured Xray config.json path.
+func (c *ConfigManager) GetConfigPath() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.configPath
+}
+
 func (c *ConfigManager) invalidateLogPathsCacheLocked() {
 	c.logPathsCached = false
 	c.cachedAccessLog = ""

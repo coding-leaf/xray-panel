@@ -1,0 +1,448 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"panel/internal/domain"
+)
+
+func isValidRemoteLogService(service string) bool {
+	return service == "xray" || service == "xray-agent"
+}
+
+func remoteLogCacheKey(nodeID uint, service string) string {
+	return fmt.Sprintf("%d:%s", nodeID, service)
+}
+
+func commandDedupKey(cmdType string, nodeID uint, service string) string {
+	if cmdType == domain.NodeCommandTypeLogTail {
+		return fmt.Sprintf("%s:%d:%s", cmdType, nodeID, service)
+	}
+	return fmt.Sprintf("%s:%d", cmdType, nodeID)
+}
+
+func isActiveCommandStatus(status string) bool {
+	return status == domain.NodeCommandStatusQueued || status == domain.NodeCommandStatusDispatched
+}
+
+func isTerminalCommandStatus(status string) bool {
+	return status == domain.NodeCommandStatusSucceeded ||
+		status == domain.NodeCommandStatusFailed ||
+		status == domain.NodeCommandStatusExpired
+}
+
+func nonNilLines(lines []string) []string {
+	if lines == nil {
+		return []string{}
+	}
+	out := make([]string, len(lines))
+	copy(out, lines)
+	return out
+}
+
+func tailLines(lines []string, maxLines int) []string {
+	if len(lines) == 0 {
+		return []string{}
+	}
+	if maxLines <= 0 || len(lines) <= maxLines {
+		out := make([]string, len(lines))
+		copy(out, lines)
+		return out
+	}
+	out := make([]string, maxLines)
+	copy(out, lines[len(lines)-maxLines:])
+	return out
+}
+
+func formatUnixRFC3339(ts int64) string {
+	if ts <= 0 {
+		return ""
+	}
+	return time.Unix(ts, 0).UTC().Format(time.RFC3339)
+}
+
+func generateCommandID(now time.Time) string {
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("cmd-%d", now.UnixNano())
+	}
+	return fmt.Sprintf("cmd-%d-%s", now.UnixNano(), hex.EncodeToString(buf))
+}
+
+func (s *NodeService) effectiveCommandTTLsLocked() (time.Duration, time.Duration) {
+	cmdTTL := s.commandTTL
+	if cmdTTL <= 0 {
+		cmdTTL = defaultNodeCommandTTL
+	}
+	resTTL := s.commandResultTTL
+	if resTTL <= 0 {
+		resTTL = defaultNodeCommandResultTTL
+	}
+	return cmdTTL, resTTL
+}
+
+func (s *NodeService) pruneExpiredCommandsLocked(now time.Time) {
+	cmdTTL, resTTL := s.effectiveCommandTTLsLocked()
+	for id, rec := range s.commands {
+		if rec == nil {
+			delete(s.commands, id)
+			continue
+		}
+		if isActiveCommandStatus(rec.Status) && now.Sub(rec.CreatedAt) > cmdTTL {
+			rec.Status = domain.NodeCommandStatusExpired
+			rec.UpdatedAt = now
+			rec.Error = "command timed out waiting for agent"
+			key := commandDedupKey(rec.Command.Type, rec.NodeID, rec.Command.Service)
+			if s.activeCmdByKey[key] == id {
+				delete(s.activeCmdByKey, key)
+			}
+		}
+		if isTerminalCommandStatus(rec.Status) && now.Sub(rec.UpdatedAt) > resTTL {
+			delete(s.commands, id)
+		}
+	}
+	for key, id := range s.activeCmdByKey {
+		rec, ok := s.commands[id]
+		if !ok || rec == nil || !isActiveCommandStatus(rec.Status) {
+			delete(s.activeCmdByKey, key)
+		}
+	}
+}
+
+func (s *NodeService) purgeNodeMemoryState(nodeID uint) {
+	if s == nil || nodeID == 0 {
+		return
+	}
+	logPrefix := fmt.Sprintf("%d:", nodeID)
+	s.mu.Lock()
+	s.nodeEpochs[nodeID]++
+	delete(s.snapshots, nodeID)
+	delete(s.structuralHashes, nodeID)
+	for id, rec := range s.commands {
+		if rec == nil || rec.NodeID == nodeID {
+			delete(s.commands, id)
+		}
+	}
+	for key, id := range s.activeCmdByKey {
+		if _, exists := s.commands[id]; !exists {
+			delete(s.activeCmdByKey, key)
+		}
+	}
+	for cacheKey := range s.logCache {
+		if strings.HasPrefix(cacheKey, logPrefix) {
+			delete(s.logCache, cacheKey)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// RequestNodeLogs returns cached remote logs when valid, or enqueues/reuses an async log_tail command immediately.
+func (s *NodeService) RequestNodeLogs(
+	ctx context.Context,
+	nodeID uint,
+	svcName string,
+	lines int,
+	forceRefresh bool,
+) (*RemoteNodeLogsResponse, error) {
+	if nodeID == 0 {
+		return nil, fmt.Errorf("%w: nodeId must be > 0", domain.ErrInvalidInput)
+	}
+	svc := strings.TrimSpace(svcName)
+	if svc == "" {
+		svc = "xray"
+	}
+	if !isValidRemoteLogService(svc) {
+		return nil, fmt.Errorf("%w: unsupported log service %q (allowed: xray, xray-agent)", domain.ErrInvalidInput, svc)
+	}
+	if lines <= 0 {
+		lines = 100
+	}
+	if lines > 1000 {
+		lines = 1000
+	}
+
+	if _, err := s.nodeRepo.GetByID(ctx, nodeID); err != nil {
+		return nil, err
+	}
+
+	cacheKey := remoteLogCacheKey(nodeID, svc)
+	dedupKey := commandDedupKey(domain.NodeCommandTypeLogTail, nodeID, svc)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.nowLocked()
+	s.pruneExpiredCommandsLocked(now)
+
+	if !forceRefresh {
+		if cached, ok := s.logCache[cacheKey]; ok && now.Sub(cached.CachedAt) <= defaultRemoteLogCacheTTL && cached.RequestedLines >= lines {
+			return &RemoteNodeLogsResponse{
+				NodeID:      nodeID,
+				Service:     svc,
+				Lines:       tailLines(cached.Lines, lines),
+				Cached:      true,
+				Pending:     false,
+				CollectedAt: formatUnixRFC3339(cached.CollectedAtUnix),
+				Error:       cached.Error,
+			}, nil
+		}
+	}
+
+	if activeID, ok := s.activeCmdByKey[dedupKey]; ok {
+		if rec, exists := s.commands[activeID]; exists && isActiveCommandStatus(rec.Status) {
+			if rec.Status == domain.NodeCommandStatusQueued && rec.Command.Lines < lines {
+				rec.Command.Lines = lines
+				rec.UpdatedAt = now
+			}
+			return &RemoteNodeLogsResponse{
+				NodeID:    nodeID,
+				Service:   svc,
+				Lines:     []string{},
+				Cached:    false,
+				Pending:   true,
+				CommandID: rec.ID,
+				Status:    rec.Status,
+			}, nil
+		}
+	}
+
+	s.cmdSeq++
+	cmdID := generateCommandID(now)
+	rec := &nodeCommandRecord{
+		Seq:    s.cmdSeq,
+		ID:     cmdID,
+		NodeID: nodeID,
+		Command: domain.AgentCommand{
+			ID:      cmdID,
+			Type:    domain.NodeCommandTypeLogTail,
+			Service: svc,
+			Lines:   lines,
+		},
+		Status:    domain.NodeCommandStatusQueued,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	s.commands[cmdID] = rec
+	s.activeCmdByKey[dedupKey] = cmdID
+
+	return &RemoteNodeLogsResponse{
+		NodeID:    nodeID,
+		Service:   svc,
+		Lines:     []string{},
+		Cached:    false,
+		Pending:   true,
+		CommandID: rec.ID,
+		Status:    rec.Status,
+	}, nil
+}
+
+// RequestNodeGeoUpdate enqueues or reuses an async geodata_update command for a remote node and returns immediately.
+func (s *NodeService) RequestNodeGeoUpdate(ctx context.Context, nodeID uint) (*RemoteGeoUpdateResponse, error) {
+	if nodeID == 0 {
+		return nil, fmt.Errorf("%w: nodeId must be > 0", domain.ErrInvalidInput)
+	}
+	if _, err := s.nodeRepo.GetByID(ctx, nodeID); err != nil {
+		return nil, err
+	}
+
+	dedupKey := commandDedupKey(domain.NodeCommandTypeGeoDataUpdate, nodeID, "")
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.nowLocked()
+	s.pruneExpiredCommandsLocked(now)
+
+	if activeID, ok := s.activeCmdByKey[dedupKey]; ok {
+		if rec, exists := s.commands[activeID]; exists && isActiveCommandStatus(rec.Status) {
+			return &RemoteGeoUpdateResponse{
+				NodeID:    nodeID,
+				Pending:   true,
+				CommandID: rec.ID,
+				Status:    rec.Status,
+			}, nil
+		}
+	}
+
+	s.cmdSeq++
+	cmdID := generateCommandID(now)
+	rec := &nodeCommandRecord{
+		Seq:    s.cmdSeq,
+		ID:     cmdID,
+		NodeID: nodeID,
+		Command: domain.AgentCommand{
+			ID:   cmdID,
+			Type: domain.NodeCommandTypeGeoDataUpdate,
+		},
+		Status:    domain.NodeCommandStatusQueued,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	s.commands[cmdID] = rec
+	s.activeCmdByKey[dedupKey] = cmdID
+
+	return &RemoteGeoUpdateResponse{
+		NodeID:    nodeID,
+		Pending:   true,
+		CommandID: rec.ID,
+		Status:    rec.Status,
+	}, nil
+}
+
+func (s *NodeService) popPendingCommandsLocked(nodeID uint, now time.Time) []domain.AgentCommand {
+	s.pruneExpiredCommandsLocked(now)
+
+	var pending []*nodeCommandRecord
+	for _, rec := range s.commands {
+		if rec != nil && rec.NodeID == nodeID && rec.Status == domain.NodeCommandStatusQueued {
+			pending = append(pending, rec)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	sort.Slice(pending, func(i, j int) bool {
+		if pending[i].CreatedAt.Equal(pending[j].CreatedAt) {
+			return pending[i].Seq < pending[j].Seq
+		}
+		return pending[i].CreatedAt.Before(pending[j].CreatedAt)
+	})
+
+	cmds := make([]domain.AgentCommand, 0, len(pending))
+	for _, rec := range pending {
+		rec.Status = domain.NodeCommandStatusDispatched
+		rec.UpdatedAt = now
+		cmds = append(cmds, rec.Command)
+	}
+	return cmds
+}
+
+// ReportAgentCommandResult records the terminal execution result reported by an authenticated node agent.
+func (s *NodeService) ReportAgentCommandResult(_ context.Context, nodeID uint, res *domain.AgentCommandResult) error {
+	if nodeID == 0 || res == nil || strings.TrimSpace(res.ID) == "" {
+		return fmt.Errorf("%w: valid nodeId and command id are required", domain.ErrInvalidInput)
+	}
+	cmdID := strings.TrimSpace(res.ID)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.nowLocked()
+	s.pruneExpiredCommandsLocked(now)
+
+	rec, ok := s.commands[cmdID]
+	if !ok || rec == nil || rec.NodeID != nodeID {
+		return domain.ErrNotFound
+	}
+	if isTerminalCommandStatus(rec.Status) {
+		return nil
+	}
+
+	status := strings.TrimSpace(res.Status)
+	if status != domain.NodeCommandStatusSucceeded && status != domain.NodeCommandStatusFailed {
+		status = domain.NodeCommandStatusFailed
+	}
+
+	rec.Status = status
+	rec.Error = res.Error
+	rec.UpdatedAt = now
+
+	dedupKey := commandDedupKey(rec.Command.Type, rec.NodeID, rec.Command.Service)
+	if s.activeCmdByKey[dedupKey] == rec.ID {
+		delete(s.activeCmdByKey, dedupKey)
+	}
+
+	if status == domain.NodeCommandStatusSucceeded {
+		switch rec.Command.Type {
+		case domain.NodeCommandTypeLogTail:
+			svc := strings.TrimSpace(res.Service)
+			if svc == "" {
+				svc = rec.Command.Service
+			}
+			collectedAt := res.CollectedAtUnix
+			if collectedAt <= 0 {
+				collectedAt = now.Unix()
+			}
+			linesCopy := nonNilLines(res.Lines)
+			rec.LogResult = &NodeLogCommandResult{
+				Service:     svc,
+				Lines:       linesCopy,
+				CollectedAt: formatUnixRFC3339(collectedAt),
+			}
+			if isValidRemoteLogService(svc) {
+				reqLines := rec.Command.Lines
+				if reqLines <= 0 {
+					reqLines = len(linesCopy)
+				}
+				s.logCache[remoteLogCacheKey(nodeID, svc)] = &cachedRemoteLog{
+					Service:         svc,
+					Lines:           nonNilLines(linesCopy),
+					RequestedLines:  reqLines,
+					Error:           "",
+					CollectedAtUnix: collectedAt,
+					CachedAt:        now,
+				}
+			}
+		case domain.NodeCommandTypeGeoDataUpdate:
+			updatedAt := res.UpdatedAtUnix
+			if updatedAt <= 0 {
+				updatedAt = now.Unix()
+			}
+			rec.GeoResult = &NodeGeoCommandResult{
+				GeoIPSize:   res.GeoIPSize,
+				GeoSiteSize: res.GeoSiteSize,
+				DurationMs:  res.DurationMs,
+				UpdatedAt:   formatUnixRFC3339(updatedAt),
+			}
+		}
+	}
+
+	return nil
+}
+
+// GetNodeCommandStatus returns a read-only snapshot of an async node command scoped strictly to nodeID.
+func (s *NodeService) GetNodeCommandStatus(_ context.Context, nodeID uint, commandID string) (*NodeCommandSnapshot, error) {
+	if nodeID == 0 || strings.TrimSpace(commandID) == "" {
+		return nil, fmt.Errorf("%w: valid nodeId and commandId are required", domain.ErrInvalidInput)
+	}
+	cmdID := strings.TrimSpace(commandID)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.pruneExpiredCommandsLocked(s.nowLocked())
+
+	rec, ok := s.commands[cmdID]
+	if !ok || rec == nil || rec.NodeID != nodeID {
+		return nil, domain.ErrNotFound
+	}
+
+	snap := &NodeCommandSnapshot{
+		ID:        rec.ID,
+		NodeID:    rec.NodeID,
+		Type:      rec.Command.Type,
+		Status:    rec.Status,
+		CreatedAt: rec.CreatedAt,
+		UpdatedAt: rec.UpdatedAt,
+		Error:     rec.Error,
+	}
+	if rec.LogResult != nil {
+		snap.LogResult = &NodeLogCommandResult{
+			Service:     rec.LogResult.Service,
+			Lines:       nonNilLines(rec.LogResult.Lines),
+			CollectedAt: rec.LogResult.CollectedAt,
+		}
+	}
+	if rec.GeoResult != nil {
+		geoCopy := *rec.GeoResult
+		snap.GeoResult = &geoCopy
+	}
+	return snap, nil
+}

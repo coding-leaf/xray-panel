@@ -3,6 +3,7 @@ package http
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,7 +34,7 @@ func NewInboundHandler(configSvc *service.ConfigService, auditSvc *service.Audit
 func (h *InboundHandler) List(c *gin.Context) {
 	inbounds, err := h.configSvc.ListInbounds(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to list inbounds", err)
 		return
 	}
 	if strings.TrimSpace(c.Query("nodeId")) != "" {
@@ -97,7 +98,7 @@ func (h *InboundHandler) Update(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to update inbound", err)
 		return
 	}
 
@@ -115,7 +116,11 @@ func (h *InboundHandler) Delete(c *gin.Context) {
 	}
 
 	if err := h.configSvc.DeleteInbound(c.Request.Context(), uint(id)); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		if errors.Is(err, domain.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "inbound not found"})
+			return
+		}
+		writeInternalError(c, "failed to delete inbound", err)
 		return
 	}
 
@@ -127,7 +132,7 @@ func (h *InboundHandler) Delete(c *gin.Context) {
 func (h *InboundHandler) GenerateRealityKey(c *gin.Context) {
 	pair, err := h.configSvc.GenerateRealityKeyPair()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to generate reality key pair", err)
 		return
 	}
 	c.JSON(http.StatusOK, pair)
@@ -169,9 +174,10 @@ func (h *InboundHandler) TriggerRealityCheck(c *gin.Context) {
 
 	summary, err := h.realityMonitorSvc.CheckAll(c.Request.Context())
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "reality check failed", slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":  -1,
-			"error": err.Error(),
+			"error": "reality check failed",
 		})
 		return
 	}

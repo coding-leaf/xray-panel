@@ -11,11 +11,27 @@ import (
 
 type GormAuditLogRepository struct {
 	db           *gorm.DB
+	readDB       *gorm.DB
 	writeCounter atomic.Int64
 }
 
 func NewGormAuditLogRepository(db *gorm.DB) *GormAuditLogRepository {
-	return &GormAuditLogRepository{db: db}
+	return &GormAuditLogRepository{db: db, readDB: db}
+}
+
+// WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
+func (r *GormAuditLogRepository) WithReadDB(readDB *gorm.DB) *GormAuditLogRepository {
+	if readDB != nil {
+		r.readDB = readDB
+	}
+	return r
+}
+
+func (r *GormAuditLogRepository) reader() *gorm.DB {
+	if r.readDB != nil {
+		return r.readDB
+	}
+	return r.db
 }
 
 func (r *GormAuditLogRepository) Create(ctx context.Context, log *domain.AuditLog) error {
@@ -42,7 +58,7 @@ func (r *GormAuditLogRepository) Prune(ctx context.Context, maxKeep int) error {
 }
 
 func (r *GormAuditLogRepository) List(ctx context.Context, offset, limit int, action, operator, keyword string) ([]domain.AuditLog, int64, error) {
-	q := r.db.WithContext(ctx).Model(&domain.AuditLog{})
+	q := r.reader().WithContext(ctx).Model(&domain.AuditLog{})
 	if action != "" {
 		q = q.Where("action = ?", action)
 	}

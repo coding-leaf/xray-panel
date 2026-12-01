@@ -32,7 +32,7 @@ func NewDashboardHandler(monitorSvc *service.MonitorService, panelVersion string
 func (h *DashboardHandler) GetDashboard(c *gin.Context) {
 	data, err := h.monitorSvc.GetDashboardData(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to load dashboard data", err)
 		return
 	}
 	c.JSON(http.StatusOK, data)

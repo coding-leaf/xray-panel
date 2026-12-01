@@ -2,7 +2,6 @@ package http
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 
@@ -44,19 +43,8 @@ func (h *TicketHandler) CreateTicket(c *gin.Context) {
 		req.MaxUses = 2
 	}
 
-	// 动态感知管理员访问所用的 Host 与协议 (支持反代/Cloudflare Worker 标头)
-	scheme := "http"
-	if c.Request.TLS != nil || c.Request.Header.Get("X-Forwarded-Proto") == "https" {
-		scheme = "https"
-	}
-	reqHost := c.Request.Header.Get("X-Forwarded-Host")
-	if reqHost == "" {
-		reqHost = c.Request.Host
-	}
-	var reqBaseURL string
-	if reqHost != "" {
-		reqBaseURL = fmt.Sprintf("%s://%s", scheme, reqHost)
-	}
+	// 安全解析管理员访问所用的 Origin (仅受信代理采信转发头)
+	reqBaseURL := middleware.ResolveRequestOrigin(c)
 
 	ticket, shareText, err := h.ticketSvc.GenerateTicket(c.Request.Context(), uint(id), req.TTLMinutes, req.MaxUses, reqBaseURL)
 	if err != nil {
@@ -68,7 +56,7 @@ func (h *TicketHandler) CreateTicket(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "user is disabled"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to generate ticket", err)
 		return
 	}
 
@@ -88,18 +76,7 @@ func (h *TicketHandler) ClaimTicket(c *gin.Context) {
 		return
 	}
 
-	scheme := "http"
-	if c.Request.TLS != nil || c.Request.Header.Get("X-Forwarded-Proto") == "https" {
-		scheme = "https"
-	}
-	reqHost := c.Request.Header.Get("X-Forwarded-Host")
-	if reqHost == "" {
-		reqHost = c.Request.Host
-	}
-	var reqBaseURL string
-	if reqHost != "" {
-		reqBaseURL = fmt.Sprintf("%s://%s", scheme, reqHost)
-	}
+	reqBaseURL := middleware.ResolveRequestOrigin(c)
 
 	clientIP := middleware.GetRealClientIP(c)
 	payload, err := h.ticketSvc.ClaimTicket(c.Request.Context(), req.Code, clientIP, reqBaseURL)

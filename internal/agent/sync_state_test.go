@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSyncStateStore_SaveLoadAndCorruptRecovery(t *testing.T) {
@@ -69,5 +70,57 @@ func TestSyncStateStore_InMemoryFallback(t *testing.T) {
 	got, ok, err := store.Load()
 	if err != nil || !ok || got.ConfigHash != "c1" {
 		t.Fatalf("Load in-memory unexpected: got=%+v ok=%v err=%v", got, ok, err)
+	}
+}
+
+func TestSyncStateStore_SteadyStateSaveSkipsWrite(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewSyncStateStore(dir)
+	if err != nil {
+		t.Fatalf("NewSyncStateStore: %v", err)
+	}
+
+	st := SyncState{
+		ConfigHash:      "cfg-1",
+		UsersHash:       "usr-1",
+		FullConfigHash:  "full-1",
+		HasDesiredUsers: true,
+		DesiredUsers:    []RemoteUser{{InboundTag: "vless-1", Protocol: "vless", Email: "a@b.com", UUID: "u1"}},
+	}
+	if err := store.Save(st); err != nil {
+		t.Fatalf("initial Save: %v", err)
+	}
+
+	path := filepath.Join(dir, syncStateFileName)
+	past := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	beforeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat before: %v", err)
+	}
+
+	if err := store.Save(st); err != nil {
+		t.Fatalf("steady-state Save: %v", err)
+	}
+	afterInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat after: %v", err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("expected steady-state Save to skip disk write: modTime changed %v -> %v", beforeInfo.ModTime(), afterInfo.ModTime())
+	}
+
+	st.UsersHash = "usr-2"
+	if err := store.Save(st); err != nil {
+		t.Fatalf("changed Save: %v", err)
+	}
+	changedInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat changed: %v", err)
+	}
+	if changedInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("expected changed Save to rewrite sync_state.json")
 	}
 }

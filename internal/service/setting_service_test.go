@@ -2,10 +2,23 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"panel/internal/domain"
 )
+
+type failingSettingRepo struct {
+	mockSettingRepo
+	setErr error
+}
+
+func (f *failingSettingRepo) Set(ctx context.Context, key, value string) error {
+	if f.setErr != nil {
+		return f.setErr
+	}
+	return f.mockSettingRepo.Set(ctx, key, value)
+}
 
 type mockSettingRepo struct {
 	data map[string]string
@@ -139,11 +152,16 @@ func TestSettingService_UpdateSettings_ReloadsComponents(t *testing.T) {
 		t.Errorf("expected jwt_secret not to be updated via general settings")
 	}
 
-	if configMgr.configPath != "/etc/xray/config.json" || configMgr.binPath != "/usr/local/bin/xray" {
-		t.Errorf("configMgr not reloaded properly: %+v", configMgr)
+	if configMgr.configPath != "" || configMgr.binPath != "" {
+		t.Errorf("core paths must be read-only at runtime; configMgr must NOT be updated: %+v", configMgr)
 	}
-	if supervisor.serviceName != "xray.service" || supervisor.binPath != "/usr/local/bin/xray" {
-		t.Errorf("supervisor not reloaded properly: %+v", supervisor)
+	if supervisor.serviceName != "" || supervisor.binPath != "" {
+		t.Errorf("core paths must be read-only at runtime; supervisor must NOT be updated: %+v", supervisor)
+	}
+	for _, roKey := range []string{"xray_config_path", "xray_bin_path", "xray_service_name", "xray_geodata_dir"} {
+		if _, exists := repo.data[roKey]; exists {
+			t.Errorf("expected read-only key %s not to be persisted via UpdateSettings", roKey)
+		}
 	}
 	if bot.token != "123456:ABC-DEF" || bot.chatID != 987654321 {
 		t.Errorf("bot not reloaded properly: %+v", bot)
@@ -245,3 +263,80 @@ func TestSettingService_UpdateSettings_LogLevel(t *testing.T) {
 		t.Errorf("expected recompiler NOT to be triggered for alias 'warn' when already 'warning'")
 	}
 }
+
+func TestSettingService_MasksBotTokenAndReturnsPersistErrors(t *testing.T) {
+	repo := &mockSettingRepo{data: map[string]string{
+		"tg_bot_token":     "123456:REAL-SECRET-TOKEN",
+		"tg_admin_chat_id": "999888",
+	}}
+	bot := &mockBotReloader{}
+	svc := NewSettingService(repo, nil, nil, bot)
+
+	// 1. GetAllSettings must mask tg_bot_token
+	got, err := svc.GetAllSettings(context.Background())
+	if err != nil {
+		t.Fatalf("GetAllSettings failed: %v", err)
+	}
+	if got["tg_bot_token"] != "********" {
+		t.Fatalf("expected masked tg_bot_token '********', got %q", got["tg_bot_token"])
+	}
+
+	// 2. Updating with placeholder "********" must preserve original token in DB and bot
+	if err := svc.UpdateSettings(context.Background(), map[string]interface{}{
+		"tg_bot_token":     "********",
+		"tg_admin_chat_id": "111222",
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("UpdateSettings with masked token failed: %v", err)
+	}
+	if repo.data["tg_bot_token"] != "123456:REAL-SECRET-TOKEN" {
+		t.Fatalf("expected original tg_bot_token preserved, got %q", repo.data["tg_bot_token"])
+	}
+	if bot.token != "123456:REAL-SECRET-TOKEN" || bot.chatID != 111222 {
+		t.Fatalf("expected bot reloaded with real token and new chatID, got token=%q chatID=%d", bot.token, bot.chatID)
+	}
+
+	// 3. Updating with empty string clears token
+	if err := svc.UpdateSettings(context.Background(), map[string]interface{}{
+		"tg_bot_token": "",
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("UpdateSettings clear token failed: %v", err)
+	}
+	if repo.data["tg_bot_token"] != "" {
+		t.Fatalf("expected empty tg_bot_token, got %q", repo.data["tg_bot_token"])
+	}
+
+	// 4. Persist error must NOT be swallowed
+	failRepo := &failingSettingRepo{
+		mockSettingRepo: mockSettingRepo{data: map[string]string{}},
+		setErr:          errors.New("sqlite read-only"),
+	}
+	failSvc := NewSettingService(failRepo, nil, nil, nil)
+	if err := failSvc.UpdateSettings(context.Background(), map[string]interface{}{"site_name": "test"}, "127.0.0.1"); err == nil {
+		t.Fatalf("expected UpdateSettings to return repo Set error")
+	}
+
+	// 5. WithCorePaths injects effective startup paths and legacy_path_keys, overriding stale DB entries
+	repoWithStale := &mockSettingRepo{data: map[string]string{
+		"xray_bin_path":    "/stale/xray",
+		"xray_config_path": "/stale/config.json",
+	}}
+	coreSvc := NewSettingService(repoWithStale, nil, nil, nil).WithCorePaths(CorePathSettings{
+		XrayBinPath:     "/active/xray",
+		XrayConfigPath:  "/active/config.json",
+		XrayServiceName: "xray.service",
+		XrayGeoDataDir:  "/active/geodata",
+		LegacyPathKeys:  []string{"xray_bin_path", "xray_geodata_dir"},
+	})
+	all, err := coreSvc.GetAllSettings(context.Background())
+	if err != nil {
+		t.Fatalf("GetAllSettings with core paths failed: %v", err)
+	}
+	if all["xray_bin_path"] != "/active/xray" || all["xray_config_path"] != "/active/config.json" ||
+		all["xray_service_name"] != "xray.service" || all["xray_geodata_dir"] != "/active/geodata" {
+		t.Fatalf("expected active core paths injected, got %+v", all)
+	}
+	if all["legacy_path_keys"] != "xray_bin_path,xray_geodata_dir" {
+		t.Fatalf("expected legacy_path_keys 'xray_bin_path,xray_geodata_dir', got %q", all["legacy_path_keys"])
+	}
+}
+

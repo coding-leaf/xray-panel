@@ -49,12 +49,24 @@ type ConfigManagerConfig struct {
 	ReloadCmd     []string
 }
 
+type configFileCache struct {
+	valid    bool
+	modTime  time.Time
+	size     int64
+	hash     string
+	hasMeta  bool
+	inbounds []ConfigInboundMeta
+}
+
 // ConfigManager safely validates, swaps, reloads, probes, and rolls back Xray config files.
 type ConfigManager struct {
 	mu     sync.Mutex
 	cfg    ConfigManagerConfig
 	runner CommandRunner
 	prober HealthProber
+	statFn func(string) (os.FileInfo, error)
+	readFn func(string) ([]byte, error)
+	cache  configFileCache
 }
 
 // NewConfigManager constructs a ConfigManager with sensible defaults.
@@ -84,6 +96,8 @@ func NewConfigManager(cfg ConfigManagerConfig, runner CommandRunner, prober Heal
 		cfg:    cfg,
 		runner: runner,
 		prober: prober,
+		statFn: os.Stat,
+		readFn: os.ReadFile,
 	}, nil
 }
 
@@ -174,6 +188,7 @@ func (m *ConfigManager) validateAndWriteLocked(ctx context.Context, configJSON s
 		_ = os.Remove(tmpPath)
 		return "", false, fmt.Errorf("replace config file: %w", err)
 	}
+	m.cache = configFileCache{}
 
 	return bakPath, hasBackup, nil
 }
@@ -183,15 +198,35 @@ func (m *ConfigManager) HashCurrentConfig() (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	data, err := os.ReadFile(m.cfg.ConfigPath)
+	info, err := m.statFn(m.cfg.ConfigPath)
 	if err != nil {
+		m.cache = configFileCache{}
+		if errors.Is(err, os.ErrNotExist) {
+			return "missing", nil
+		}
+		return "", fmt.Errorf("read current xray config: %w", err)
+	}
+	if m.cache.valid && m.cache.hash != "" && m.cache.size == info.Size() && m.cache.modTime.Equal(info.ModTime()) {
+		return m.cache.hash, nil
+	}
+
+	data, err := m.readFn(m.cfg.ConfigPath)
+	if err != nil {
+		m.cache = configFileCache{}
 		if errors.Is(err, os.ErrNotExist) {
 			return "missing", nil
 		}
 		return "", fmt.Errorf("read current xray config: %w", err)
 	}
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
+	h := hex.EncodeToString(sum[:])
+	m.cache = configFileCache{
+		valid:   true,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+		hash:    h,
+	}
+	return h, nil
 }
 
 // ConfigInboundMeta describes an inbound parsed read-only from the current on-disk Xray config.json.
@@ -206,8 +241,18 @@ func (m *ConfigManager) InspectConfigInbounds() ([]ConfigInboundMeta, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	data, err := os.ReadFile(m.cfg.ConfigPath)
+	info, err := m.statFn(m.cfg.ConfigPath)
 	if err != nil {
+		m.cache = configFileCache{}
+		return nil, fmt.Errorf("read xray config for inspection: %w", err)
+	}
+	if m.cache.valid && m.cache.hasMeta && m.cache.size == info.Size() && m.cache.modTime.Equal(info.ModTime()) {
+		return cloneConfigInbounds(m.cache.inbounds), nil
+	}
+
+	data, err := m.readFn(m.cfg.ConfigPath)
+	if err != nil {
+		m.cache = configFileCache{}
 		return nil, fmt.Errorf("read xray config for inspection: %w", err)
 	}
 
@@ -244,7 +289,36 @@ func (m *ConfigManager) InspectConfigInbounds() ([]ConfigInboundMeta, error) {
 		}
 		out = append(out, meta)
 	}
-	return out, nil
+
+	sum := sha256.Sum256(data)
+	m.cache = configFileCache{
+		valid:    true,
+		modTime:  info.ModTime(),
+		size:     info.Size(),
+		hash:     hex.EncodeToString(sum[:]),
+		hasMeta:  true,
+		inbounds: out,
+	}
+	return cloneConfigInbounds(out), nil
+}
+
+func cloneConfigInbounds(in []ConfigInboundMeta) []ConfigInboundMeta {
+	if in == nil {
+		return nil
+	}
+	out := make([]ConfigInboundMeta, len(in))
+	for i, item := range in {
+		out[i] = ConfigInboundMeta{
+			Tag:      item.Tag,
+			Protocol: item.Protocol,
+		}
+		if item.StaticEmails != nil {
+			emails := make([]string, len(item.StaticEmails))
+			copy(emails, item.StaticEmails)
+			out[i].StaticEmails = emails
+		}
+	}
+	return out
 }
 
 func isBuiltinStaticClientEmail(email string) bool {
@@ -348,6 +422,7 @@ func (m *ConfigManager) rollbackLocked(ctx context.Context, bakPath string) erro
 	if err := writeFileAtomicSync(m.cfg.ConfigPath, bakData, 0o600); err != nil {
 		return fmt.Errorf("restore backup to %s: %w", m.cfg.ConfigPath, err)
 	}
+	m.cache = configFileCache{}
 	if err := fileperm.ApplyOwnership(m.cfg.ConfigPath, target); err != nil {
 		return fmt.Errorf("apply restored config permissions: %w", err)
 	}

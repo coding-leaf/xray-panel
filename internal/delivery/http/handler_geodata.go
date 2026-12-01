@@ -26,7 +26,7 @@ func (h *GeoDataHandler) WithNodeService(nodeSvc *service.NodeService) *GeoDataH
 func (h *GeoDataHandler) GetStatus(c *gin.Context) {
 	status, err := h.geoSvc.GetStatus(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeInternalError(c, "failed to get geodata status", err)
 		return
 	}
 	c.JSON(http.StatusOK, status)

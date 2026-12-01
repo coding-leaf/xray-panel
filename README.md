@@ -43,7 +43,7 @@ cd xray-panel
 
 # 准备 panel 二进制（或从 Release 下载放到 ./panel / /tmp/panel）
 # cd web && npm install && npm run build && cd ..
-# CGO_ENABLED=0 go build -ldflags="-s -w" -o panel .
+# CGO_ENABLED=0 go build -trimpath -tags "nomsgpack grpcnotrace" -ldflags="-s -w" -o panel .
 
 sudo bash deploy/install.sh
 ```
@@ -64,15 +64,18 @@ sudo bash deploy/install.sh
 | `-host` | `PANEL_HOST` | `127.0.0.1` | 面板监听主机（默认仅本机回环；外网直连可设 `0.0.0.0` 或 `::`） |
 | `-port` | `PANEL_PORT` | `9000` | 面板监听端口 |
 | `-xray-grpc` | `XRAY_GRPC_ADDR` | `127.0.0.1:8080` | 本机 Xray gRPC API 地址 |
-| `-xray-config` | `XRAY_CONFIG_PATH` | 自动探测（Linux 优先 `/usr/local/etc/xray/config.json`） | Xray 配置文件路径 |
-| `-xray-bin` | `XRAY_BIN_PATH` | 自动探测（Linux 优先 `/usr/local/bin/xray`） | Xray 二进制路径 |
-| `-db` | `DB_PATH` | `data/panel.db` | SQLite 数据库文件路径 |
+| `-xray-config` | `XRAY_CONFIG_PATH` | 自动探测（Linux 优先 `/usr/local/etc/xray/config.json`） | Xray 配置文件路径（运行期只读；旧版升级启动期兼容沿用旧 DB 值并打告警提示迁移） |
+| `-xray-bin` | `XRAY_BIN_PATH` | 自动探测（Linux 优先 `/usr/local/bin/xray`） | Xray 二进制路径（运行期只读） |
+| `-xray-geodata-dir` | `XRAY_GEODATA_DIR` | 自动探测（Linux 优先 `/usr/local/share/xray`） | `geoip.dat` / `geosite.dat` 存放目录（运行期只读） |
+| `-db` | `DB_PATH` | `data/panel.db` | SQLite 数据库文件路径（文件型自动启用 WAL 读写分离只读连接池） |
 | `-jwt-secret` | `PANEL_JWT_SECRET`（兼容回退 `JWT_SECRET`） | 首次运行自动生成高熵密钥 | JWT 签名密钥（生产由 `install.sh` 写入 `0600 /etc/xray-panel/panel.env`） |
 | *(无)* | `PANEL_INIT_PASSWORD` | 空（生成 20 位随机强密码） | 仅空库初始化 `admin` 时生效；未设时写入 `0600 <db_dir>/initial-password.txt`，改密后自动删除 |
 | `-cors-origins` | `PANEL_CORS_ORIGINS` | 空（严格同源） | 允许跨源的精确 Origin 逗号列表（自动剔除 `*`） |
+| *(无)* | `PANEL_TRUST_CF_HEADER` | `false` | 仅前置 Cloudflare CDN 反代时设为 `true`，以优先采信 `CF-Connecting-IP`（常规 Nginx/Caddy 保持 `false`） |
+| *(无)* | `PANEL_ALLOWED_LOG_DIRS` | 空（默认受控日志目录与配置目录） | 额外允许 `/api/logs` 读取与清空的逗号分隔目录白名单 |
 | `-log-level` | `LOG_LEVEL` | `info` | 应用日志级别（`debug` / `info` / `warn` / `error`） |
 | `-log-json` | *(无)* | `false` | 是否以 JSON 格式输出应用日志 |
-| `-service` | `SERVICE_NAME` | `xray` | Xray systemd 服务名 |
+| `-service` | `SERVICE_NAME` | `xray` | Xray systemd 服务名（运行期只读） |
 | `-public-url` | `PUBLIC_URL` | `http://127.0.0.1:9000` | 生成订阅链接的面板公网基础 URL |
 | `-panel-version` | `PANEL_VERSION` | 编译期注入版本（`v2.9.0`） | 覆盖面板展示版本号 |
 
@@ -153,9 +156,9 @@ cd web && mise x -- npm install && mise x -- npm run dev:demo
 # 2. 运行全套离线质量门禁（go test + go vet + vue-tsc + vite build）
 mise run gate
 
-# 3. 跨平台零 CGO 构建单二进制（先确保 web/dist 已构建）
-CGO_ENABLED=0 mise x -- go build -ldflags="-s -w" -o panel .
-CGO_ENABLED=0 mise x -- go build -ldflags="-s -w" -o xray-agent ./cmd/agent
+# 3. 跨平台零 CGO 构建单二进制（先确保 web/dist 已构建，生产构建自动输出 .gz 预压缩资源）
+CGO_ENABLED=0 mise x -- go build -trimpath -tags "nomsgpack grpcnotrace" -ldflags="-s -w" -o panel .
+CGO_ENABLED=0 mise x -- go build -trimpath -tags "grpcnotrace" -ldflags="-s -w" -o xray-agent ./cmd/agent
 ```
 
 ---
@@ -165,6 +168,7 @@ CGO_ENABLED=0 mise x -- go build -ldflags="-s -w" -o xray-agent ./cmd/agent
 1. **保持默认回环监听 + 反代 TLS**：面板默认监听 `127.0.0.1:9000`，建议通过 Nginx / Caddy 终止 TLS 反代；仅确需公网直连时再显式设置 `PANEL_HOST`。
 2. **首登改密与启用 2FA**：及时修改 `initial-password.txt` 中的初始密码（系统会自动清理该文件）并开启 TOTP (2FA)，保持 `/etc/xray-panel/panel.env` 与 `/etc/xray-agent/agent.env` 为 `0600` 权限。
 3. **隔离 gRPC 端口**：Xray gRPC API（`127.0.0.1:8080`）严禁暴露至公网。
+4. **核心路径只读与代理头信任边界**：`XRAY_CONFIG_PATH` / `XRAY_BIN_PATH` / `SERVICE_NAME` / `XRAY_GEODATA_DIR` 运行期锁定只读（统一在 `/etc/xray-panel/panel.env` 或启动参数管理）；前置 Cloudflare CDN 时显式启用 `PANEL_TRUST_CF_HEADER=true`，常规 Nginx/Caddy 反代保持默认 `false` 防止请求头伪造绕过限流。
 
 ---
 

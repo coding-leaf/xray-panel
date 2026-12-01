@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"panel/internal/adapter/reality"
 	"panel/internal/domain"
 	"panel/internal/pkg/logger"
 )
@@ -16,7 +16,7 @@ import (
 // RealityMonitorService handles periodic and on-demand health inspections for Reality disguise domains.
 type RealityMonitorService struct {
 	inboundRepo  domain.InboundRepository
-	prober       reality.RealityProber
+	prober       domain.RealityProber
 	alertService *AlertService
 	mu           sync.RWMutex
 	cachedStatus domain.RealitySummaryStatus
@@ -25,7 +25,7 @@ type RealityMonitorService struct {
 // NewRealityMonitorService creates a new RealityMonitorService.
 func NewRealityMonitorService(
 	inboundRepo domain.InboundRepository,
-	prober reality.RealityProber,
+	prober domain.RealityProber,
 	alertService *AlertService,
 ) *RealityMonitorService {
 	return &RealityMonitorService{
@@ -110,98 +110,105 @@ func (s *RealityMonitorService) CheckAll(ctx context.Context) (domain.RealitySum
 		return emptySummary, nil
 	}
 
-	// 2. 受限并发探测 (最大 5 并发)
+	// 2. 固定并发 Worker 池 (最大 5 并发，避免按任务数全量 spawn goroutine)
 	const maxConcurrency = 5
-	sem := make(chan struct{}, maxConcurrency)
 	results := make([]domain.RealityCheckItem, len(tasks))
+	workers := maxConcurrency
+	if len(tasks) < workers {
+		workers = len(tasks)
+	}
 
+	var nextIdx atomic.Int64
 	var wg sync.WaitGroup
-	for i, t := range tasks {
-		wg.Add(1)
-		go func(idx int, task realityTask) {
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
 			defer wg.Done()
+			for {
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(tasks) {
+					return
+				}
+				task := tasks[idx]
+				if err := ctx.Err(); err != nil {
+					results[idx] = domain.BuildRealityCheckItem(
+						task.inboundID,
+						task.inboundTag,
+						task.dest,
+						task.port,
+						task.serverName,
+						domain.RealityStatusError,
+						domain.ErrTypeTCPUnreachable,
+						fmt.Sprintf("探测因上下文取消终止: %v", err),
+						0,
+						"",
+						nil,
+						false,
+						0,
+						now,
+					)
+					continue
+				}
 
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				results[idx] = domain.BuildRealityCheckItem(
+				var probeRes *domain.RealityProbeResult
+				var probeErr error
+				if s.prober != nil {
+					probeRes, probeErr = s.prober.Probe(ctx, task.dest, task.port, task.serverName)
+				}
+				if probeRes == nil {
+					probeRes = &domain.RealityProbeResult{
+						TCPError: probeErr,
+						Headers:  make(http.Header),
+					}
+				} else if probeRes.TCPError == nil && probeErr != nil {
+					probeRes.TCPError = probeErr
+				}
+
+				status, errType, details := domain.EvaluateRealityProbeInput(domain.RealityProbeInput{
+					TCPError:      probeRes.TCPError,
+					TLSVersion:    probeRes.TLSVersion,
+					CurveID:       probeRes.CurveID,
+					ALPN:          probeRes.ALPN,
+					Cert:          probeRes.Cert,
+					CertVerifyErr: probeRes.CertVerifyErr,
+					StatusCode:    probeRes.StatusCode,
+					Location:      probeRes.Location,
+					Headers:       probeRes.Headers,
+					Dest:          task.dest,
+					ServerName:    task.serverName,
+				}, now)
+
+				isCDN := errType == domain.ErrTypeCDNDetected
+				item := domain.BuildRealityCheckItem(
 					task.inboundID,
 					task.inboundTag,
 					task.dest,
 					task.port,
 					task.serverName,
-					domain.RealityStatusError,
-					domain.ErrTypeTCPUnreachable,
-					fmt.Sprintf("探测因上下文取消终止: %v", ctx.Err()),
-					0,
-					"",
-					nil,
-					false,
-					0,
+					status,
+					errType,
+					details,
+					probeRes.TLSVersion,
+					probeRes.ALPN,
+					probeRes.Cert,
+					isCDN,
+					probeRes.LatencyMs,
 					now,
 				)
-				return
-			}
 
-			var probeRes *reality.ProbeResult
-			var probeErr error
-			if s.prober != nil {
-				probeRes, probeErr = s.prober.Probe(ctx, task.dest, task.port, task.serverName)
-			}
-			if probeRes == nil {
-				probeRes = &reality.ProbeResult{
-					TCPError: probeErr,
-					Headers:  make(http.Header),
+				if (item.Status == domain.RealityStatusWarning || item.Status == domain.RealityStatusError) && s.alertService != nil {
+					if err := s.alertService.NotifyRealityAbnormal(ctx, item); err != nil {
+						logger.FromContext(ctx).Warn("Notify reality abnormal failed",
+							slog.String("inbound", item.InboundTag),
+							slog.String("server_name", item.ServerName),
+							slog.String("error", err.Error()),
+						)
+					}
 				}
-			} else if probeRes.TCPError == nil && probeErr != nil {
-				probeRes.TCPError = probeErr
+
+				results[idx] = item
 			}
-
-			status, errType, details := domain.EvaluateRealityProbeInput(domain.RealityProbeInput{
-				TCPError:      probeRes.TCPError,
-				TLSVersion:    probeRes.TLSVersion,
-				CurveID:       probeRes.CurveID,
-				ALPN:          probeRes.ALPN,
-				Cert:          probeRes.Cert,
-				CertVerifyErr: probeRes.CertVerifyErr,
-				StatusCode:    probeRes.StatusCode,
-				Location:      probeRes.Location,
-				Headers:       probeRes.Headers,
-				Dest:          task.dest,
-				ServerName:    task.serverName,
-			}, now)
-
-			isCDN := errType == domain.ErrTypeCDNDetected
-			item := domain.BuildRealityCheckItem(
-				task.inboundID,
-				task.inboundTag,
-				task.dest,
-				task.port,
-				task.serverName,
-				status,
-				errType,
-				details,
-				probeRes.TLSVersion,
-				probeRes.ALPN,
-				probeRes.Cert,
-				isCDN,
-				probeRes.LatencyMs,
-				now,
-			)
-
-			if (item.Status == domain.RealityStatusWarning || item.Status == domain.RealityStatusError) && s.alertService != nil {
-				if err := s.alertService.NotifyRealityAbnormal(ctx, item); err != nil {
-					logger.FromContext(ctx).Warn("Notify reality abnormal failed",
-						slog.String("inbound", item.InboundTag),
-						slog.String("server_name", item.ServerName),
-						slog.String("error", err.Error()),
-					)
-				}
-			}
-
-			results[idx] = item
-		}(i, t)
+		}()
 	}
 
 	wg.Wait()

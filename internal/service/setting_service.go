@@ -3,10 +3,32 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"strings"
 
 	"panel/internal/domain"
 )
+
+// SettingSecretMask 是敏感设置项返回给前端的脱敏占位符。
+const SettingSecretMask = "********"
+
+var readOnlySettingKeys = map[string]struct{}{
+	"jwt_secret":        {},
+	"xray_bin_path":     {},
+	"xray_config_path":  {},
+	"xray_service_name": {},
+	"xray_geodata_dir":  {},
+}
+
+// CorePathSettings 保存启动阶段解析生效的不可变核心路径元数据。
+type CorePathSettings struct {
+	XrayBinPath     string
+	XrayConfigPath  string
+	XrayServiceName string
+	XrayGeoDataDir  string
+	LegacyPathKeys  []string
+}
 
 type SettingReloader interface {
 	UpdateConfig(configPath, binPath string)
@@ -38,6 +60,8 @@ type SettingService struct {
 	auditSvc       *AuditLogService
 	logLevelSetter LogLevelSetter
 	recompiler     ConfigRecompiler
+	corePaths      CorePathSettings
+	hasCorePaths   bool
 }
 
 func NewSettingService(
@@ -69,12 +93,36 @@ func (s *SettingService) WithRecompiler(recompiler ConfigRecompiler) *SettingSer
 	return s
 }
 
+func (s *SettingService) WithCorePaths(paths CorePathSettings) *SettingService {
+	cp := paths
+	if len(paths.LegacyPathKeys) > 0 {
+		cp.LegacyPathKeys = append([]string(nil), paths.LegacyPathKeys...)
+	}
+	s.corePaths = cp
+	s.hasCorePaths = true
+	return s
+}
+
 func (s *SettingService) GetAllSettings(ctx context.Context) (map[string]string, error) {
 	settings, err := s.settingRepo.GetAll(ctx)
 	if err != nil {
 		return nil, err
 	}
 	delete(settings, "jwt_secret")
+	if tok := strings.TrimSpace(settings["tg_bot_token"]); tok != "" {
+		settings["tg_bot_token"] = SettingSecretMask
+	}
+	if s.hasCorePaths {
+		settings["xray_bin_path"] = s.corePaths.XrayBinPath
+		settings["xray_config_path"] = s.corePaths.XrayConfigPath
+		settings["xray_service_name"] = s.corePaths.XrayServiceName
+		settings["xray_geodata_dir"] = s.corePaths.XrayGeoDataDir
+		if len(s.corePaths.LegacyPathKeys) > 0 {
+			settings["legacy_path_keys"] = strings.Join(s.corePaths.LegacyPathKeys, ",")
+		} else {
+			delete(settings, "legacy_path_keys")
+		}
+	}
 	if lvl, ok := settings["xray_log_level"]; !ok || lvl == "" {
 		if s.logLevelSetter != nil && s.logLevelSetter.GetLogLevel() != "" {
 			settings["xray_log_level"] = s.logLevelSetter.GetLogLevel()
@@ -87,55 +135,76 @@ func (s *SettingService) GetAllSettings(ctx context.Context) (map[string]string,
 
 func (s *SettingService) UpdateSettings(ctx context.Context, body map[string]interface{}, clientIP string) error {
 	for k, v := range body {
-		if v == nil || k == "jwt_secret" {
+		if v == nil {
+			continue
+		}
+		if _, readOnly := readOnlySettingKeys[k]; readOnly {
+			// 核心路径与 jwt_secret 运行期只读锁定；静默忽略以兼容提交全量表单的旧客户端。
 			continue
 		}
 		strVal := fmt.Sprintf("%v", v)
+		if k == "tg_bot_token" && strVal == SettingSecretMask {
+			// 前端回传脱敏占位符时保留原有真实 Token，不覆盖数据库记录。
+			continue
+		}
 		if k == "xray_log_level" {
 			strVal = strings.ToLower(strings.TrimSpace(strVal))
 			if strVal == "warn" {
 				strVal = "warning"
 			}
 		}
-		_ = s.settingRepo.Set(ctx, k, strVal)
+		if err := s.settingRepo.Set(ctx, k, strVal); err != nil {
+			return fmt.Errorf("persist setting %s failed: %w", k, err)
+		}
 	}
 
-	var configPath, binPath, serviceName string
-	if v, ok := body["xray_config_path"].(string); ok && v != "" {
-		configPath = v
-	}
-	if v, ok := body["xray_bin_path"].(string); ok && v != "" {
-		binPath = v
-	}
-	if v, ok := body["xray_service_name"].(string); ok && v != "" {
-		serviceName = v
-	}
-
-	// 动态更新配置管理器与 supervisor
-	if s.configMgr != nil && configPath != "" {
-		s.configMgr.UpdateConfig(configPath, binPath)
-	}
-	if s.supervisor != nil && serviceName != "" {
-		s.supervisor.UpdateConfig(serviceName, binPath)
-	}
-
-	// 动态更新 Telegram Bot
+	// 动态更新 Telegram Bot（仅当请求包含 tg_bot_token 或 tg_admin_chat_id 时刷新）
 	if s.botAdapter != nil {
-		var chatID int64
-		if chatIDVal, ok := body["tg_admin_chat_id"]; ok && chatIDVal != nil {
-			chatIDStr := fmt.Sprintf("%v", chatIDVal)
-			if chatIDStr != "" && chatIDStr != "<nil>" {
-				_, _ = fmt.Sscanf(chatIDStr, "%d", &chatID)
+		_, hasToken := body["tg_bot_token"]
+		_, hasChatID := body["tg_admin_chat_id"]
+		if hasToken || hasChatID {
+			var chatID int64
+			if hasChatID && body["tg_admin_chat_id"] != nil {
+				chatIDStr := strings.TrimSpace(fmt.Sprintf("%v", body["tg_admin_chat_id"]))
+				if chatIDStr != "" && chatIDStr != "<nil>" {
+					parsed, err := strconv.ParseInt(chatIDStr, 10, 64)
+					if err != nil {
+						slog.Warn("invalid tg_admin_chat_id ignored during bot reload",
+							slog.String("value", chatIDStr),
+							slog.Any("error", err))
+					} else {
+						chatID = parsed
+					}
+				}
+			} else if storedChatID, err := s.settingRepo.Get(ctx, "tg_admin_chat_id"); err == nil && strings.TrimSpace(storedChatID) != "" {
+				if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(storedChatID), 10, 64); parseErr == nil {
+					chatID = parsed
+				}
+			}
+
+			tgToken := ""
+			if hasToken && body["tg_bot_token"] != nil {
+				tgToken = fmt.Sprintf("%v", body["tg_bot_token"])
+				if tgToken == "<nil>" {
+					tgToken = ""
+				}
+				if tgToken == SettingSecretMask {
+					storedToken, err := s.settingRepo.Get(ctx, "tg_bot_token")
+					if err != nil && err != domain.ErrNotFound {
+						slog.Warn("failed to read stored tg_bot_token for bot reload", slog.Any("error", err))
+						tgToken = ""
+					} else {
+						tgToken = storedToken
+					}
+				}
+			} else if storedToken, err := s.settingRepo.Get(ctx, "tg_bot_token"); err == nil {
+				tgToken = storedToken
+			}
+
+			if err := s.botAdapter.UpdateConfig(tgToken, chatID); err != nil {
+				slog.Warn("failed to hot-reload telegram bot configuration", slog.Any("error", err))
 			}
 		}
-		tgToken := ""
-		if tokVal, ok := body["tg_bot_token"]; ok && tokVal != nil {
-			tgToken = fmt.Sprintf("%v", tokVal)
-			if tgToken == "<nil>" {
-				tgToken = ""
-			}
-		}
-		_ = s.botAdapter.UpdateConfig(tgToken, chatID)
 	}
 
 	// 动态更新 Xray 核心运行日志等级并驱动重新编译与平滑重载
@@ -166,7 +235,9 @@ func (s *SettingService) UpdateSettings(ctx context.Context, body map[string]int
 	}
 
 	if s.auditSvc != nil {
-		_ = s.auditSvc.Record(ctx, "admin", clientIP, domain.ActionSettingUpdate, "settings", "更新系统全局配置", "SUCCESS")
+		if err := s.auditSvc.Record(ctx, "admin", clientIP, domain.ActionSettingUpdate, "settings", "更新系统全局配置", "SUCCESS"); err != nil {
+			slog.Warn("failed to record setting update audit log", slog.Any("error", err))
+		}
 	}
 
 	return nil

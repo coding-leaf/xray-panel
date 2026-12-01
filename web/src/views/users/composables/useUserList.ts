@@ -1,4 +1,4 @@
-import { ref, computed } from 'vue'
+import { ref, shallowRef, computed } from 'vue'
 import api from '../../../api'
 import { batchDeleteUsers as batchDeleteUsersApi } from '../../../api/users'
 import { useActiveNode } from '../../../composables/useActiveNode'
@@ -8,10 +8,17 @@ import { UserSubscriptionService } from '../services/subscription'
 
 export type StatusFilterType = 'all' | 'online' | 'enabled' | 'disabled' | 'expired' | 'overquota'
 
+export interface UserSpeedState {
+  upSpeed: number
+  downSpeed: number
+  isOnline: boolean
+}
+
 export function useUserList() {
   const { loadNodes } = useActiveNode()
-  const users = ref<UserItem[]>([])
-  const availableInbounds = ref<any[]>([])
+  const users = shallowRef<UserItem[]>([])
+  const availableInbounds = shallowRef<any[]>([])
+  const userSpeeds = shallowRef<Record<string, UserSpeedState>>({})
   const selectedUserIds = ref<number[]>([])
   const loading = ref(false)
 
@@ -19,8 +26,26 @@ export function useUserList() {
   const searchQuery = ref('')
   const statusFilter = ref<StatusFilterType>('all')
 
+  const inboundMetaMap = computed(() =>
+    UserSubscriptionService.buildInboundMetaMap(availableInbounds.value)
+  )
+
+  const selectedUserIdSet = computed(() => new Set(selectedUserIds.value))
+
+  const isUserOnline = (user: UserItem): boolean => {
+    const live = userSpeeds.value[user.email]
+    return live ? live.isOnline : Boolean(user.isOnline)
+  }
+
   // KPI Metrics
-  const onlineUsersCount = computed(() => users.value.filter((u) => u.isOnline).length)
+  const onlineUsersCount = computed(() => {
+    let count = 0
+    const speeds = userSpeeds.value
+    for (const u of users.value) {
+      if (speeds[u.email]?.isOnline) count++
+    }
+    return count
+  })
   const enabledUsersCount = computed(() => users.value.filter((u) => u.enabled).length)
   const attentionUsersCount = computed(() => {
     const now = Date.now()
@@ -47,7 +72,7 @@ export function useUserList() {
     if (!user.enabled) return 'destructive'
     if (isUserExpired(user)) return 'warning'
     if (isUserOverQuota(user)) return 'destructive'
-    if (user.isOnline) return 'success'
+    if (isUserOnline(user)) return 'success'
     return 'secondary'
   }
 
@@ -55,7 +80,7 @@ export function useUserList() {
     if (!user.enabled) return '已停用'
     if (isUserExpired(user)) return '已到期'
     if (isUserOverQuota(user)) return '已超额'
-    if (user.isOnline) return '在线传输'
+    if (isUserOnline(user)) return '在线传输'
     return '正常运行'
   }
 
@@ -76,17 +101,20 @@ export function useUserList() {
   const filteredUsers = computed(() => {
     const query = searchQuery.value.trim().toLowerCase()
     const now = Date.now()
+    const filter = statusFilter.value
+    const speeds = filter === 'online' ? userSpeeds.value : null
+    const inbMap = inboundMetaMap.value
 
     return users.value.filter((user) => {
       // 状态过滤
-      if (statusFilter.value === 'online' && !user.isOnline) return false
-      if (statusFilter.value === 'enabled' && !user.enabled) return false
-      if (statusFilter.value === 'disabled' && user.enabled) return false
-      if (statusFilter.value === 'expired') {
+      if (filter === 'online' && !speeds?.[user.email]?.isOnline) return false
+      if (filter === 'enabled' && !user.enabled) return false
+      if (filter === 'disabled' && user.enabled) return false
+      if (filter === 'expired') {
         const isExpired = user.expireTime > 0 && user.expireTime < now
         if (!isExpired) return false
       }
-      if (statusFilter.value === 'overquota') {
+      if (filter === 'overquota') {
         const isOver = user.totalBytes > 0 && user.upBytes + user.downBytes >= user.totalBytes
         if (!isOver) return false
       }
@@ -97,8 +125,8 @@ export function useUserList() {
       const uuidMatch = user.uuid?.toLowerCase().includes(query)
       const subTokenMatch = user.subToken?.toLowerCase().includes(query)
       const remarkMatch = user.remark?.toLowerCase().includes(query)
-      const inboundMatch = UserSubscriptionService.getNodeTags(user, availableInbounds.value).some(
-        (tag) => tag.toLowerCase().includes(query)
+      const inboundMatch = UserSubscriptionService.getNodeTags(user, inbMap).some((tag) =>
+        tag.toLowerCase().includes(query)
       )
       return emailMatch || uuidMatch || subTokenMatch || remarkMatch || inboundMatch
     })
@@ -107,7 +135,8 @@ export function useUserList() {
   // Selection
   const isAllUsersSelected = computed(() => {
     if (!filteredUsers.value.length) return false
-    return filteredUsers.value.every((u) => selectedUserIds.value.includes(u.id))
+    const selected = selectedUserIdSet.value
+    return filteredUsers.value.every((u) => selected.has(u.id))
   })
 
   const toggleSelectAllUsers = () => {
@@ -132,8 +161,21 @@ export function useUserList() {
         api.get('/inbounds'),
         loadNodes(),
       ])
-      users.value = uRes || []
+      const list: UserItem[] = uRes || []
+      users.value = list
       availableInbounds.value = inbRes || []
+
+      const initialSpeeds: Record<string, UserSpeedState> = {}
+      for (const u of list) {
+        if (u.isOnline || u.upSpeed || u.downSpeed) {
+          initialSpeeds[u.email] = {
+            upSpeed: u.upSpeed || 0,
+            downSpeed: u.downSpeed || 0,
+            isOnline: Boolean(u.isOnline),
+          }
+        }
+      }
+      userSpeeds.value = initialSpeeds
     } catch (err) {
       console.error(err)
     } finally {
@@ -148,19 +190,19 @@ export function useUserList() {
     speedsInFlight = true
     try {
       const res: any = await api.get('/users/speeds')
-      if (res && users.value.length) {
-        for (const u of users.value) {
-          const s = res[u.email]
-          if (s) {
-            u.upSpeed = s.upSpeed || 0
-            u.downSpeed = s.downSpeed || 0
-            u.isOnline = !!s.isOnline
-          } else {
-            u.upSpeed = 0
-            u.downSpeed = 0
-            u.isOnline = false
+      if (res && typeof res === 'object') {
+        const next: Record<string, UserSpeedState> = {}
+        for (const email of Object.keys(res)) {
+          const s = res[email]
+          if (s && (s.isOnline || s.upSpeed > 0 || s.downSpeed > 0)) {
+            next[email] = {
+              upSpeed: s.upSpeed || 0,
+              downSpeed: s.downSpeed || 0,
+              isOnline: Boolean(s.isOnline),
+            }
           }
         }
+        userSpeeds.value = next
       }
     } catch {
       // 保证轮询稳定性
@@ -305,7 +347,10 @@ export function useUserList() {
   return {
     users,
     availableInbounds,
+    inboundMetaMap,
+    userSpeeds,
     selectedUserIds,
+    selectedUserIdSet,
     loading,
     searchQuery,
     statusFilter,

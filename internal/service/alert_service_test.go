@@ -220,15 +220,28 @@ func TestNotifyRealityAbnormal(t *testing.T) {
 
 type mockAlertNodeRepo struct {
 	domain.NodeRepository
-	nodes   []domain.Node
-	dailies map[uint][]domain.NodeTrafficDaily
+	nodes       []domain.Node
+	dailies     map[uint][]domain.NodeTrafficDaily
+	singleCalls int
+	batchCalls  int
 }
 
 func (m *mockAlertNodeRepo) ListAll(ctx context.Context) ([]domain.Node, error) {
 	return m.nodes, nil
 }
 func (m *mockAlertNodeRepo) ListRecentDailyTraffic(ctx context.Context, nodeID uint, days int) ([]domain.NodeTrafficDaily, error) {
+	m.singleCalls++
 	return m.dailies[nodeID], nil
+}
+func (m *mockAlertNodeRepo) ListRecentDailyTrafficByNodes(ctx context.Context, nodeIDs []uint, days int) (map[uint][]domain.NodeTrafficDaily, error) {
+	m.batchCalls++
+	out := make(map[uint][]domain.NodeTrafficDaily, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if list, ok := m.dailies[id]; ok {
+			out[id] = list
+		}
+	}
+	return out, nil
 }
 
 func TestAlertService_CheckNodeQuotas_ForecastAndCooldown(t *testing.T) {
@@ -298,6 +311,54 @@ func TestAlertService_CheckNodeQuotas_ForecastAndCooldown(t *testing.T) {
 	}
 	if len(notifier.messages) != 1 {
 		t.Fatalf("expected cooldown to suppress duplicate alert, got %d", len(notifier.messages))
+	}
+	if repo.batchCalls != 1 || repo.singleCalls != 0 {
+		t.Fatalf("expected batchCalls=1 and singleCalls=0 (no N+1), got batch=%d single=%d", repo.batchCalls, repo.singleCalls)
+	}
+}
+
+func TestAlertService_CheckNodeQuotas_MultiNodeBatchEliminatesNPlusOne(t *testing.T) {
+	notifier := &mockNotifier{}
+	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.Local)
+	gb := int64(1024 * 1024 * 1024)
+
+	repo := &mockAlertNodeRepo{
+		nodes: []domain.Node{
+			{
+				ID: 1, Name: "N1", Enabled: true, DesiredState: domain.NodeStateActive,
+				TrafficLimitBytes: 100 * gb, LastResetMonth: 202611,
+				WarnThresholdPct: 80, DrainThresholdPct: 90, BreakThresholdPct: 95,
+				CycleNicUpBytes: 82 * gb,
+			},
+			{
+				ID: 2, Name: "N2", Enabled: true, DesiredState: domain.NodeStateActive,
+				TrafficLimitBytes: 100 * gb, LastResetMonth: 202611,
+				WarnThresholdPct: 80, DrainThresholdPct: 90, BreakThresholdPct: 95,
+				CycleNicDownBytes: 85 * gb,
+			},
+			{
+				ID: 3, Name: "N3", Enabled: true, DesiredState: domain.NodeStateActive,
+				TrafficLimitBytes: 100 * gb, LastResetMonth: 202611,
+				WarnThresholdPct: 80, DrainThresholdPct: 90, BreakThresholdPct: 95,
+				CycleNicUpBytes: 88 * gb,
+			},
+		},
+		dailies: map[uint][]domain.NodeTrafficDaily{
+			1: {{NodeID: 1, Date: "2026-11-18", NicUpBytes: 2 * gb}},
+			2: {{NodeID: 2, Date: "2026-11-18", NicDownBytes: 3 * gb}},
+			3: {{NodeID: 3, Date: "2026-11-18", NicUpBytes: 4 * gb}},
+		},
+	}
+
+	svc := NewAlertService(notifier, nil, nil, nil).WithNodeQuota(repo)
+	if err := svc.CheckNodeQuotasAt(context.Background(), now); err != nil {
+		t.Fatalf("CheckNodeQuotasAt failed: %v", err)
+	}
+	if len(notifier.messages) != 3 {
+		t.Fatalf("expected 3 alert messages, got %d", len(notifier.messages))
+	}
+	if repo.batchCalls != 1 || repo.singleCalls != 0 {
+		t.Fatalf("expected exactly 1 batch query and 0 single queries, got batch=%d single=%d", repo.batchCalls, repo.singleCalls)
 	}
 }
 

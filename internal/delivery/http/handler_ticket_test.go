@@ -221,6 +221,7 @@ func TestTicketHandler_ClaimTicket(t *testing.T) {
 	})
 
 	t.Run("Claim ticket with CF-Connecting-IP uses real client IP", func(t *testing.T) {
+		t.Setenv("PANEL_TRUST_CF_HEADER", "true")
 		body, _ := json.Marshal(map[string]string{
 			"code": ticket.Code,
 		})

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"panel/internal/domain"
+	"panel/internal/pkg/clientip"
 
 	"github.com/gin-gonic/gin"
 )
@@ -30,7 +31,7 @@ func (s *AuditLogService) RecordFromGin(c *gin.Context, action, target, details,
 		}
 	}
 
-	ip := c.ClientIP()
+	ip := clientip.GetRealClientIP(c)
 	if ip == "" {
 		ip = "127.0.0.1"
 	}

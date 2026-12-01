@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -70,6 +71,9 @@ func (r *GormConfigSnapshotRepository) GetByID(ctx context.Context, id uint) (*d
 	var item domain.ConfigSnapshot
 	err := r.db.WithContext(ctx).Where("id = ?", id).First(&item).Error
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, domain.ErrNotFound
+		}
 		return nil, err
 	}
 	return &item, nil

@@ -84,15 +84,26 @@ func (m *mockSubSettingRepo) GetAll(ctx context.Context) (map[string]string, err
 	return make(map[string]string), nil
 }
 
+type mockAuthAdminRepo struct{}
+
+func (m *mockAuthAdminRepo) GetByUsername(ctx context.Context, username string) (*domain.AdminUser, error) {
+	return nil, domain.ErrNotFound
+}
+func (m *mockAuthAdminRepo) Update(ctx context.Context, admin *domain.AdminUser) error { return nil }
+func (m *mockAuthAdminRepo) Create(ctx context.Context, admin *domain.AdminUser) error { return nil }
+
 func TestRouter_SubRateLimiterAndBodySizeLimit(t *testing.T) {
 	userRepo := &mockSubUserRepo{}
 	inboundRepo := &mockSubInboundRepo{}
 	settingRepo := &mockSubSettingRepo{}
 	subSvc := service.NewSubService(userRepo, inboundRepo, settingRepo)
 	subHandler := deliveryHTTP.NewSubHandler(subSvc)
+	authSvc := service.NewAuthService(&mockAuthAdminRepo{}, "test-secret")
+	authHandler := deliveryHTTP.NewAuthHandler(authSvc)
 
 	handlers := &deliveryHTTP.Handlers{
-		Sub: subHandler,
+		Auth: authHandler,
+		Sub:  subHandler,
 	}
 
 	router := deliveryHTTP.SetupRouter(handlers, "test-secret", nil)
@@ -120,12 +131,13 @@ func TestRouter_SubRateLimiterAndBodySizeLimit(t *testing.T) {
 		oversized := make([]byte, 11*1024*1024)
 		req, _ := http.NewRequest("POST", "/api/auth/login", bytes.NewReader(oversized))
 		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "192.0.2.2:12345"
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
 		// Handler or Gin ShouldBindJSON will fail reading the body
 		if w.Code != http.StatusBadRequest {
-			t.Logf("oversized body responded with status %d (expected 400 Bad Request on read error)", w.Code)
+			t.Fatalf("oversized body responded with status %d (expected 400 Bad Request on read error)", w.Code)
 		}
 	})
 }
@@ -299,3 +311,30 @@ func TestRouter_AgentEndpoints_RateLimitBeforeAuth(t *testing.T) {
 		t.Fatalf("expected different IP to reach AgentAuth (401), got %d", otherW.Code)
 	}
 }
+
+func TestRouter_SecurityResponseHeaders(t *testing.T) {
+	subSvc := service.NewSubService(&mockSubUserRepo{}, &mockSubInboundRepo{}, &mockSubSettingRepo{})
+	router := deliveryHTTP.SetupRouter(&deliveryHTTP.Handlers{
+		Sub: deliveryHTTP.NewSubHandler(subSvc),
+	}, "test-secret", nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/sub/valid-token", nil)
+	req.RemoteAddr = "198.51.100.77:1234"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("expected X-Frame-Options DENY, got %q", got)
+	}
+	if got := w.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options nosniff, got %q", got)
+	}
+	if got := w.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("expected Referrer-Policy no-referrer, got %q", got)
+	}
+	wantCSP := "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+	if got := w.Header().Get("Content-Security-Policy"); got != wantCSP {
+		t.Fatalf("expected CSP %q, got %q", wantCSP, got)
+	}
+}
+

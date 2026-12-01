@@ -521,6 +521,7 @@ import {
 import api from '../../../api'
 import { toast } from '../../../utils/toast'
 import { nextUid } from '../../../utils/uid'
+import { useDesktopMedia } from '../../../composables/useDesktopMedia'
 
 interface AuditLogEntry {
   id: number
@@ -556,17 +557,7 @@ const auditEntries = shallowRef<AuditLogEntry[]>([])
 let currentRequestId = 0
 let isUnmounted = false
 
-const DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
-const isDesktop = ref(
-  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia(DESKTOP_MEDIA_QUERY).matches
-    : true
-)
-let mediaQueryList: MediaQueryList | null = null
-
-const handleMediaChange = (e: MediaQueryListEvent) => {
-  isDesktop.value = e.matches
-}
+const { isDesktop } = useDesktopMedia()
 
 const auditActionOptions = [
   { label: '全部操作', value: '' },
@@ -703,28 +694,11 @@ const formatAuditTime = (timeStr: string) => {
 }
 
 onMounted(() => {
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    mediaQueryList = window.matchMedia(DESKTOP_MEDIA_QUERY)
-    isDesktop.value = mediaQueryList.matches
-    if (typeof mediaQueryList.addEventListener === 'function') {
-      mediaQueryList.addEventListener('change', handleMediaChange)
-    } else if (typeof (mediaQueryList as any).addListener === 'function') {
-      ;(mediaQueryList as any).addListener(handleMediaChange)
-    }
-  }
   fetchAuditLogs()
 })
 
 onUnmounted(() => {
   isUnmounted = true
   currentRequestId++
-  if (mediaQueryList) {
-    if (typeof mediaQueryList.removeEventListener === 'function') {
-      mediaQueryList.removeEventListener('change', handleMediaChange)
-    } else if (typeof (mediaQueryList as any).removeListener === 'function') {
-      ;(mediaQueryList as any).removeListener(handleMediaChange)
-    }
-    mediaQueryList = null
-  }
 })
 </script>

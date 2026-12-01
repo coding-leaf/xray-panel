@@ -408,6 +408,7 @@ import type { NodeItem } from '../../../api/nodes'
 import { useActiveNode } from '../../../composables/useActiveNode'
 import { toast } from '../../../utils/toast'
 import { formatDate } from '../../../utils/format'
+import { generateSecureUuid, generateSubToken as createSecureSubToken } from '../../../utils/crypto'
 import { UserSubscriptionService } from '../services/subscription'
 import { sanitizeUserPayload, type UserItem, type UserFormData } from '../types'
 
@@ -541,37 +542,11 @@ const hiddenInternalCount = computed(
 )
 
 const generateUUID = () => {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    form.value.uuid = crypto.randomUUID()
-  } else if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    const bytes = new Uint8Array(16)
-    crypto.getRandomValues(bytes)
-    bytes[6] = (bytes[6] & 0x0f) | 0x40
-    bytes[8] = (bytes[8] & 0x3f) | 0x80
-    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
-    form.value.uuid = `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10, 16).join('')}`
-  } else {
-    form.value.uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-      const r = (Math.random() * 16) | 0
-      const v = c === 'x' ? r : (r & 0x3) | 0x8
-      return v.toString(16)
-    })
-  }
+  form.value.uuid = generateSecureUuid()
 }
 
 const generateSubToken = () => {
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    const bytes = new Uint8Array(16)
-    crypto.getRandomValues(bytes)
-    form.value.subToken = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  } else {
-    const chars = '0123456789abcdef'
-    let token = ''
-    for (let i = 0; i < 32; i++) {
-      token += chars.charAt(Math.floor(Math.random() * chars.length))
-    }
-    form.value.subToken = token
-  }
+  form.value.subToken = createSecureSubToken()
 }
 
 const resetForm = () => {

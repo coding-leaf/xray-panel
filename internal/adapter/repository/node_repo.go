@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -14,13 +15,29 @@ import (
 )
 
 type GORMNodeRepository struct {
-	db *gorm.DB
+	db     *gorm.DB
+	readDB *gorm.DB
 }
 
 var _ domain.NodeRepository = (*GORMNodeRepository)(nil)
 
 func NewNodeRepository(db *gorm.DB) *GORMNodeRepository {
-	return &GORMNodeRepository{db: db}
+	return &GORMNodeRepository{db: db, readDB: db}
+}
+
+// WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
+func (r *GORMNodeRepository) WithReadDB(readDB *gorm.DB) *GORMNodeRepository {
+	if readDB != nil {
+		r.readDB = readDB
+	}
+	return r
+}
+
+func (r *GORMNodeRepository) reader() *gorm.DB {
+	if r.readDB != nil {
+		return r.readDB
+	}
+	return r.db
 }
 
 func nodeTrafficDailyOnConflictClause(updates map[string]interface{}) clause.OnConflict {
@@ -191,16 +208,21 @@ func (r *GORMNodeRepository) DeleteCascade(ctx context.Context, id uint) ([]stri
 				Find(&users).Error; err != nil {
 				return fmt.Errorf("list users for inbound tag cleanup: %w", err)
 			}
+			patches := make([]userInboundTagPatch, 0, len(users))
 			for _, u := range users {
-				newTags, newLegacyTag, changed := filterDeletedInboundTags(u.InboundTags, u.InboundTag, deletedSet)
+				newTags, newLegacyTag, changed := domain.FilterDeletedInboundTags(u.InboundTags, u.InboundTag, deletedSet)
 				if !changed {
 					continue
 				}
-				if err := tx.Model(&domain.User{}).Where("id = ?", u.ID).Updates(map[string]interface{}{
-					"inbound_tags": newTags,
-					"inbound_tag":  newLegacyTag,
-				}).Error; err != nil {
-					return fmt.Errorf("cleanup user %d inbound tags: %w", u.ID, err)
+				patches = append(patches, userInboundTagPatch{
+					id:          u.ID,
+					inboundTags: newTags,
+					inboundTag:  newLegacyTag,
+				})
+			}
+			if len(patches) > 0 {
+				if err := batchUpdateUserInboundTags(tx, patches); err != nil {
+					return fmt.Errorf("cleanup user inbound tags in batch: %w", err)
 				}
 			}
 		}
@@ -226,56 +248,9 @@ func (r *GORMNodeRepository) DeleteCascade(ctx context.Context, id uint) ([]stri
 	return deletedTags, nil
 }
 
-func filterDeletedInboundTags(rawTags, rawLegacyTag string, deletedSet map[string]struct{}) (string, string, bool) {
-	var remaining []string
-	tagsChanged := false
-	if rawTags != "" {
-		parts := strings.Split(rawTags, ",")
-		remaining = make([]string, 0, len(parts))
-		for _, part := range parts {
-			tag := strings.TrimSpace(part)
-			if tag == "" {
-				continue
-			}
-			if _, removed := deletedSet[tag]; removed {
-				tagsChanged = true
-				continue
-			}
-			remaining = append(remaining, tag)
-		}
-	}
-
-	legacyTag := strings.TrimSpace(rawLegacyTag)
-	legacyRemoved := false
-	if legacyTag != "" {
-		if _, removed := deletedSet[legacyTag]; removed {
-			legacyRemoved = true
-		}
-	}
-
-	if !tagsChanged && !legacyRemoved {
-		return rawTags, rawLegacyTag, false
-	}
-
-	newTags := rawTags
-	if tagsChanged {
-		newTags = strings.Join(remaining, ",")
-	}
-
-	newLegacyTag := rawLegacyTag
-	if legacyRemoved {
-		if len(remaining) > 0 {
-			newLegacyTag = remaining[0]
-		} else {
-			newLegacyTag = ""
-		}
-	}
-	return newTags, newLegacyTag, true
-}
-
 func (r *GORMNodeRepository) GetByID(ctx context.Context, id uint) (*domain.Node, error) {
 	var node domain.Node
-	err := r.db.WithContext(ctx).First(&node, id).Error
+	err := r.reader().WithContext(ctx).First(&node, id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, domain.ErrNotFound
 	}
@@ -287,7 +262,7 @@ func (r *GORMNodeRepository) GetByID(ctx context.Context, id uint) (*domain.Node
 
 func (r *GORMNodeRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*domain.Node, error) {
 	var node domain.Node
-	err := r.db.WithContext(ctx).Where("token_hash = ?", tokenHash).First(&node).Error
+	err := r.reader().WithContext(ctx).Where("token_hash = ?", tokenHash).First(&node).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, domain.ErrNotFound
 	}
@@ -299,13 +274,13 @@ func (r *GORMNodeRepository) GetByTokenHash(ctx context.Context, tokenHash strin
 
 func (r *GORMNodeRepository) ListAll(ctx context.Context) ([]domain.Node, error) {
 	var nodes []domain.Node
-	err := r.db.WithContext(ctx).Order("id ASC").Find(&nodes).Error
+	err := r.reader().WithContext(ctx).Order("id ASC").Find(&nodes).Error
 	return nodes, err
 }
 
 func (r *GORMNodeRepository) CountInbounds(ctx context.Context, nodeID uint) (int64, error) {
 	var count int64
-	err := r.db.WithContext(ctx).Model(&domain.Inbound{}).Where("node_id = ?", nodeID).Count(&count).Error
+	err := r.reader().WithContext(ctx).Model(&domain.Inbound{}).Where("node_id = ?", nodeID).Count(&count).Error
 	return count, err
 }
 
@@ -346,9 +321,27 @@ func (r *GORMNodeRepository) ApplyNodeTrafficBatch(
 		}
 		applied = true
 
-		// 1. Merge and accumulate per-user deltas
-		emails := make([]string, 0, len(batch.Users))
-		userDeltas := make(map[string]domain.UserTrafficDelta, len(batch.Users))
+		// 0. Query node inbounds once to authorize user attribution (enabled inbounds only) and scope inbound counters (all inbounds on nodeID).
+		var nodeInbounds []domain.Inbound
+		if err := tx.Select("tag", "enabled").Where("node_id = ?", nodeID).Find(&nodeInbounds).Error; err != nil {
+			return err
+		}
+		enabledNodeTags := make(map[string]struct{}, len(nodeInbounds))
+		allNodeTags := make(map[string]struct{}, len(nodeInbounds))
+		for _, ib := range nodeInbounds {
+			tag := strings.TrimSpace(ib.Tag)
+			if tag == "" {
+				continue
+			}
+			allNodeTags[tag] = struct{}{}
+			if ib.Enabled {
+				enabledNodeTags[tag] = struct{}{}
+			}
+		}
+
+		// 1. Merge per-user deltas and filter strictly to users authorized on this nodeID's enabled inbounds
+		rawEmails := make([]string, 0, len(batch.Users))
+		rawUserDeltas := make(map[string]domain.UserTrafficDelta, len(batch.Users))
 		for _, d := range batch.Users {
 			email := strings.TrimSpace(d.Email)
 			up := maxZero64(d.UpBytes)
@@ -356,36 +349,67 @@ func (r *GORMNodeRepository) ApplyNodeTrafficBatch(
 			if email == "" || (up == 0 && down == 0) {
 				continue
 			}
-			if existing, ok := userDeltas[email]; ok {
+			if existing, ok := rawUserDeltas[email]; ok {
 				existing.Up += up
 				existing.Down += down
-				userDeltas[email] = existing
+				rawUserDeltas[email] = existing
 			} else {
-				emails = append(emails, email)
-				userDeltas[email] = domain.UserTrafficDelta{Email: email, Up: up, Down: down}
+				rawEmails = append(rawEmails, email)
+				rawUserDeltas[email] = domain.UserTrafficDelta{Email: email, Up: up, Down: down}
 			}
 		}
 
-		for _, email := range emails {
-			d := userDeltas[email]
-			if err := tx.Model(&domain.User{}).
-				Where("email = ?", d.Email).
-				Updates(map[string]interface{}{
-					"up_bytes":   gorm.Expr("up_bytes + ?", d.Up),
-					"down_bytes": gorm.Expr("down_bytes + ?", d.Down),
-					"updated_at": now,
-				}).Error; err != nil {
+		authorizedEmails := make([]string, 0, len(rawEmails))
+		authorizedDeltaMap := make(map[string]domain.UserTrafficDelta, len(rawEmails))
+		if len(rawEmails) > 0 {
+			candidateUsers, err := findUsersByEmailsChunked(tx, rawEmails, "email", "inbound_tag", "inbound_tags")
+			if err != nil {
 				return err
+			}
+			allowedSet := make(map[string]struct{}, len(candidateUsers))
+			for _, u := range candidateUsers {
+				for _, tag := range u.GetInboundTagList() {
+					if _, ok := enabledNodeTags[tag]; ok {
+						allowedSet[u.Email] = struct{}{}
+						break
+					}
+				}
+			}
+			for _, email := range rawEmails {
+				d := rawUserDeltas[email]
+				if _, ok := allowedSet[email]; !ok {
+					slog.Warn("ignoring unauthorized or unknown user traffic delta from remote node",
+						slog.Uint64("node_id", uint64(nodeID)),
+						slog.String("batch_id", dedup.BatchID),
+						slog.String("email", email),
+						slog.Int64("up_bytes", d.Up),
+						slog.Int64("down_bytes", d.Down),
+					)
+					continue
+				}
+				authorizedEmails = append(authorizedEmails, email)
+				authorizedDeltaMap[email] = d
 			}
 		}
 
-		if len(emails) > 0 {
-			if err := tx.Where("email IN ?", emails).Find(&affectedUsers).Error; err != nil {
+		if len(authorizedEmails) > 0 {
+			userRows := make([]trafficDeltaRow, 0, len(authorizedEmails))
+			for _, email := range authorizedEmails {
+				d := authorizedDeltaMap[email]
+				userRows = append(userRows, trafficDeltaRow{key: email, up: d.Up, down: d.Down})
+			}
+			if err := batchIncrementTraffic(tx, "users", "email", userRows, now, ""); err != nil {
 				return err
+			}
+
+			var findErr error
+			affectedUsers, findErr = findUsersByEmailsChunked(tx, authorizedEmails)
+			if findErr != nil {
+				return findErr
 			}
 			logsToUpsert := make([]domain.TrafficLog, 0, len(affectedUsers))
 			for _, u := range affectedUsers {
-				d, ok := userDeltas[u.Email]
+				d, ok := authorizedDeltaMap[u.Email]
 				if !ok || (d.Up == 0 && d.Down == 0) {
 					continue
 				}
@@ -405,8 +429,10 @@ func (r *GORMNodeRepository) ApplyNodeTrafficBatch(
 			}
 		}
 
-		// 2. Accumulate per-inbound deltas scoped strictly to nodeID
+		// 2. Accumulate per-inbound deltas scoped strictly to nodeID using chunked CASE UPDATE
 		var nodeXrayUp, nodeXrayDown int64
+		validInboundTags := make([]string, 0, len(batch.Inbounds))
+		validInboundMap := make(map[string]domain.InboundTrafficDelta, len(batch.Inbounds))
 		for _, d := range batch.Inbounds {
 			tag := strings.TrimSpace(d.Tag)
 			up := maxZero64(d.UpBytes)
@@ -414,19 +440,35 @@ func (r *GORMNodeRepository) ApplyNodeTrafficBatch(
 			if tag == "" || (up == 0 && down == 0) {
 				continue
 			}
-			ibRes := tx.Model(&domain.Inbound{}).
-				Where("tag = ? AND node_id = ?", tag, nodeID).
-				Updates(map[string]interface{}{
-					"up_bytes":   gorm.Expr("up_bytes + ?", up),
-					"down_bytes": gorm.Expr("down_bytes + ?", down),
-					"updated_at": now,
-				})
-			if ibRes.Error != nil {
-				return ibRes.Error
+			if _, ok := allNodeTags[tag]; !ok {
+				slog.Warn("ignoring unauthorized inbound traffic delta from remote node",
+					slog.Uint64("node_id", uint64(nodeID)),
+					slog.String("batch_id", dedup.BatchID),
+					slog.String("tag", tag),
+					slog.Int64("up_bytes", up),
+					slog.Int64("down_bytes", down),
+				)
+				continue
 			}
-			if ibRes.RowsAffected > 0 {
-				nodeXrayUp += up
-				nodeXrayDown += down
+			if existing, ok := validInboundMap[tag]; ok {
+				existing.Up += up
+				existing.Down += down
+				validInboundMap[tag] = existing
+			} else {
+				validInboundTags = append(validInboundTags, tag)
+				validInboundMap[tag] = domain.InboundTrafficDelta{Tag: tag, Up: up, Down: down}
+			}
+			nodeXrayUp += up
+			nodeXrayDown += down
+		}
+		if len(validInboundTags) > 0 {
+			inboundRows := make([]trafficDeltaRow, 0, len(validInboundTags))
+			for _, tag := range validInboundTags {
+				d := validInboundMap[tag]
+				inboundRows = append(inboundRows, trafficDeltaRow{key: tag, up: d.Up, down: d.Down})
+			}
+			if err := batchIncrementTraffic(tx, "inbounds", "tag", inboundRows, now, "node_id = ?", nodeID); err != nil {
+				return err
 			}
 		}
 
@@ -523,12 +565,66 @@ func (r *GORMNodeRepository) ListRecentDailyTraffic(ctx context.Context, nodeID 
 		days = 7
 	}
 	var logs []domain.NodeTrafficDaily
-	err := r.db.WithContext(ctx).
+	err := r.reader().WithContext(ctx).
 		Where("node_id = ?", nodeID).
 		Order("date DESC").
 		Limit(days).
 		Find(&logs).Error
 	return logs, err
+}
+
+// ListRecentDailyTrafficByNodes batch-loads up to days most recent daily traffic records per node, newest first.
+func (r *GORMNodeRepository) ListRecentDailyTrafficByNodes(ctx context.Context, nodeIDs []uint, days int) (map[uint][]domain.NodeTrafficDaily, error) {
+	if days <= 0 {
+		days = 7
+	}
+	result := make(map[uint][]domain.NodeTrafficDaily)
+	if len(nodeIDs) == 0 {
+		return result, nil
+	}
+
+	seen := make(map[uint]struct{}, len(nodeIDs))
+	uniqueIDs := make([]uint, 0, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if id == 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return result, nil
+	}
+
+	const rawWindowSQL = `
+		SELECT id, node_id, date, xray_up_bytes, xray_down_bytes, nic_up_bytes, nic_down_bytes, updated_at
+		FROM (
+			SELECT id, node_id, date, xray_up_bytes, xray_down_bytes, nic_up_bytes, nic_down_bytes, updated_at,
+			       ROW_NUMBER() OVER (PARTITION BY node_id ORDER BY date DESC) AS rn
+			FROM node_traffic_dailies
+			WHERE node_id IN ?
+		)
+		WHERE rn <= ?
+		ORDER BY node_id ASC, date DESC
+	`
+
+	for start := 0; start < len(uniqueIDs); start += trafficUpdateBatchSize {
+		end := start + trafficUpdateBatchSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		var rows []domain.NodeTrafficDaily
+		if err := r.reader().WithContext(ctx).Raw(rawWindowSQL, uniqueIDs[start:end], days).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			result[row.NodeID] = append(result[row.NodeID], row)
+		}
+	}
+	return result, nil
 }
 
 func (r *GORMNodeRepository) PruneBatchesBefore(ctx context.Context, before time.Time) error {

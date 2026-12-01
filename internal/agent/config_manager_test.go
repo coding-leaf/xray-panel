@@ -490,3 +490,83 @@ func TestConfigManager_FilePermissions(t *testing.T) {
 		}
 	})
 }
+
+func TestConfigManager_StatCacheHitAndInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfgV1 := `{"inbounds":[{"tag":"api","protocol":"dokodemo-door"},{"tag":"vless-1","protocol":"vless","settings":{"clients":[{"id":"u1","email":"relay-auto:to-us@internal"}]}}]}`
+	cfgV2 := `{"inbounds":[{"tag":"api","protocol":"dokodemo-door"},{"tag":"vless-1","protocol":"vless"},{"tag":"trojan-1","protocol":"trojan"}]}`
+
+	if err := os.WriteFile(cfgPath, []byte(cfgV1), 0o600); err != nil {
+		t.Fatalf("write cfgV1: %v", err)
+	}
+
+	mgr, err := NewConfigManager(ConfigManagerConfig{
+		XrayBin:    "xray",
+		ConfigPath: cfgPath,
+	}, &fakeCommandRunner{}, &fakeHealthProber{})
+	if err != nil {
+		t.Fatalf("NewConfigManager: %v", err)
+	}
+
+	readCount := 0
+	mgr.readFn = func(p string) ([]byte, error) {
+		readCount++
+		return os.ReadFile(p)
+	}
+
+	h1, err := mgr.HashCurrentConfig()
+	if err != nil || h1 == "" || h1 == "missing" {
+		t.Fatalf("first HashCurrentConfig failed: h=%q err=%v", h1, err)
+	}
+	inb1, err := mgr.InspectConfigInbounds()
+	if err != nil || len(inb1) != 2 {
+		t.Fatalf("first InspectConfigInbounds failed: inb=%+v err=%v", inb1, err)
+	}
+	readsAfterWarmup := readCount
+
+	// Repeated steady-state calls must hit (ModTime, Size) cache with 0 extra reads.
+	for i := 0; i < 5; i++ {
+		h, err := mgr.HashCurrentConfig()
+		if err != nil || h != h1 {
+			t.Fatalf("cached HashCurrentConfig mismatch: got=%q want=%q err=%v", h, h1, err)
+		}
+		inb, err := mgr.InspectConfigInbounds()
+		if err != nil || len(inb) != 2 || len(inb[1].StaticEmails) != 1 {
+			t.Fatalf("cached InspectConfigInbounds mismatch: %+v err=%v", inb, err)
+		}
+		// Mutating returned slice must not corrupt cache.
+		inb[1].StaticEmails[0] = "tampered"
+	}
+	if readCount != readsAfterWarmup {
+		t.Fatalf("expected 0 extra os.ReadFile calls on cache hit, got %d -> %d", readsAfterWarmup, readCount)
+	}
+
+	// External modification (different size + mtime) must invalidate cache.
+	if err := os.WriteFile(cfgPath, []byte(cfgV2), 0o600); err != nil {
+		t.Fatalf("write cfgV2: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+
+	h2, err := mgr.HashCurrentConfig()
+	if err != nil || h2 == h1 {
+		t.Fatalf("expected invalidated hash after file modification: h1=%q h2=%q err=%v", h1, h2, err)
+	}
+	inb2, err := mgr.InspectConfigInbounds()
+	if err != nil || len(inb2) != 3 {
+		t.Fatalf("expected 3 inbounds after file modification, got %+v err=%v", inb2, err)
+	}
+	if readCount <= readsAfterWarmup {
+		t.Fatalf("expected cache invalidation to re-read file")
+	}
+
+	// Missing file clears cache and returns "missing".
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatalf("remove cfgPath: %v", err)
+	}
+	hMissing, err := mgr.HashCurrentConfig()
+	if err != nil || hMissing != "missing" {
+		t.Fatalf("expected missing hash after remove, got %q err=%v", hMissing, err)
+	}
+}

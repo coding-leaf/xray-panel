@@ -1,7 +1,7 @@
 # Xray Decoupled Panel
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.9.0-indigo?style=flat-square" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.10.0-indigo?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go" alt="Go Version">
   <img src="https://img.shields.io/badge/Vue-3.4+-4FC08D?style=flat-square&logo=vue.js" alt="Vue Version">
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="License">
@@ -77,7 +77,7 @@ sudo bash deploy/install.sh
 | `-log-json` | *(无)* | `false` | 是否以 JSON 格式输出应用日志 |
 | `-service` | `SERVICE_NAME` | `xray` | Xray systemd 服务名（运行期只读） |
 | `-public-url` | `PUBLIC_URL` | `http://127.0.0.1:9000` | 生成订阅链接的面板公网基础 URL |
-| `-panel-version` | `PANEL_VERSION` | 编译期注入版本（`v2.9.0`） | 覆盖面板展示版本号 |
+| `-panel-version` | `PANEL_VERSION` | 编译期注入版本（`v2.10.0`） | 覆盖面板展示版本号 |
 
 ---
 

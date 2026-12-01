@@ -19,7 +19,7 @@
   ".trellis/spec/backend/index.md": {
     "specHash": "61013c8c7e1e13fd15a0f54269d17b08",
     "files": {
-      "cmd/agent/main.go": "ab29af0ebd4679bca386f92881c56aa1",
+      "cmd/agent/main.go": "d2f47c97c5966d7fa395aa409d5632b0",
       "embedded.go": "95977f45911731070fc7387bc4d6bea3",
       "internal/app/service.go": "31f17e3b44c17d6970cc86a0cb6e07c7",
       "internal/config/config.go": "ad9ebf0cc791053225775ddafaa23e92",
@@ -63,7 +63,7 @@
       "internal/domain/traffic.go": "48952b26fea55cfaa306bc551c608883",
       "internal/domain/user.go": "8c79e90457bfafa51cfffcac647b5d10",
       "internal/domain/user_speed.go": "08829ebbada9941ae2f389022661bbac",
-      "main.go": "4e36f5e1e96516580ca6a28e5a70c407"
+      "main.go": "550627658e32dddd189feb96f53dc8c1"
     }
   },
   ".trellis/spec/backend/quality-guidelines.md": {
@@ -340,8 +340,8 @@
   ".trellis/spec/frontend/index.md": {
     "specHash": "339ece6dc2292d687f34e6adfce666b0",
     "files": {
-      "web/package.json": "8b661bd4ef5742be0bd8a89959bde888",
-      "web/src/App.vue": "4431aa2da3314e15f0825cdaf519a0e9",
+      "web/package.json": "79ce6af99207f650d3f9e904472b6ba7",
+      "web/src/App.vue": "7ba3f052a68186354e0950570f195e4d",
       "web/src/composables/useActiveNode.ts": "3a29f29966e3d4fda85943bac1e44dfd",
       "web/src/composables/useDesktopMedia.ts": "5d25bab534e324416fec10bf0fb1b57e",
       "web/src/composables/useMasterDashboard.ts": "9be11f13895249e10568b401867c604a",

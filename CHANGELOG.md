@@ -4,7 +4,7 @@
 
 ---
 
-## Unreleased (2026-12) - 安全纵深加固、全栈包体瘦身、并发与 Agent 低功耗优化及前后端巨石模块化拆解
+## v2.10.0 (2026-12) - 安全纵深加固、全栈包体瘦身、并发与 Agent 低功耗优化及前后端巨石模块化拆解
 
 - **安全基线纵深加固与生产缺陷修复 (`internal/config`, `internal/service`, `internal/adapter`, `internal/delivery/http`, `web/src/views/settings/`)**：
   - **跨节点 Agent 流量归属隔离**：`ApplyNodeTrafficBatch` 仅累加归属于当前 `nodeID` 启用入站的授权用户流量，忽略越权/未知 `email` 并记录告警，阻断受损边缘节点触发全局用户配额断网（DoS）；

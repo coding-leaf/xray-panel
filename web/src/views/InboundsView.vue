@@ -139,6 +139,7 @@
     <InboundDetailDrawer
       v-model="showInspectorDrawer"
       :inbound="selectedInbound"
+      :node="selectedInboundNode"
       :users-list="usersList"
       :reality-summary="realitySummary"
       :checking-reality="checkingReality"
@@ -221,6 +222,11 @@ const {
 const createDefaultNodeId = computed(() => {
   if (props.nodeId !== undefined) return props.nodeId
   return typeof nodeFilter.value === 'number' ? nodeFilter.value : 0
+})
+
+const selectedInboundNode = computed(() => {
+  const nid = Number(selectedInbound.value?.nodeId || 0)
+  return nid > 0 ? nodeMap.value[nid] || null : null
 })
 
 const parseNodeIdQuery = (raw: unknown): 'all' | number | null => {

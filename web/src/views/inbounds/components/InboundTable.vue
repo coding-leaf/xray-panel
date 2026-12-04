@@ -40,7 +40,7 @@
             <th
               class="h-9 px-3.5 text-left align-middle font-mono text-[11px] font-medium text-muted-foreground uppercase tracking-wider"
             >
-              端口状态
+              运行状态
             </th>
             <th
               class="h-9 px-3.5 text-right align-middle font-mono text-[11px] font-medium text-muted-foreground uppercase tracking-wider"
@@ -204,15 +204,15 @@
               </div>
             </td>
 
-            <!-- 7. Alive & Latency -->
+            <!-- 7. Runtime Status -->
             <td class="p-3.5 align-middle font-mono text-xs">
-              <div class="flex items-center gap-1.5">
+              <div class="inline-flex items-center gap-1.5" :title="getRuntimeState(inb).tooltip">
                 <span
-                  class="w-1.5 h-1.5 rounded-full"
-                  :class="inb.isAlive ? 'bg-emerald-400' : 'bg-rose-500'"
+                  class="w-1.5 h-1.5 rounded-full shrink-0"
+                  :class="getRuntimeState(inb).dotClass"
                 />
-                <span :class="inb.isAlive ? 'text-neutral-300' : 'text-rose-400'">
-                  {{ inb.isAlive ? `${inb.latencyMs || 1}ms` : '未响应' }}
+                <span :class="getRuntimeState(inb).textClass">
+                  {{ getRuntimeState(inb).label }}
                 </span>
               </div>
             </td>
@@ -350,14 +350,17 @@
             </span>
           </div>
 
-          <!-- Alive & Latency status -->
-          <div class="flex items-center gap-1.5 shrink-0 font-mono text-xs">
+          <!-- Runtime status -->
+          <div
+            class="flex items-center gap-1.5 shrink-0 font-mono text-xs"
+            :title="getRuntimeState(inb).tooltip"
+          >
             <span
-              class="w-1.5 h-1.5 rounded-full"
-              :class="inb.isAlive ? 'bg-emerald-400' : 'bg-rose-500'"
+              class="w-1.5 h-1.5 rounded-full shrink-0"
+              :class="getRuntimeState(inb).dotClass"
             />
-            <span :class="inb.isAlive ? 'text-neutral-300' : 'text-rose-400'" class="text-[11px]">
-              {{ inb.isAlive ? `${inb.latencyMs || 1}ms` : '未响应' }}
+            <span :class="getRuntimeState(inb).textClass" class="text-[11px]">
+              {{ getRuntimeState(inb).label }}
             </span>
           </div>
         </div>
@@ -511,6 +514,7 @@ import {
   getInboundRealityOverallStatus,
   getRealityBadgeClass,
   getRealityDotClass,
+  getInboundRuntimeState,
 } from '../composables/useInboundList'
 
 const props = defineProps<{
@@ -554,5 +558,10 @@ const getNodeBadgeLabel = (nodeId?: number) => {
 
 const getInboundRealityStatus = (tag: string) => {
   return getInboundRealityOverallStatus(tag, props.realitySummary || null)
+}
+
+const getRuntimeState = (inb: InboundItem) => {
+  const nid = Number(inb.nodeId || 0)
+  return getInboundRuntimeState(inb, nid > 0 ? props.nodeMap?.[nid] : null)
 }
 </script>

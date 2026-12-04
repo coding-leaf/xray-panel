@@ -17,8 +17,8 @@
             <Badge :variant="inbound.subExposed === false ? 'secondary' : 'success'">
               {{ inbound.subExposed === false ? '仅内部中转' : '公开订阅' }}
             </Badge>
-            <Badge :variant="inbound.isAlive ? 'success' : 'destructive'" :dot="true">
-              {{ inbound.isAlive ? `运行正常 (${inbound.latencyMs || 1}ms)` : '端口未响应' }}
+            <Badge :variant="runtimeState.badgeVariant" :dot="true" :title="runtimeState.tooltip">
+              {{ runtimeState.label }}
             </Badge>
             <Badge :variant="getProtocolBadgeVariant(inbound.protocol)">
               {{ inbound.protocol?.toUpperCase() }}
@@ -471,6 +471,7 @@ import Button from '../../../components/ui/Button.vue'
 import { copyText } from '../../../utils/clipboard'
 import { formatBytes } from '../../../utils/format'
 import type { RealitySummaryStatus } from '../../../api/reality'
+import type { NodeItem } from '../../../api/nodes'
 import type { InboundItem } from '../types'
 import {
   getProtocolBadgeVariant,
@@ -484,11 +485,13 @@ import {
   getInboundRealityOverallStatus,
   getInboundRealityField,
   getAssignedUserEmails,
+  getInboundRuntimeState,
 } from '../composables/useInboundList'
 
 const props = defineProps<{
   modelValue: boolean
   inbound: InboundItem | null
+  node?: NodeItem | null
   usersList?: any[]
   realitySummary?: RealitySummaryStatus | null
   checkingReality?: boolean
@@ -526,5 +529,18 @@ const parsedSettings = computed(() => {
 
 const parsedSniffing = computed(() => {
   return getSniffingConfig(props.inbound)
+})
+
+const runtimeState = computed(() => {
+  if (!props.inbound) {
+    return {
+      label: '未知',
+      tooltip: '',
+      dotClass: 'bg-neutral-500',
+      textClass: 'text-muted-foreground',
+      badgeVariant: 'secondary' as const,
+    }
+  }
+  return getInboundRuntimeState(props.inbound, props.node)
 })
 </script>

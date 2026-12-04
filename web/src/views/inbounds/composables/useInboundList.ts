@@ -62,6 +62,139 @@ export function getSecurityBadgeVariant(sec?: string) {
   }
 }
 
+export interface InboundRuntimeState {
+  label: string
+  tooltip: string
+  dotClass: string
+  textClass: string
+  badgeVariant: 'success' | 'warning' | 'destructive' | 'secondary' | 'outline'
+}
+
+export function getInboundRuntimeState(
+  inb: InboundItem,
+  node?: NodeItem | null
+): InboundRuntimeState {
+  if (inb.enabled === false) {
+    return {
+      label: '已停用',
+      tooltip: '入站已手动停用，未向 Xray 下发监听',
+      dotClass: 'bg-neutral-500',
+      textClass: 'text-muted-foreground',
+      badgeVariant: 'secondary',
+    }
+  }
+
+  const nodeId = Number(inb.nodeId || 0)
+  if (nodeId <= 0) {
+    if (inb.isAlive) {
+      const proto = String(inb.protocol || '').toLowerCase()
+      const network = getStreamNetwork(inb).toLowerCase()
+      const isUdp = proto === 'hysteria2' || network === 'mkcp' || network === 'kcp'
+      if (isUdp) {
+        return {
+          label: '核心运行中',
+          tooltip: `纯 UDP 入站（:${inb.port}），本机 Xray 核心运行正常`,
+          dotClass: 'bg-emerald-400',
+          textClass: 'text-emerald-300',
+          badgeVariant: 'success',
+        }
+      }
+      return {
+        label: '监听中',
+        tooltip: `本机端口 :${inb.port} TCP 监听正常（回环探测 ${inb.latencyMs || 1}ms）`,
+        dotClass: 'bg-emerald-400',
+        textClass: 'text-emerald-300',
+        badgeVariant: 'success',
+      }
+    }
+    return {
+      label: '未监听',
+      tooltip: `本机端口 :${inb.port} 未响应，请检查本机 Xray 服务状态或端口冲突`,
+      dotClass: 'bg-rose-500',
+      textClass: 'text-rose-400',
+      badgeVariant: 'destructive',
+    }
+  }
+
+  if (!node) {
+    return {
+      label: '节点未知',
+      tooltip: `未匹配到归属节点 #${nodeId} 的运行态`,
+      dotClass: 'bg-neutral-500',
+      textClass: 'text-muted-foreground',
+      badgeVariant: 'secondary',
+    }
+  }
+
+  if (!node.enabled) {
+    return {
+      label: '节点停用',
+      tooltip: `归属节点 ${node.name} 已停用`,
+      dotClass: 'bg-neutral-500',
+      textClass: 'text-muted-foreground',
+      badgeVariant: 'secondary',
+    }
+  }
+
+  if (node.desiredState === 'circuit_broken') {
+    return {
+      label: '节点熔断',
+      tooltip: `归属节点 ${node.name} 已触发流量熔断，暂停承接入站流量`,
+      dotClass: 'bg-rose-500',
+      textClass: 'text-rose-400',
+      badgeVariant: 'destructive',
+    }
+  }
+
+  if (node.desiredState === 'draining') {
+    return {
+      label: '节点排水',
+      tooltip: `归属节点 ${node.name} 处于排水维护状态`,
+      dotClass: 'bg-amber-400',
+      textClass: 'text-amber-300',
+      badgeVariant: 'warning',
+    }
+  }
+
+  if (!node.online) {
+    return {
+      label: '节点离线',
+      tooltip: `归属节点 ${node.name} 超过 180s 未上报心跳，入站可用性未知`,
+      dotClass: 'bg-rose-500',
+      textClass: 'text-rose-400',
+      badgeVariant: 'destructive',
+    }
+  }
+
+  if (node.configSyncStatus === 'error') {
+    return {
+      label: '同步异常',
+      tooltip: `节点在线，但最近一次配置下发失败：${node.lastSyncError || '请前往节点工作台查看'}`,
+      dotClass: 'bg-amber-400',
+      textClass: 'text-amber-300',
+      badgeVariant: 'warning',
+    }
+  }
+
+  if (node.configSyncStatus === 'pending') {
+    return {
+      label: '待同步',
+      tooltip: `归属节点 ${node.name} 在线，等待下次心跳拉取最新入站配置`,
+      dotClass: 'bg-sky-400',
+      textClass: 'text-sky-300',
+      badgeVariant: 'outline',
+    }
+  }
+
+  return {
+    label: '节点在线',
+    tooltip: `归属节点 ${node.name} 在线且配置已同步（Agent ${node.agentVersion || '-'}），入站由远端 Xray 托管监听`,
+    dotClass: 'bg-emerald-400',
+    textClass: 'text-emerald-300',
+    badgeVariant: 'success',
+  }
+}
+
 export function getNodeFlow(inb: any): string {
   if (inb?.protocol?.toLowerCase() !== 'vless') {
     return 'none'

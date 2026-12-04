@@ -6,3 +6,4 @@
 | 2026-12-01 | perf-concurrency-and-agent-io | Phase 1: SQLite 读写分离、后端并发锁优化、Agent 零无谓落盘与前端运行时性能优化 | [delivery.md](2026-12-01-perf-concurrency-and-agent-io/delivery.md) |
 | 2026-12-04 | sqlite-hot-backup | sqlite-hot-backup | [delivery.md](2026-12-04-sqlite-hot-backup/delivery.md) |
 | 2026-12-04 | online-ip-limit | online-ip-limit | [delivery.md](2026-12-04-online-ip-limit/delivery.md) |
+| 2026-12-04 | agent-ota-and-rtt-probe | agent-ota-and-rtt-probe | [delivery.md](2026-12-04-agent-ota-and-rtt-probe/delivery.md) |

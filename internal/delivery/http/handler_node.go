@@ -3,6 +3,7 @@ package http
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ const (
 	auditActionNodeDelete       = "NODE_DELETE"
 	auditActionNodeRotateToken  = "NODE_ROTATE_TOKEN"
 	auditActionNodeResetTraffic = "NODE_RESET_TRAFFIC"
+	auditActionNodeAgentUpgrade = "node_agent_upgrade"
 )
 
 type NodeHandler struct {
@@ -38,6 +40,15 @@ func NewNodeHandler(nodeSvc *service.NodeService, auditSvc ...*service.AuditLogS
 func parseUintIDParam(c *gin.Context, name string) (uint, bool) {
 	id, err := strconv.Atoi(c.Param(name))
 	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid node id"})
+		return 0, false
+	}
+	return uint(id), true
+}
+
+func parseNodeOrMasterIDParam(c *gin.Context, name string) (uint, bool) {
+	id, err := strconv.Atoi(c.Param(name))
+	if err != nil || id < 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid node id"})
 		return 0, false
 	}
@@ -280,4 +291,86 @@ func (h *NodeHandler) GetCommandStatus(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, snap)
+}
+
+func (h *NodeHandler) TriggerAgentUpgrade(c *gin.Context) {
+	id, ok := parseUintIDParam(c, "id")
+	if !ok {
+		return
+	}
+
+	var req domain.AgentUpgradeRequest
+	if c.Request.Body != nil && c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
+
+	res, err := h.nodeSvc.TriggerAgentUpgrade(c.Request.Context(), id, req)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
+			return
+		}
+		if errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		writeInternalError(c, "failed to trigger agent upgrade", err)
+		return
+	}
+
+	detail := fmt.Sprintf("下发节点 ID %d Agent OTA 升级指令 (%s)", id, res.CommandID)
+	if strings.TrimSpace(req.DownloadURL) != "" {
+		detail = fmt.Sprintf("下发节点 ID %d Agent OTA 升级指令 (%s, 自定义源)", id, res.CommandID)
+	}
+	h.auditSvc.RecordFromGin(c, auditActionNodeAgentUpgrade, strconv.FormatUint(uint64(id), 10), detail, "SUCCESS")
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *NodeHandler) GetOutboundRTT(c *gin.Context) {
+	id, ok := parseNodeOrMasterIDParam(c, "id")
+	if !ok {
+		return
+	}
+
+	res, err := h.nodeSvc.GetNodeOutboundRTT(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
+			return
+		}
+		if errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		writeInternalError(c, "failed to get outbound rtt", err)
+		return
+	}
+
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *NodeHandler) ProbeOutboundRTT(c *gin.Context) {
+	id, ok := parseNodeOrMasterIDParam(c, "id")
+	if !ok {
+		return
+	}
+
+	res, err := h.nodeSvc.TriggerNodeOutboundProbe(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
+			return
+		}
+		if errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		writeInternalError(c, "failed to probe outbound rtt", err)
+		return
+	}
+
+	c.JSON(http.StatusOK, res)
 }

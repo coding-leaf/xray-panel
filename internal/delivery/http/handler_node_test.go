@@ -373,3 +373,116 @@ func TestNodeHandler_InternalErrorsRedacted(t *testing.T) {
 		t.Fatalf("Delete 500 leaked internal error or wrong status: code=%d body=%s", delW.Code, delW.Body.String())
 	}
 }
+
+func TestNodeHandler_AgentUpgradeAndOutboundRTT_HTTP(t *testing.T) {
+	t.Setenv("PANEL_INIT_PASSWORD", "NodeOTA-HTTP-Pass-2026!")
+
+	dbPath := filepath.Join(t.TempDir(), "node_ota_http.db")
+	db, err := repository.InitSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	nodeRepo := repository.NewNodeRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	inboundRepo := repository.NewInboundRepository(db)
+	auditRepo := repository.NewGormAuditLogRepository(db)
+	nodeSvc := service.NewNodeService(nodeRepo, inboundRepo, userRepo, xray.NewXrayCompiler(8080))
+	auditSvc := service.NewAuditLogService(auditRepo)
+
+	const jwtSecret = "node-ota-http-secret"
+	token, err := middleware.GenerateToken("admin", jwtSecret, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateToken failed: %v", err)
+	}
+	router := deliveryHTTP.SetupRouter(&deliveryHTTP.Handlers{
+		Node: deliveryHTTP.NewNodeHandler(nodeSvc, auditSvc),
+		Sub:  deliveryHTTP.NewSubHandler(service.NewSubService(userRepo, inboundRepo, repository.NewSettingRepository(db))),
+	}, jwtSecret, nil)
+
+	// Create a managed remote node first
+	createW := execNodeJSONReq(t, router, http.MethodPost, "/api/admin/nodes", token, map[string]interface{}{
+		"name": "OTA-Node",
+		"host": "203.0.113.66",
+	})
+	if createW.Code != http.StatusCreated {
+		t.Fatalf("Create node expected 201, got %d: %s", createW.Code, createW.Body.String())
+	}
+	var created domain.CreateNodeResponse
+	if err := json.Unmarshal(createW.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal create response: %v", err)
+	}
+	nodeID := created.ID
+
+	// 1. JWT protection on all 3 new endpoints
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/agent-upgrade", nodeID)},
+		{http.MethodGet, "/api/admin/nodes/0/outbound-rtt"},
+		{http.MethodPost, "/api/admin/nodes/0/probe-rtt"},
+	} {
+		w := execNodeJSONReq(t, router, tc.method, tc.path, "", nil)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 without JWT for %s %s, got %d", tc.method, tc.path, w.Code)
+		}
+	}
+
+	// 2. Agent upgrade validation: nodeId=0 -> 400, unknown -> 404, non-https -> 400, bad sha -> 400
+	if w := execNodeJSONReq(t, router, http.MethodPost, "/api/admin/nodes/0/agent-upgrade", token, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for nodeId=0 agent-upgrade, got %d", w.Code)
+	}
+	if w := execNodeJSONReq(t, router, http.MethodPost, "/api/admin/nodes/999/agent-upgrade", token, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown node agent-upgrade, got %d", w.Code)
+	}
+	if w := execNodeJSONReq(t, router, http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/agent-upgrade", nodeID), token, map[string]interface{}{
+		"downloadUrl": "http://evil.example.com/agent",
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-https downloadUrl, got %d: %s", w.Code, w.Body.String())
+	}
+	if w := execNodeJSONReq(t, router, http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/agent-upgrade", nodeID), token, map[string]interface{}{
+		"expectedSha256": "short",
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid expectedSha256, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 3. Valid agent-upgrade with empty body -> 200 + audit log node_agent_upgrade
+	upW := execNodeJSONReq(t, router, http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/agent-upgrade", nodeID), token, nil)
+	if upW.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid agent-upgrade, got %d: %s", upW.Code, upW.Body.String())
+	}
+	var upResp domain.AgentUpgradeResponse
+	if err := json.Unmarshal(upW.Body.Bytes(), &upResp); err != nil {
+		t.Fatalf("unmarshal upgrade response: %v", err)
+	}
+	if upResp.NodeID != nodeID || upResp.CommandID == "" || upResp.Status != domain.NodeCommandStatusQueued || upResp.Message == "" {
+		t.Fatalf("unexpected agent-upgrade response: %+v", upResp)
+	}
+	logs, total, err := auditRepo.List(context.Background(), 0, 10, "node_agent_upgrade", "", "")
+	if err != nil || total != 1 || len(logs) != 1 {
+		t.Fatalf("expected 1 node_agent_upgrade audit log, got total=%d err=%v", total, err)
+	}
+
+	// 4. Master (id=0) GET /outbound-rtt and POST /probe-rtt always serialize results as [] (never null)
+	getMasterW := execNodeJSONReq(t, router, http.MethodGet, "/api/admin/nodes/0/outbound-rtt", token, nil)
+	if getMasterW.Code != http.StatusOK || !strings.Contains(getMasterW.Body.String(), `"results":[]`) {
+		t.Fatalf("unexpected GET /0/outbound-rtt: code=%d body=%s", getMasterW.Code, getMasterW.Body.String())
+	}
+	probeMasterW := execNodeJSONReq(t, router, http.MethodPost, "/api/admin/nodes/0/probe-rtt", token, nil)
+	if probeMasterW.Code != http.StatusOK || !strings.Contains(probeMasterW.Body.String(), `"results":[]`) {
+		t.Fatalf("unexpected POST /0/probe-rtt: code=%d body=%s", probeMasterW.Code, probeMasterW.Body.String())
+	}
+
+	// 5. Remote node GET/POST outbound-rtt + 404 for unknown node
+	if w := execNodeJSONReq(t, router, http.MethodGet, "/api/admin/nodes/999/outbound-rtt", token, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown node outbound-rtt, got %d", w.Code)
+	}
+	probeRemoteW := execNodeJSONReq(t, router, http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/probe-rtt", nodeID), token, nil)
+	if probeRemoteW.Code != http.StatusOK || !strings.Contains(probeRemoteW.Body.String(), `"results":[]`) {
+		t.Fatalf("unexpected POST /%d/probe-rtt: code=%d body=%s", nodeID, probeRemoteW.Code, probeRemoteW.Body.String())
+	}
+}

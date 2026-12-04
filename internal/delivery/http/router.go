@@ -251,6 +251,9 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 					adminNodes.POST("/:id/reset-traffic", handlers.Node.ResetTraffic)
 					adminNodes.GET("/:id/install-script", handlers.Node.InstallScript)
 					adminNodes.GET("/:id/commands/:commandId", handlers.Node.GetCommandStatus)
+					adminNodes.POST("/:id/agent-upgrade", handlers.Node.TriggerAgentUpgrade)
+					adminNodes.GET("/:id/outbound-rtt", handlers.Node.GetOutboundRTT)
+					adminNodes.POST("/:id/probe-rtt", handlers.Node.ProbeOutboundRTT)
 				}
 			}
 		}

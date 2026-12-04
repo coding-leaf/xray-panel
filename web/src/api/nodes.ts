@@ -131,7 +131,44 @@ export interface InstallScriptResult {
 }
 
 export type NodeCommandStatus = 'queued' | 'dispatched' | 'succeeded' | 'failed' | 'expired'
-export type NodeCommandType = 'log_tail' | 'geodata_update'
+export type NodeCommandType = 'log_tail' | 'geodata_update' | 'agent_upgrade' | 'probe_rtt'
+
+export interface AgentUpgradePayload {
+  downloadUrl?: string
+  checksumsUrl?: string
+  expectedSha256?: string
+  targetVersion?: string
+}
+
+export interface AgentUpgradeTriggerResponse {
+  nodeId: number
+  commandId: string
+  status: NodeCommandStatus
+  message: string
+}
+
+export interface OutboundProbeResult {
+  tag: string
+  protocol: string
+  address: string
+  port: number
+  security: string
+  ok: boolean
+  tcpRttMs: number
+  tlsRttMs: number
+  error: string
+  probedAt: string
+}
+
+export interface NodeOutboundRTTResponse {
+  nodeId: number
+  cached: boolean
+  pending: boolean
+  commandId: string
+  status: string
+  probedAt: string
+  results: OutboundProbeResult[]
+}
 
 export interface NodeCommandLogResult {
   service: string
@@ -156,6 +193,11 @@ export interface NodeCommandSnapshot {
   error?: string
   logResult?: NodeCommandLogResult
   geoResult?: NodeCommandGeoResult
+  previousVersion?: string
+  newVersion?: string
+  appliedSha256?: string
+  restartScheduled?: boolean
+  probeResults?: OutboundProbeResult[]
 }
 
 export interface RemoteLogResponse {
@@ -269,4 +311,26 @@ export const getNodeCommandStatus = async (
   return api.get<NodeCommandSnapshot>(
     `/admin/nodes/${nodeId}/commands/${encodeURIComponent(commandId)}`
   )
+}
+
+export const triggerAgentUpgrade = async (
+  nodeId: number,
+  payload?: AgentUpgradePayload
+): Promise<AgentUpgradeTriggerResponse> => {
+  return api.post<AgentUpgradeTriggerResponse>(
+    `/admin/nodes/${nodeId}/agent-upgrade`,
+    payload || {}
+  )
+}
+
+export const getNodeOutboundRtt = async (nodeId: number): Promise<NodeOutboundRTTResponse> => {
+  return api.get<NodeOutboundRTTResponse>(`/admin/nodes/${nodeId}/outbound-rtt`)
+}
+
+export const triggerNodeOutboundProbe = async (
+  nodeId: number
+): Promise<NodeOutboundRTTResponse> => {
+  return api.post<NodeOutboundRTTResponse>(`/admin/nodes/${nodeId}/probe-rtt`, undefined, {
+    timeout: 20000,
+  })
 }

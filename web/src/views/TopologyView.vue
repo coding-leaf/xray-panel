@@ -81,6 +81,21 @@
 
         <button
           type="button"
+          :disabled="probingRtt"
+          @click="probeOutboundRtt(selectedNodeId)"
+          class="px-3 py-1.5 bg-muted text-foreground hover:bg-muted/80 border border-border text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 disabled:opacity-50"
+          title="测试当前节点外部与中转代理出站延迟"
+        >
+          <Gauge
+            class="w-3.5 h-3.5 text-cyan-400"
+            :class="{ 'animate-spin': probingRtt }"
+            aria-hidden="true"
+          />
+          <span>{{ probingRtt ? '测速中...' : '测速' }}</span>
+        </button>
+
+        <button
+          type="button"
           @click="openCreateGatewayModal"
           class="px-3 py-1.5 bg-muted text-foreground hover:bg-muted/80 border border-border text-xs font-medium rounded-md transition-colors flex items-center gap-1.5"
         >
@@ -108,6 +123,7 @@
       :compute-active-subgraph="computeActiveSubgraph"
       :show-global-rules="showGlobalRules"
       :hidden-global-rules-count="hiddenGlobalGroupsCount"
+      :rtt-by-tag="rttByTag"
       @toggle-global-rules="showGlobalRules = !showGlobalRules"
       @open-create-gateway="openCreateGatewayModal"
       @open-create-exit="openCreateExitModal"
@@ -142,10 +158,11 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Plus, Workflow, LayoutGrid } from 'lucide-vue-next'
+import { Gauge, Plus, Workflow, LayoutGrid } from 'lucide-vue-next'
 import api from '../api'
 import { toast } from '../utils/toast'
 import { useActiveNode } from '../composables/useActiveNode'
+import { useOutboundRtt } from './nodes/composables/useOutboundRtt'
 import { useTopologyGraph } from './topology/composables/useTopologyGraph'
 import TopologyCanvas from './topology/components/TopologyCanvas.vue'
 import TopologyPoolsView from './topology/components/TopologyPoolsView.vue'
@@ -164,6 +181,7 @@ const parseNodeIdQuery = (raw: unknown): number => {
 }
 
 const selectedNodeId = ref<number>(parseNodeIdQuery(route.query.nodeId))
+const { probingRtt, rttByTag, loadCachedRtt, probeOutboundRtt } = useOutboundRtt(selectedNodeId)
 const selectedNode = computed(() =>
   selectedNodeId.value > 0
     ? nodesList.value.find((n) => n.id === selectedNodeId.value) || null
@@ -473,14 +491,16 @@ watch(
   }
 )
 
-watch(selectedNodeId, () => {
-  fetchAll()
+watch(selectedNodeId, (nextId) => {
+  void fetchAll()
+  void loadCachedRtt(nextId)
 })
 
 onMounted(() => {
   if (nodesList.value.length === 0) {
     void loadNodes()
   }
-  fetchAll()
+  void fetchAll()
+  void loadCachedRtt(selectedNodeId.value)
 })
 </script>

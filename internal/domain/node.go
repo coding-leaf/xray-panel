@@ -30,6 +30,8 @@ const (
 
 	NodeCommandTypeLogTail       = "log_tail"
 	NodeCommandTypeGeoDataUpdate = "geodata_update"
+	NodeCommandTypeAgentUpgrade  = "agent_upgrade"
+	NodeCommandTypeProbeRTT      = "probe_rtt"
 
 	NodeCommandStatusQueued     = "queued"
 	NodeCommandStatusDispatched = "dispatched"
@@ -395,27 +397,88 @@ type AgentTrafficBatch struct {
 	Inbounds []AgentInboundTrafficDelta `json:"inbounds,omitempty"`
 }
 
+// OutboundProbeTarget describes a single proxy/relay outbound target derived by Master for RTT probing.
+type OutboundProbeTarget struct {
+	Tag        string `json:"tag"`
+	Protocol   string `json:"protocol"`
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
+	Security   string `json:"security,omitempty"`
+	ServerName string `json:"serverName,omitempty"`
+}
+
+// OutboundProbeResult holds measured TCP and optional TLS handshake RTT for a single outbound target.
+type OutboundProbeResult struct {
+	Tag      string `json:"tag"`
+	Protocol string `json:"protocol"`
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+	Security string `json:"security"`
+	OK       bool   `json:"ok"`
+	TCPRttMs int64  `json:"tcpRttMs"`
+	TLSRttMs int64  `json:"tlsRttMs"`
+	Error    string `json:"error"`
+	ProbedAt string `json:"probedAt"`
+}
+
+// AgentUpgradeRequest holds optional overrides when dispatching a remote xray-agent OTA upgrade.
+type AgentUpgradeRequest struct {
+	DownloadURL    string `json:"downloadUrl,omitempty"`
+	ChecksumsURL   string `json:"checksumsUrl,omitempty"`
+	ExpectedSHA256 string `json:"expectedSha256,omitempty"`
+	TargetVersion  string `json:"targetVersion,omitempty"`
+}
+
+// AgentUpgradeResponse represents the immediate response after enqueuing/reusing an agent_upgrade command.
+type AgentUpgradeResponse struct {
+	NodeID    uint   `json:"nodeId"`
+	CommandID string `json:"commandId"`
+	Status    string `json:"status"`
+	Message   string `json:"message"`
+}
+
+// NodeOutboundRTTResponse represents cached or newly triggered outbound RTT results for Master (nodeId=0) or remote nodes.
+type NodeOutboundRTTResponse struct {
+	NodeID    uint                  `json:"nodeId"`
+	Cached    bool                  `json:"cached"`
+	Pending   bool                  `json:"pending"`
+	CommandID string                `json:"commandId"`
+	Status    string                `json:"status"`
+	ProbedAt  string                `json:"probedAt"`
+	Results   []OutboundProbeResult `json:"results"`
+}
+
 // AgentCommand represents an asynchronous instruction queued by Master and dispatched to an agent on sync.
 type AgentCommand struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Service string `json:"service,omitempty"` // log_tail: "xray" | "xray-agent"
-	Lines   int    `json:"lines,omitempty"`   // log_tail: 1..1000
+	ID             string                `json:"id"`
+	Type           string                `json:"type"`
+	Service        string                `json:"service,omitempty"` // log_tail: "xray" | "xray-agent"
+	Lines          int                   `json:"lines,omitempty"`   // log_tail: 1..1000
+	DownloadURL    string                `json:"downloadUrl,omitempty"`
+	ChecksumsURL   string                `json:"checksumsUrl,omitempty"`
+	ExpectedSHA256 string                `json:"expectedSha256,omitempty"`
+	TargetVersion  string                `json:"targetVersion,omitempty"`
+	ProbeTargets   []OutboundProbeTarget `json:"probeTargets,omitempty"`
 }
 
 // AgentCommandResult carries the terminal execution outcome of an AgentCommand reported back to Master.
 type AgentCommandResult struct {
-	ID              string   `json:"id"`
-	Type            string   `json:"type"`
-	Status          string   `json:"status"` // "succeeded" | "failed"
-	Error           string   `json:"error,omitempty"`
-	Service         string   `json:"service,omitempty"`
-	Lines           []string `json:"lines,omitempty"`
-	CollectedAtUnix int64    `json:"collectedAtUnix,omitempty"`
-	GeoIPSize       int64    `json:"geoipSize,omitempty"`
-	GeoSiteSize     int64    `json:"geositeSize,omitempty"`
-	DurationMs      int64    `json:"durationMs,omitempty"`
-	UpdatedAtUnix   int64    `json:"updatedAtUnix,omitempty"`
+	ID               string                `json:"id"`
+	Type             string                `json:"type"`
+	Status           string                `json:"status"` // "succeeded" | "failed"
+	Error            string                `json:"error,omitempty"`
+	Service          string                `json:"service,omitempty"`
+	Lines            []string              `json:"lines,omitempty"`
+	CollectedAtUnix  int64                 `json:"collectedAtUnix,omitempty"`
+	GeoIPSize        int64                 `json:"geoipSize,omitempty"`
+	GeoSiteSize      int64                 `json:"geositeSize,omitempty"`
+	DurationMs       int64                 `json:"durationMs,omitempty"`
+	UpdatedAtUnix    int64                 `json:"updatedAtUnix,omitempty"`
+	PreviousVersion  string                `json:"previousVersion,omitempty"`
+	NewVersion       string                `json:"newVersion,omitempty"`
+	AppliedSHA256    string                `json:"appliedSha256,omitempty"`
+	RestartScheduled bool                  `json:"restartScheduled,omitempty"`
+	ProbeResults     []OutboundProbeResult `json:"probeResults,omitempty"`
 }
 
 // StaticInboundClient represents a static relay credential compiled into a remote inbound.

@@ -40,7 +40,9 @@ ignore:
 
 ## 3. 异步指令、节点双层缓存与锁序
 
-- **60s `WriteTimeout` 与异步 `NodeCommand`**：`http.Server.WriteTimeout = 60s` 且默认心跳 `60s`（在线判定窗口 `180s`），因此**严禁 HTTP Handler 同步等待 Agent**。耗时 >5s 或跨节点动作一律走 `NodeCommand`（`180s` TTL、同目标去重复用、客户端取消禁删队列、跨节点归属校验 `404`、Agent 后台 `cmdWG` 非阻塞执行并即时 POST 回报/失败入 32 条补传队列）；节点写接口返回前均须 `RefreshComputed` + `RefreshSyncStatus`。
+- **60s `WriteTimeout` 与异步 `NodeCommand`**：`http.Server.WriteTimeout = 60s` 且默认心跳 `60s`（在线判定窗口 `180s`），因此**严禁 HTTP Handler 同步等待 Agent**。耗时 >5s 或跨节点动作（`log_tail`/`geodata_update`/`agent_upgrade`/`probe_rtt`）一律走 `NodeCommand`（`180s` TTL、同目标去重复用、客户端取消禁删队列、跨节点归属校验 `404`、Agent 后台 `cmdWG` 非阻塞执行并即时 POST 回报/失败入 32 条补传队列）；节点写接口返回前均须 `RefreshComputed` + `RefreshSyncStatus`。
+- **Agent OTA 自升级 fail-closed 红线（`SelfUpdater` & `Runner`）**：仅支持 Linux `amd64`/`arm64`；下载与重定向（`CheckRedirect`）强制 HTTPS、硬限 64MB、同目录临时文件防跨文件系统 `EXDEV`；强制校验 SHA-256（请求显式 `expectedSha256` 或自动拉取同源 `checksums.txt`）、ELF64+目标架构头与 `-version` 5s 冒烟测试，`.bak` 原子替换且异常自动回滚；`Runner` 必须先完成 `deliverCommandResult` 回报 Master 后再异步调度自身 `SIGTERM` 重启（`POST /api/admin/nodes/:id/agent-upgrade` 拒绝 `id==0` 并记录 `node_agent_upgrade` 审计日志）。
+- **出站 TCP/TLS RTT 探测与内存缓存（`RTTProber` & `NodeService.rttCache`）**：`POST /api/admin/nodes/:id/probe-rtt` 对 `nodeId == 0`（Master）执行有界同步探测，对远端节点无目标时直接返回空集、有目标时入队 `probe_rtt` 异步指令并缓存；`GET /api/admin/nodes/:id/outbound-rtt` 恒返回非 `null` `results` 数组。`RTTProber` 阻断云元数据（`169.254.0.0/16`、`fd00:ec2::254`、`fe80::/10`）及未指定地址（`0.0.0.0/8`、`::/128`）并直连解析 IP（允许私网/VPC 中转 IP），并发上限 4、单目标 5s、最多 32 目标且按 `tag` 稳定排序；`purgeNodeMemoryState(nodeID)` 必须同步清除 `rttCache[nodeID]`。
 - **双层缓存失效（`NodeService`）**：
   - 用户类变更及流量超额调 `InvalidateUsers()` 仅清 `snapshots`，保留 `structuralHashes` 使 `ListNodes` 零重编译；但 `UpdateUser` 改邮箱级联修改远端 `SubRoutesJson` 时须先对受影响节点调 `InvalidateNode` 再调 `InvalidateUsers()`；
   - 任意节点（含远端）执行 `SaveOutboundByNode`、`DeleteOutboundByNode`、`DeleteNodeWithAction`、`saveAndApplyRawConfigLocked`（含 `RollbackSnapshot`）后均须触发 `invalidateAllNodeCaches()`。

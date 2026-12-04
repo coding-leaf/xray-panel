@@ -45,7 +45,7 @@ ignore:
 ## 2. 协议、订阅与跨节点中转契约
 
 - **SubRoute UUID 黑魔法**：单入站多出口在导出订阅时由 `crypto.ApplyVlessRouteToUUID` 将 16-bit `routeId`（`1..65535`）以 `%04x` **覆写进用户 UUID 第 3 段**；改动 UUID 校验或订阅导出时不可破坏该编码。
-- **全向跨节点静态中转**：`extractStaticRelayClientsFromSources` 收集 Master 与所有非自身远端出站，同时匹配 `targetNode.Host` 与 `inb.ExternalHost`（去 IPv6 方括号、忽略大小写）；注入的静态邮箱必须满足 `HasPrefix("relay-auto:") && HasSuffix("@internal")`（Master 用 `relay-auto:<tag>@internal`，远端来源用 `relay-auto:n<sourceNodeID>:<tag>@internal` 防撞名）。
+- **全向跨节点静态中转与出站探测目标提取**：`extractStaticRelayClientsFromSources` 收集 Master 与所有非自身远端出站，同时匹配 `targetNode.Host` 与 `inb.ExternalHost`（去 IPv6 方括号、忽略大小写）；注入的静态邮箱必须满足 `HasPrefix("relay-auto:") && HasSuffix("@internal")`（Master 用 `relay-auto:<tag>@internal`，远端来源用 `relay-auto:n<sourceNodeID>:<tag>@internal` 防撞名）。同文件 `ExtractOutboundProbeTargets` 复用代理出站解析逻辑（跳过 `freedom`/`blackhole`/`dns` 与无效地址端口，提取 `tls`/`reality` 加密类型与 SNI）供 Master 与远端节点出站 RTT 探测共用。
 - **订阅导出红线**：分享链接 `#remark` 统一走 `protocol.EscapeRemark`（RFC 3986 `%20`，禁 `url.QueryEscape` 变 `+`）；uTLS `fp` 优先级 `入站显式 > sub_default_fingerprint > "chrome"`，通过无状态函数参数透传禁改包级全局；自动跳过 `dokodemo-door`；远端直连入站 `ExternalPort <= 0` 回落自身 `Port`（仅 Master 本机回落 `public_port`）；`Inbound.RealityPublicKey` 仅列表态由私钥派生，不落库。
 - **Clash / Mihomo 兼容**：REALITY 必须输出 `reality-opts.support-x25519mlkem768: true`（防 Xray 26+ 握手全超时，且不得污染 `vless://` URI）；虚拟信息节点严禁进 `AUTO`（`url-test`）组；仅输出 `mixed-port` 避免原生 Mihomo 端口冲突。
 

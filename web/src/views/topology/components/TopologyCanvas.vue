@@ -246,6 +246,7 @@
               :key="ob.id"
               :node="ob"
               :node-id="props.nodeId ?? 0"
+              :rtt="props.rttByTag?.[ob.tag] || null"
               :is-active="highlightState.activeNodeIds.has(ob.id)"
               :is-dimmed="isNodeDimmed(ob.id)"
               @hover="onNodeHover"
@@ -316,11 +317,20 @@
             <div class="flex items-center justify-center text-neutral-600 text-[10px]">
               <span>↓ {{ unit.channel.title }}</span>
             </div>
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <span class="text-muted-foreground">落地出口:</span>
-              <span class="text-emerald-400 font-semibold"
-                >{{ unit.outbound.tag }} ({{ unit.outbound.protocol }})</span
-              >
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-emerald-400 font-semibold truncate"
+                  >{{ unit.outbound.tag }} ({{ unit.outbound.protocol }})</span
+                >
+                <span
+                  v-if="props.rttByTag?.[unit.outbound.tag]"
+                  class="px-1.5 py-0 rounded text-[10px] font-mono border shrink-0"
+                  :class="getMobileRttClass(props.rttByTag[unit.outbound.tag])"
+                >
+                  {{ formatMobileRtt(props.rttByTag[unit.outbound.tag]) }}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -353,6 +363,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { Filter } from 'lucide-vue-next'
+import type { OutboundProbeResult } from '../../../api/nodes'
 import type {
   TopologyGraph,
   TopologyNode,
@@ -372,6 +383,7 @@ interface Props {
   computeActiveSubgraph: (nodeId: string | null, edgeId: string | null) => HoverHighlightState
   showGlobalRules?: boolean
   hiddenGlobalRulesCount?: number
+  rttByTag?: Record<string, OutboundProbeResult>
 }
 
 const props = defineProps<Props>()
@@ -423,6 +435,19 @@ const isNodeDimmed = (nodeId: string) => {
     highlightState.value.activeNodeIds.size > 0 || highlightState.value.activeEdgeIds.size > 0
   if (!hasActive) return false
   return !highlightState.value.activeNodeIds.has(nodeId)
+}
+
+const getMobileRttClass = (rtt: OutboundProbeResult): string => {
+  if (!rtt.ok) return 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+  const worst = Math.max(rtt.tcpRttMs, rtt.tlsRttMs || 0)
+  if (worst < 80) return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+  if (worst < 200) return 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+  return 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+}
+
+const formatMobileRtt = (rtt: OutboundProbeResult): string => {
+  if (!rtt.ok) return '探测失败'
+  return rtt.tlsRttMs > 0 ? `${rtt.tcpRttMs}/${rtt.tlsRttMs}ms` : `${rtt.tcpRttMs}ms`
 }
 
 const getEdgeColor = (ce: ComputedBezierEdge) => {

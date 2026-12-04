@@ -184,7 +184,12 @@ func main() {
 	runner.WithQuotaStore(quotaStore).
 		WithSyncStateStore(syncStateStore).
 		WithLogCollector(agent.NewJournalctlLogCollector(agent.OSCommandRunner{})).
-		WithGeoDataUpdater(geoUpdater)
+		WithGeoDataUpdater(geoUpdater).
+		WithSelfUpdater(agent.NewSelfUpdater(Version)).
+		WithRTTProber(agent.NewRTTProber()).
+		WithRestartHook(func() {
+			agent.ScheduleSelfSIGTERM(1 * time.Second)
+		})
 
 	slog.Info("Starting xray-panel thin agent",
 		slog.String("version", Version),

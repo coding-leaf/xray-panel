@@ -16,6 +16,7 @@ import (
 
 	"panel/internal/adapter/repository"
 	"panel/internal/adapter/xray"
+	"panel/internal/agent"
 	"panel/internal/domain"
 	"panel/internal/protocol"
 	"panel/internal/service"
@@ -2462,5 +2463,172 @@ func TestNodeService_GetNodeDependencies_RemoteAndExternalHostReferences(t *test
 	}
 	if !strings.Contains(string(rawJSON), `"sourceNodeId":0`) || !strings.Contains(string(rawJSON), `"sourceNodeName":"本机 Master"`) || !strings.Contains(string(rawJSON), `"sourceNodeName":"Entry-A"`) {
 		t.Fatalf("expected sourceNodeId & sourceNodeName in JSON, got %s", string(rawJSON))
+	}
+}
+
+type stubServiceRTTProber struct {
+	results []agent.OutboundProbeResult
+}
+
+func (s *stubServiceRTTProber) ProbeTargets(ctx context.Context, targets []agent.OutboundProbeTarget) []agent.OutboundProbeResult {
+	if s.results != nil {
+		return s.results
+	}
+	out := make([]agent.OutboundProbeResult, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, agent.OutboundProbeResult{
+			Tag:      t.Tag,
+			Protocol: t.Protocol,
+			Address:  t.Address,
+			Port:     t.Port,
+			Security: t.Security,
+			OK:       true,
+			TCPRttMs: 18,
+			TLSRttMs: 36,
+			ProbedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	return out
+}
+
+func TestNodeService_AgentUpgradeAndOutboundRTTLifecycle(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "node_ota_rtt.db")
+	db, err := repository.InitSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	rawDB, _ := db.DB()
+	t.Cleanup(func() { _ = rawDB.Close() })
+
+	nodeRepo := repository.NewNodeRepository(db)
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	compiler := xray.NewXrayCompiler(8080)
+
+	nodeSvc := service.NewNodeService(nodeRepo, inboundRepo, userRepo, compiler).
+		WithRTTProber(&stubServiceRTTProber{}).
+		WithLocalOutboundsProvider(func(context.Context) ([]domain.Outbound, error) {
+			return []domain.Outbound{
+				{Tag: "direct", Protocol: "freedom"},
+				{
+					Tag:            "master-relay-jp",
+					Protocol:       "vless",
+					SettingsJSON:   `{"vnext":[{"address":"203.0.113.20","port":443,"users":[{"id":"u1"}]}]}`,
+					StreamSettings: `{"security":"reality","realitySettings":{"serverName":"cdn.example.com"}}`,
+				},
+			}, nil
+		})
+
+	created, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{
+		Name: "Edge-JP",
+		Host: "203.0.113.50",
+	})
+	if err != nil {
+		t.Fatalf("CreateNode failed: %v", err)
+	}
+	nodeID := created.Node.ID
+
+	// 1. AgentUpgrade input validation
+	if _, err := nodeSvc.TriggerAgentUpgrade(ctx, 0, domain.AgentUpgradeRequest{}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for nodeID=0, got %v", err)
+	}
+	if _, err := nodeSvc.TriggerAgentUpgrade(ctx, nodeID, domain.AgentUpgradeRequest{DownloadURL: "http://insecure.example.com/bin"}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for non-https downloadUrl, got %v", err)
+	}
+	if _, err := nodeSvc.TriggerAgentUpgrade(ctx, nodeID, domain.AgentUpgradeRequest{ExpectedSHA256: "not-hex"}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for bad sha256, got %v", err)
+	}
+
+	// 2. Valid AgentUpgrade enqueues and deduplicates, dispatches on sync, records terminal result
+	up1, err := nodeSvc.TriggerAgentUpgrade(ctx, nodeID, domain.AgentUpgradeRequest{})
+	if err != nil || up1.CommandID == "" || up1.Status != domain.NodeCommandStatusQueued {
+		t.Fatalf("unexpected TriggerAgentUpgrade #1: %+v err=%v", up1, err)
+	}
+	up2, err := nodeSvc.TriggerAgentUpgrade(ctx, nodeID, domain.AgentUpgradeRequest{})
+	if err != nil || up2.CommandID != up1.CommandID {
+		t.Fatalf("expected deduped agent_upgrade command %s, got %+v err=%v", up1.CommandID, up2, err)
+	}
+
+	syncResp, err := nodeSvc.HandleAgentSync(ctx, nodeID, &domain.AgentSyncRequest{})
+	if err != nil || len(syncResp.Commands) != 1 || syncResp.Commands[0].Type != domain.NodeCommandTypeAgentUpgrade {
+		t.Fatalf("expected agent_upgrade dispatched on sync, got cmds=%+v err=%v", syncResp.Commands, err)
+	}
+
+	sha := strings.Repeat("c", 64)
+	if err := nodeSvc.ReportAgentCommandResult(ctx, nodeID, &domain.AgentCommandResult{
+		ID:               up1.CommandID,
+		Type:             domain.NodeCommandTypeAgentUpgrade,
+		Status:           domain.NodeCommandStatusSucceeded,
+		PreviousVersion:  "v2.10.0",
+		NewVersion:       "v2.11.0",
+		AppliedSHA256:    sha,
+		RestartScheduled: true,
+	}); err != nil {
+		t.Fatalf("ReportAgentCommandResult(OTA) failed: %v", err)
+	}
+
+	cmdSnap, err := nodeSvc.GetNodeCommandStatus(ctx, nodeID, up1.CommandID)
+	if err != nil || cmdSnap.NewVersion != "v2.11.0" || cmdSnap.AppliedSHA256 != sha || !cmdSnap.RestartScheduled {
+		t.Fatalf("unexpected OTA command snapshot: %+v err=%v", cmdSnap, err)
+	}
+
+	// 3. Master (nodeID==0) synchronous probe & cache read
+	masterProbe, err := nodeSvc.TriggerNodeOutboundProbe(ctx, 0)
+	if err != nil || masterProbe.Pending || len(masterProbe.Results) != 1 || masterProbe.Results[0].Tag != "master-relay-jp" {
+		t.Fatalf("unexpected Master sync probe: %+v err=%v", masterProbe, err)
+	}
+	masterCached, err := nodeSvc.GetNodeOutboundRTT(ctx, 0)
+	if err != nil || !masterCached.Cached || len(masterCached.Results) != 1 {
+		t.Fatalf("expected Master cached RTT, got %+v err=%v", masterCached, err)
+	}
+
+	// 4. Remote node with 0 proxy outbounds returns empty non-pending immediately
+	emptyRemote, err := nodeSvc.TriggerNodeOutboundProbe(ctx, nodeID)
+	if err != nil || emptyRemote.Pending || emptyRemote.Results == nil || len(emptyRemote.Results) != 0 {
+		t.Fatalf("expected immediate empty non-pending RTT for node without proxy outbounds, got %+v err=%v", emptyRemote, err)
+	}
+
+	// 5. Remote node with proxy outbound enqueues probe_rtt, dispatches targets, caches result, clears on delete
+	if err := nodeRepo.UpdateNodeConfig(
+		ctx,
+		nodeID,
+		`[{"tag":"direct","protocol":"freedom"},{"tag":"hop-sg","protocol":"trojan","settingsJson":"{\"servers\":[{\"address\":\"198.51.100.88\",\"port\":8443,\"password\":\"pw\"}]}","streamSettings":"{\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"sg.example.com\"}}"}]`,
+		"",
+		"",
+	); err != nil {
+		t.Fatalf("UpdateNodeConfig failed: %v", err)
+	}
+
+	remoteTrig, err := nodeSvc.TriggerNodeOutboundProbe(ctx, nodeID)
+	if err != nil || !remoteTrig.Pending || remoteTrig.CommandID == "" {
+		t.Fatalf("expected pending probe_rtt command, got %+v err=%v", remoteTrig, err)
+	}
+	syncRTT, err := nodeSvc.HandleAgentSync(ctx, nodeID, &domain.AgentSyncRequest{})
+	if err != nil || len(syncRTT.Commands) != 1 || syncRTT.Commands[0].Type != domain.NodeCommandTypeProbeRTT || len(syncRTT.Commands[0].ProbeTargets) != 1 {
+		t.Fatalf("expected probe_rtt dispatched with 1 target, got %+v err=%v", syncRTT.Commands, err)
+	}
+	if err := nodeSvc.ReportAgentCommandResult(ctx, nodeID, &domain.AgentCommandResult{
+		ID:     remoteTrig.CommandID,
+		Type:   domain.NodeCommandTypeProbeRTT,
+		Status: domain.NodeCommandStatusSucceeded,
+		ProbeResults: []domain.OutboundProbeResult{
+			{Tag: "hop-sg", Protocol: "trojan", Address: "198.51.100.88", Port: 8443, Security: "tls", OK: true, TCPRttMs: 41, TLSRttMs: 88, ProbedAt: time.Now().UTC().Format(time.RFC3339)},
+		},
+	}); err != nil {
+		t.Fatalf("ReportAgentCommandResult(probe_rtt) failed: %v", err)
+	}
+
+	remoteCached, err := nodeSvc.GetNodeOutboundRTT(ctx, nodeID)
+	if err != nil || !remoteCached.Cached || remoteCached.Pending || len(remoteCached.Results) != 1 || remoteCached.Results[0].TCPRttMs != 41 {
+		t.Fatalf("expected cached remote RTT result, got %+v err=%v", remoteCached, err)
+	}
+
+	// Delete node -> rttCache must be purged (and GetNodeOutboundRTT returns ErrNotFound)
+	if err := nodeSvc.DeleteNode(ctx, nodeID); err != nil {
+		t.Fatalf("DeleteNode failed: %v", err)
+	}
+	if _, err := nodeSvc.GetNodeOutboundRTT(ctx, nodeID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after node delete, got %v", err)
 	}
 }

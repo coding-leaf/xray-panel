@@ -1944,3 +1944,160 @@ func TestRunner_ReportsOnlineUsersAndSkipsRelayAutoBestEffort(t *testing.T) {
 		t.Fatalf("SyncOnce #3 must succeed best-effort even when online IP collection fails: %v", err)
 	}
 }
+
+type fakeSelfUpdater struct {
+	outcome *UpgradeOutcome
+	err     error
+}
+
+func (f *fakeSelfUpdater) Upgrade(ctx context.Context, params UpgradeParams) (*UpgradeOutcome, error) {
+	return f.outcome, f.err
+}
+
+type fakeRTTProber struct {
+	results []OutboundProbeResult
+}
+
+func (f *fakeRTTProber) ProbeTargets(ctx context.Context, targets []OutboundProbeTarget) []OutboundProbeResult {
+	return f.results
+}
+
+func TestRunner_AgentUpgrade_ReportBeforeRestartAndProbeRTT(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		events         []string
+		reportedResult []CommandResult
+		nextCommands   []Command
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/agent/commands/") && strings.HasSuffix(r.URL.Path, "/result") {
+			var res CommandResult
+			if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			events = append(events, "reported:"+res.Type)
+			reportedResult = append(reportedResult, res)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			return
+		}
+
+		var req SyncRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		cmds := nextCommands
+		nextCommands = nil
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(SyncResponse{
+			OK:              true,
+			DesiredState:    DesiredStateActive,
+			SyncIntervalSec: 30,
+			ConfigHash:      "cfg-1",
+			UsersHash:       "usr-1",
+			ConfigUnchanged: true,
+			UsersUnchanged:  true,
+			Commands:        cmds,
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	client, _ := NewClient(srv.URL, "test-token", srv.Client())
+	spool, _ := NewSpool(filepath.Join(dir, "spool"))
+	cfgMgr, _ := NewConfigManager(ConfigManagerConfig{
+		ConfigPath:    filepath.Join(dir, "config.json"),
+		ProbeTimeout:  100 * time.Millisecond,
+		ProbeInterval: 10 * time.Millisecond,
+	}, &fakeCommandRunner{}, &fakeHealthProber{})
+	userSync, _ := NewUserSyncer(&fakeUserController{})
+
+	runner, err := NewRunner(
+		RunnerConfig{AgentVersion: "v2.10.0", Interval: 30 * time.Second},
+		client,
+		spool,
+		cfgMgr,
+		userSync,
+		nil,
+		NewMetricsCollector(),
+	)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	runner.WithSelfUpdater(&fakeSelfUpdater{
+		outcome: &UpgradeOutcome{
+			PreviousVersion:  "v2.10.0",
+			NewVersion:       "v2.11.0",
+			AppliedSHA256:    strings.Repeat("b", 64),
+			RestartScheduled: true,
+		},
+	}).WithRTTProber(&fakeRTTProber{
+		results: []OutboundProbeResult{
+			{Tag: "relay-jp", Protocol: "vless", Address: "203.0.113.10", Port: 443, Security: "reality", OK: true, TCPRttMs: 25, TLSRttMs: 52},
+		},
+	}).WithRestartHook(func() {
+		mu.Lock()
+		events = append(events, "restart_triggered")
+		mu.Unlock()
+	})
+
+	mu.Lock()
+	nextCommands = []Command{
+		{ID: "cmd-ota-1", Type: CommandTypeAgentUpgrade},
+		{
+			ID:   "cmd-rtt-1",
+			Type: CommandTypeProbeRTT,
+			ProbeTargets: []OutboundProbeTarget{
+				{Tag: "relay-jp", Protocol: "vless", Address: "203.0.113.10", Port: 443, Security: "reality"},
+			},
+		},
+	}
+	mu.Unlock()
+
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce: %v", err)
+	}
+	runner.WaitCommands()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reportedResult) != 2 {
+		t.Fatalf("expected 2 command results reported, got %d: %+v", len(reportedResult), reportedResult)
+	}
+
+	// Verify report-before-restart ordering for agent_upgrade!
+	otaIdx, restartIdx := -1, -1
+	for i, ev := range events {
+		if ev == "reported:"+CommandTypeAgentUpgrade {
+			otaIdx = i
+		}
+		if ev == "restart_triggered" {
+			restartIdx = i
+		}
+	}
+	if otaIdx < 0 || restartIdx < 0 || restartIdx <= otaIdx {
+		t.Fatalf("expected reported:agent_upgrade BEFORE restart_triggered, got events=%v", events)
+	}
+
+	var gotOTA, gotRTT *CommandResult
+	for i := range reportedResult {
+		switch reportedResult[i].Type {
+		case CommandTypeAgentUpgrade:
+			gotOTA = &reportedResult[i]
+		case CommandTypeProbeRTT:
+			gotRTT = &reportedResult[i]
+		}
+	}
+	if gotOTA == nil || gotOTA.Status != CommandStatusSucceeded || gotOTA.NewVersion != "v2.11.0" || !gotOTA.RestartScheduled {
+		t.Fatalf("unexpected OTA result: %+v", gotOTA)
+	}
+	if gotRTT == nil || gotRTT.Status != CommandStatusSucceeded || len(gotRTT.ProbeResults) != 1 || gotRTT.ProbeResults[0].TCPRttMs != 25 {
+		t.Fatalf("unexpected RTT result: %+v", gotRTT)
+	}
+}

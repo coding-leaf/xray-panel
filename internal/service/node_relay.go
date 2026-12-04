@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"panel/internal/agent"
 	"panel/internal/domain"
 )
 
@@ -380,4 +381,112 @@ func extractStaticRelayClientsFromSources(targetNode *domain.Node, targetInbound
 		})
 	}
 	return result
+}
+
+func extractOutboundStreamSecurity(streamSettingsJSON string) (security string, serverName string) {
+	trimmed := strings.TrimSpace(streamSettingsJSON)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return "none", ""
+	}
+	var stream struct {
+		Security    string `json:"security"`
+		TLSSettings *struct {
+			ServerName string `json:"serverName"`
+		} `json:"tlsSettings"`
+		RealitySettings *struct {
+			ServerName  string   `json:"serverName"`
+			ServerNames []string `json:"serverNames"`
+		} `json:"realitySettings"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &stream); err != nil {
+		return "none", ""
+	}
+	sec := strings.ToLower(strings.TrimSpace(stream.Security))
+	if sec == "" {
+		sec = "none"
+	}
+	switch sec {
+	case "tls":
+		if stream.TLSSettings != nil {
+			serverName = strings.TrimSpace(stream.TLSSettings.ServerName)
+		}
+	case "reality":
+		if stream.RealitySettings != nil {
+			if sn := strings.TrimSpace(stream.RealitySettings.ServerName); sn != "" {
+				serverName = sn
+			} else if len(stream.RealitySettings.ServerNames) > 0 {
+				serverName = strings.TrimSpace(stream.RealitySettings.ServerNames[0])
+			}
+		}
+	}
+	return sec, serverName
+}
+
+// ExtractOutboundProbeTargets derives bounded (<=32) proxy/relay probe targets from an outbound list.
+func ExtractOutboundProbeTargets(outbounds []domain.Outbound) []domain.OutboundProbeTarget {
+	targets := make([]domain.OutboundProbeTarget, 0)
+	seen := make(map[string]struct{})
+	for _, ob := range outbounds {
+		tag := strings.TrimSpace(ob.Tag)
+		proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
+		if tag == "" || proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" {
+			continue
+		}
+		if _, dup := seen[tag]; dup {
+			continue
+		}
+		eps := extractOutboundTargetEndpoints(ob)
+		if len(eps) == 0 {
+			continue
+		}
+		ep := eps[0]
+		if ep.Address == "" || ep.Port <= 0 || ep.Port > 65535 {
+			continue
+		}
+		sec, serverName := extractOutboundStreamSecurity(ob.StreamSettings)
+		seen[tag] = struct{}{}
+		targets = append(targets, domain.OutboundProbeTarget{
+			Tag:        tag,
+			Protocol:   ep.Protocol,
+			Address:    ep.Address,
+			Port:       ep.Port,
+			Security:   sec,
+			ServerName: serverName,
+		})
+	}
+	sort.Slice(targets, func(i, j int) bool {
+		return targets[i].Tag < targets[j].Tag
+	})
+	if len(targets) > agent.MaxOutboundProbeTargets {
+		targets = targets[:agent.MaxOutboundProbeTargets]
+	}
+	return targets
+}
+
+// ExtractNodeOutboundProbeTargets loads outbounds for Master (nodeID==0) or a managed remote node (nodeID>0)
+// and extracts bounded proxy/relay targets suitable for RTT probing.
+func (s *NodeService) ExtractNodeOutboundProbeTargets(ctx context.Context, nodeID uint) ([]domain.OutboundProbeTarget, error) {
+	if nodeID == 0 {
+		if s.localOutboundsProvider == nil {
+			return make([]domain.OutboundProbeTarget, 0), nil
+		}
+		outbounds, err := s.localOutboundsProvider(ctx)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return make([]domain.OutboundProbeTarget, 0), nil
+			}
+			return nil, fmt.Errorf("load master outbounds for rtt probe failed: %w", err)
+		}
+		return ExtractOutboundProbeTargets(outbounds), nil
+	}
+
+	node, err := s.nodeRepo.GetByID(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	outbounds, err := parseNodeOutbounds(node.OutboundsJSON, false)
+	if err != nil {
+		return nil, fmt.Errorf("parse node %d outbounds for rtt probe failed: %w", nodeID, err)
+	}
+	return ExtractOutboundProbeTargets(outbounds), nil
 }

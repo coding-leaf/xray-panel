@@ -33,8 +33,11 @@ type Runner struct {
 	quotaStore   *QuotaStore
 	syncState    *SyncStateStore
 	uptimeProv   SysUptimeProvider
-	logCollector LogCollector
-	geoUpdater   GeoDataUpdater
+	logCollector       LogCollector
+	geoUpdater         GeoDataUpdater
+	selfUpdater        AgentSelfUpdater
+	rttProber          OutboundRTTProber
+	onRestartScheduled func()
 
 	mu              sync.Mutex
 	agentVersion    string
@@ -172,6 +175,30 @@ func (r *Runner) WithGeoDataUpdater(u GeoDataUpdater) *Runner {
 func (r *Runner) WithOnlineIPCollector(c OnlineIPCollector) *Runner {
 	r.mu.Lock()
 	r.onlineIPs = c
+	r.mu.Unlock()
+	return r
+}
+
+// WithSelfUpdater attaches an AgentSelfUpdater for remote agent_upgrade OTA commands.
+func (r *Runner) WithSelfUpdater(u AgentSelfUpdater) *Runner {
+	r.mu.Lock()
+	r.selfUpdater = u
+	r.mu.Unlock()
+	return r
+}
+
+// WithRTTProber attaches an OutboundRTTProber for remote probe_rtt commands.
+func (r *Runner) WithRTTProber(p OutboundRTTProber) *Runner {
+	r.mu.Lock()
+	r.rttProber = p
+	r.mu.Unlock()
+	return r
+}
+
+// WithRestartHook attaches a callback invoked after delivering a successful agent_upgrade receipt.
+func (r *Runner) WithRestartHook(fn func()) *Runner {
+	r.mu.Lock()
+	r.onRestartScheduled = fn
 	r.mu.Unlock()
 	return r
 }

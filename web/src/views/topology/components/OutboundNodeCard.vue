@@ -86,9 +86,10 @@
       </span>
     </div>
 
-    <!-- Line 3 (Local Master View): Matched Managed Node Badge -->
-    <div v-if="matchedManagedNode" class="mt-1.5 flex items-center">
+    <!-- Line 3: Matched Managed Node & Outbound RTT Pill -->
+    <div v-if="matchedManagedNode || rtt" class="mt-1.5 flex flex-wrap items-center gap-1.5">
       <span
+        v-if="matchedManagedNode"
         class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 max-w-full"
         :title="`中转至托管节点：${matchedManagedNode.name} (${matchedManagedNode.host}) · ${matchedManagedNode.online ? '在线' : '离线'}`"
       >
@@ -98,6 +99,16 @@
         />
         <span class="truncate">→ 托管节点 {{ matchedManagedNode.name }}</span>
       </span>
+
+      <span
+        v-if="rtt"
+        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold border"
+        :class="rttPillClass"
+        :title="rttTooltip"
+      >
+        <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="rttDotClass" />
+        <span>{{ rttPillText }}</span>
+      </span>
     </div>
   </div>
 </template>
@@ -105,12 +116,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Pencil, Trash2 } from 'lucide-vue-next'
+import type { OutboundProbeResult } from '../../../api/nodes'
 import { useActiveNode } from '../../../composables/useActiveNode'
 import { matchManagedNodeForOutbound, type TopologyNode } from '../types'
 
 interface Props {
   node: TopologyNode
   nodeId?: number
+  rtt?: OutboundProbeResult | null
   isActive?: boolean
   isDimmed?: boolean
 }
@@ -122,6 +135,48 @@ const { nodesList } = useActiveNode()
 const matchedManagedNode = computed(() =>
   matchManagedNodeForOutbound(props.node.raw, nodesList.value, props.nodeId ?? 0)
 )
+
+const rttSeverity = computed<'good' | 'warn' | 'bad'>(() => {
+  const item = props.rtt
+  if (!item || !item.ok) return 'bad'
+  const worst = Math.max(item.tcpRttMs, item.tlsRttMs || 0)
+  if (worst < 80) return 'good'
+  if (worst < 200) return 'warn'
+  return 'bad'
+})
+
+const rttPillClass = computed(() => {
+  if (rttSeverity.value === 'good') {
+    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+  }
+  if (rttSeverity.value === 'warn') {
+    return 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+  }
+  return 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+})
+
+const rttDotClass = computed(() => {
+  if (rttSeverity.value === 'good') return 'bg-emerald-400'
+  if (rttSeverity.value === 'warn') return 'bg-amber-400'
+  return 'bg-rose-400'
+})
+
+const rttPillText = computed(() => {
+  const item = props.rtt
+  if (!item) return ''
+  if (!item.ok) return '探测失败'
+  const hasTls = item.tlsRttMs > 0 || item.security === 'tls' || item.security === 'reality'
+  return hasTls ? `TCP ${item.tcpRttMs}ms · TLS ${item.tlsRttMs}ms` : `TCP ${item.tcpRttMs}ms`
+})
+
+const rttTooltip = computed(() => {
+  const item = props.rtt
+  if (!item) return ''
+  if (!item.ok) {
+    return `探测失败 (${item.address}:${item.port})：${item.error || '连接超时'}`
+  }
+  return `目标 ${item.address}:${item.port} · TCP ${item.tcpRttMs}ms${item.tlsRttMs > 0 ? ` · TLS ${item.tlsRttMs}ms` : ''}`
+})
 
 defineEmits<{
   (e: 'hover', id: string): void

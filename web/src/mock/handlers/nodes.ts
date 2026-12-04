@@ -8,6 +8,103 @@ import {
 import { delay, parseMockNodeOutbounds, saveMockState } from '../state/storage'
 import type { MockRequestContext } from '../state/types'
 
+interface MockUpgradeCommandRecord {
+  id: string
+  nodeId: number
+  createdAt: string
+  pollCount: number
+  previousVersion: string
+  newVersion: string
+  appliedSha256: string
+}
+
+interface MockRttCommandRecord {
+  id: string
+  nodeId: number
+  createdAt: string
+  pollCount: number
+  results: any[]
+}
+
+const mockUpgradeCommands = new Map<string, MockUpgradeCommandRecord>()
+const mockRttCommands = new Map<string, MockRttCommandRecord>()
+const mockRttCache = new Map<number, { probedAt: string; results: any[] }>()
+
+const MOCK_SHA256_RE = /^[0-9a-fA-F]{64}$/
+const SKIP_PROBE_PROTOCOLS = new Set(['freedom', 'blackhole', 'dns', 'wireguard'])
+
+function isValidMockHttpsUrl(raw: string): boolean {
+  if (!raw || /[\s\r\n\t]/.test(raw)) return false
+  try {
+    const u = new URL(raw)
+    return u.protocol === 'https:' && Boolean(u.hostname)
+  } catch {
+    return false
+  }
+}
+
+function bumpMockAgentVersion(current: string, targetVersion?: string): string {
+  const explicit = String(targetVersion || '').trim()
+  if (explicit) return explicit
+  const trimmed = String(current || '').trim()
+  const match = trimmed.match(/^v?(\d+)\.(\d+)\.(\d+)$/)
+  if (match) {
+    return `v${match[1]}.${match[2]}.${Number(match[3]) + 1}`
+  }
+  return 'v2.11.0'
+}
+
+function buildMockProbeResults(outbounds: any[], probedAt: string): any[] {
+  if (!Array.isArray(outbounds)) return []
+  const results: any[] = []
+  for (let i = 0; i < outbounds.length && results.length < 32; i++) {
+    const ob = outbounds[i]
+    if (!ob) continue
+    const protocol = String(ob.protocol || '').toLowerCase()
+    if (!protocol || SKIP_PROBE_PROTOCOLS.has(protocol)) continue
+
+    let settings: any = ob.settings
+    if (!settings && typeof ob.settingsJson === 'string') {
+      try {
+        settings = JSON.parse(ob.settingsJson || '{}')
+      } catch {
+        settings = {}
+      }
+    }
+    let stream: any = ob.streamSettings
+    if (typeof stream === 'string') {
+      try {
+        stream = JSON.parse(stream || '{}')
+      } catch {
+        stream = {}
+      }
+    }
+    const ep =
+      (Array.isArray(settings?.vnext) && settings.vnext[0]) ||
+      (Array.isArray(settings?.servers) && settings.servers[0]) ||
+      null
+    if (!ep?.address || !ep?.port) continue
+
+    const security = String(stream?.security || 'none').toLowerCase()
+    const baseTcp = 28 + ((i * 37) % 140)
+    const hasTls = security === 'tls' || security === 'reality'
+    results.push({
+      tag: String(ob.tag || `outbound-${i + 1}`),
+      protocol,
+      address: String(ep.address),
+      port: Number(ep.port),
+      security,
+      ok: true,
+      tcpRttMs: baseTcp,
+      tlsRttMs: hasTls ? baseTcp + 24 + ((i * 19) % 45) : 0,
+      error: '',
+      probedAt,
+    })
+  }
+  results.sort((a, b) => a.tag.localeCompare(b.tag))
+  return results
+}
+
 export function handleNodesMock({
   url,
   cleanUrl,
@@ -17,10 +114,191 @@ export function handleNodesMock({
 }: MockRequestContext): Promise<any> | null {
   const nodeCmdMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/commands\/([^/]+)$/)
   if (nodeCmdMatch && method === 'GET') {
-    return handleMockNodeCommandPoll(Number(nodeCmdMatch[1]), decodeURIComponent(nodeCmdMatch[2]))
+    const nodeId = Number(nodeCmdMatch[1])
+    const commandId = decodeURIComponent(nodeCmdMatch[2])
+    const nowIso = new Date().toISOString()
+
+    const upgRec = mockUpgradeCommands.get(commandId)
+    if (upgRec && upgRec.nodeId === nodeId) {
+      upgRec.pollCount++
+      if (upgRec.pollCount === 1) {
+        return delay({
+          id: upgRec.id,
+          nodeId,
+          type: 'agent_upgrade',
+          status: 'dispatched',
+          createdAt: upgRec.createdAt,
+          updatedAt: nowIso,
+        })
+      }
+      const node = (state.nodes || []).find((n: any) => n.id === nodeId)
+      if (node) {
+        node.agentVersion = upgRec.newVersion
+        node.updatedAt = nowIso
+        saveMockState(state)
+      }
+      mockUpgradeCommands.delete(commandId)
+      return delay({
+        id: upgRec.id,
+        nodeId,
+        type: 'agent_upgrade',
+        status: 'succeeded',
+        createdAt: upgRec.createdAt,
+        updatedAt: nowIso,
+        previousVersion: upgRec.previousVersion,
+        newVersion: upgRec.newVersion,
+        appliedSha256: upgRec.appliedSha256,
+        restartScheduled: true,
+      })
+    }
+
+    const rttRec = mockRttCommands.get(commandId)
+    if (rttRec && rttRec.nodeId === nodeId) {
+      rttRec.pollCount++
+      if (rttRec.pollCount === 1) {
+        return delay({
+          id: rttRec.id,
+          nodeId,
+          type: 'probe_rtt',
+          status: 'dispatched',
+          createdAt: rttRec.createdAt,
+          updatedAt: nowIso,
+        })
+      }
+      mockRttCache.set(nodeId, { probedAt: nowIso, results: rttRec.results })
+      mockRttCommands.delete(commandId)
+      return delay({
+        id: rttRec.id,
+        nodeId,
+        type: 'probe_rtt',
+        status: 'succeeded',
+        createdAt: rttRec.createdAt,
+        updatedAt: nowIso,
+        probeResults: rttRec.results,
+      })
+    }
+
+    return handleMockNodeCommandPoll(nodeId, commandId)
   }
 
   if (!Array.isArray(state.nodes)) state.nodes = []
+
+  const nodeUpgradeMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/agent-upgrade$/)
+  if (nodeUpgradeMatch && method === 'POST') {
+    const id = parseInt(nodeUpgradeMatch[1], 10)
+    if (id <= 0) return Promise.reject('仅支持对远端托管节点执行 Agent 升级')
+    const node = state.nodes.find((n: any) => n.id === id)
+    if (!node) return Promise.reject('节点不存在')
+
+    const downloadUrl = String(data?.downloadUrl || '').trim()
+    const checksumsUrl = String(data?.checksumsUrl || '').trim()
+    const expectedSha256 = String(data?.expectedSha256 || '').trim()
+    if (downloadUrl && !isValidMockHttpsUrl(downloadUrl)) {
+      return Promise.reject('downloadUrl 必须为合法的 https:// URL')
+    }
+    if (checksumsUrl && !isValidMockHttpsUrl(checksumsUrl)) {
+      return Promise.reject('checksumsUrl 必须为合法的 https:// URL')
+    }
+    if (expectedSha256 && !MOCK_SHA256_RE.test(expectedSha256)) {
+      return Promise.reject('expectedSha256 必须为 64 位十六进制字符串')
+    }
+
+    const commandId = `mock-cmd-upgrade-${id}-${Date.now()}`
+    const previousVersion = String(node.agentVersion || 'v2.10.0')
+    const newVersion = bumpMockAgentVersion(previousVersion, data?.targetVersion)
+    mockUpgradeCommands.set(commandId, {
+      id: commandId,
+      nodeId: id,
+      createdAt: new Date().toISOString(),
+      pollCount: 0,
+      previousVersion,
+      newVersion,
+      appliedSha256:
+        expectedSha256 || 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    })
+    return delay({
+      nodeId: id,
+      commandId,
+      status: 'queued',
+      message: 'Agent OTA 升级指令已入队',
+    })
+  }
+
+  const nodeRttGetMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/outbound-rtt$/)
+  if (nodeRttGetMatch && method === 'GET') {
+    const id = parseInt(nodeRttGetMatch[1], 10)
+    if (id > 0 && !state.nodes.some((n: any) => n.id === id)) {
+      return Promise.reject('节点不存在')
+    }
+    const cached = mockRttCache.get(id)
+    if (cached) {
+      return delay({
+        nodeId: id,
+        cached: true,
+        pending: false,
+        commandId: '',
+        status: 'succeeded',
+        probedAt: cached.probedAt,
+        results: cached.results,
+      })
+    }
+    return delay({
+      nodeId: id,
+      cached: false,
+      pending: false,
+      commandId: '',
+      status: '',
+      probedAt: '',
+      results: [],
+    })
+  }
+
+  const nodeRttProbeMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/probe-rtt$/)
+  if (nodeRttProbeMatch && method === 'POST') {
+    const id = parseInt(nodeRttProbeMatch[1], 10)
+    const nowIso = new Date().toISOString()
+    let rawOutbounds: any[]
+    if (id === 0) {
+      rawOutbounds = state.outbounds || []
+    } else {
+      const node = state.nodes.find((n: any) => n.id === id)
+      if (!node) return Promise.reject('节点不存在')
+      rawOutbounds = parseMockNodeOutbounds(
+        node?.outboundsJson ?? node?.OutboundsJSON ?? node?.outbounds
+      )
+    }
+    const results = buildMockProbeResults(rawOutbounds, nowIso)
+    if (id === 0 || results.length === 0) {
+      mockRttCache.set(id, { probedAt: nowIso, results })
+      return delay({
+        nodeId: id,
+        cached: false,
+        pending: false,
+        commandId: '',
+        status: 'succeeded',
+        probedAt: nowIso,
+        results,
+      })
+    }
+    const commandId = `mock-cmd-rtt-${id}-${Date.now()}`
+    mockRttCommands.set(commandId, {
+      id: commandId,
+      nodeId: id,
+      createdAt: nowIso,
+      pollCount: 0,
+      results,
+    })
+    const prev = mockRttCache.get(id)
+    return delay({
+      nodeId: id,
+      cached: false,
+      pending: true,
+      commandId,
+      status: 'queued',
+      probedAt: prev?.probedAt || '',
+      results: prev?.results || [],
+    })
+  }
 
   if (cleanUrl.endsWith('/admin/nodes') && method === 'GET') {
     return delay(state.nodes.map((n: any) => enrichMockNode(n, state.inbounds)))
@@ -214,6 +492,7 @@ export function handleNodesMock({
         )
       }
       state.nodes.splice(idx, 1)
+      mockRttCache.delete(id)
       saveMockState(state)
       return delay({ message: 'node deleted', deletedInboundTags: [] })
     }
@@ -223,6 +502,7 @@ export function handleNodesMock({
     state.inbounds = (state.inbounds || []).filter((ib: any) => Number(ib?.nodeId || 0) !== id)
     removeDeletedTagsFromMockUsers(state.users, deletedInboundTags)
     state.nodes.splice(idx, 1)
+    mockRttCache.delete(id)
     saveMockState(state)
     return delay({ message: 'node deleted', deletedInboundTags })
   }

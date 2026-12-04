@@ -118,6 +118,18 @@
         </div>
       </div>
     </div>
+
+    <NodeOutboundRttCard
+      :node-id="0"
+      :loading="rttLoading"
+      :probing="rttProbing"
+      :results="rttResults"
+      :probed-at="rttProbedAt"
+      :status="rttStatus"
+      :command-id="rttCommandId"
+      :error="rttError"
+      @probe="$emit('probeRtt')"
+    />
   </div>
 </template>
 
@@ -132,9 +144,11 @@ import {
   Server,
   Settings,
 } from 'lucide-vue-next'
+import type { OutboundProbeResult } from '../../../api/nodes'
 import Badge from '../../../components/ui/Badge.vue'
 import Button from '../../../components/ui/Button.vue'
 import { formatBytes } from '../../../utils/format'
+import NodeOutboundRttCard from './NodeOutboundRttCard.vue'
 
 defineProps<{
   masterStatusBadge: { label: string; variant: 'secondary' | 'success' | 'destructive' }
@@ -150,12 +164,20 @@ defineProps<{
   masterUptimeSeconds: number
   masterDiskPercent: number
   restartingCore: boolean
+  rttLoading: boolean
+  rttProbing: boolean
+  rttResults: OutboundProbeResult[]
+  rttProbedAt?: string
+  rttStatus?: string
+  rttCommandId?: string
+  rttError?: string
 }>()
 
 defineEmits<{
   (e: 'switchTab', tab: 'inbounds' | 'config'): void
   (e: 'restartMaster'): void
   (e: 'openSettings'): void
+  (e: 'probeRtt'): void
 }>()
 
 const formatUptime = (seconds: number): string => {

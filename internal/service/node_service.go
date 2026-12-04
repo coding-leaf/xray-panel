@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"panel/internal/agent"
 	"panel/internal/domain"
 )
 
@@ -65,6 +66,11 @@ type cachedRemoteLog struct {
 	CachedAt        time.Time
 }
 
+type cachedOutboundRTT struct {
+	Results  []domain.OutboundProbeResult
+	ProbedAt time.Time
+}
+
 // RemoteNodeLogsResponse represents the HTTP/service response payload for remote on-demand logs.
 type RemoteNodeLogsResponse struct {
 	NodeID      uint     `json:"nodeId"`
@@ -108,28 +114,38 @@ type NodeGeoCommandResult struct {
 
 // NodeCommandSnapshot is the read-only HTTP/service view of an asynchronous node command.
 type NodeCommandSnapshot struct {
-	ID        string                `json:"id"`
-	NodeID    uint                  `json:"nodeId"`
-	Type      string                `json:"type"`
-	Status    string                `json:"status"`
-	CreatedAt time.Time             `json:"createdAt"`
-	UpdatedAt time.Time             `json:"updatedAt"`
-	Error     string                `json:"error,omitempty"`
-	LogResult *NodeLogCommandResult `json:"logResult,omitempty"`
-	GeoResult *NodeGeoCommandResult `json:"geoResult,omitempty"`
+	ID               string                       `json:"id"`
+	NodeID           uint                         `json:"nodeId"`
+	Type             string                       `json:"type"`
+	Status           string                       `json:"status"`
+	CreatedAt        time.Time                    `json:"createdAt"`
+	UpdatedAt        time.Time                    `json:"updatedAt"`
+	Error            string                       `json:"error,omitempty"`
+	LogResult        *NodeLogCommandResult        `json:"logResult,omitempty"`
+	GeoResult        *NodeGeoCommandResult        `json:"geoResult,omitempty"`
+	PreviousVersion  string                       `json:"previousVersion,omitempty"`
+	NewVersion       string                       `json:"newVersion,omitempty"`
+	AppliedSHA256    string                       `json:"appliedSha256,omitempty"`
+	RestartScheduled bool                         `json:"restartScheduled,omitempty"`
+	ProbeResults     []domain.OutboundProbeResult `json:"probeResults,omitempty"`
 }
 
 type nodeCommandRecord struct {
-	Seq       uint64
-	ID        string
-	NodeID    uint
-	Command   domain.AgentCommand
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	Error     string
-	LogResult *NodeLogCommandResult
-	GeoResult *NodeGeoCommandResult
+	Seq              uint64
+	ID               string
+	NodeID           uint
+	Command          domain.AgentCommand
+	Status           string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	Error            string
+	LogResult        *NodeLogCommandResult
+	GeoResult        *NodeGeoCommandResult
+	PreviousVersion  string
+	NewVersion       string
+	AppliedSHA256    string
+	RestartScheduled bool
+	ProbeResults     []domain.OutboundProbeResult
 }
 
 // NodeService manages remote direct-connect nodes, tokens, sync snapshots, and traffic ingestion.
@@ -140,6 +156,7 @@ type NodeService struct {
 	compiler               RemoteNodeCompiler
 	stateNotifier          NodeStateChangeCallback
 	onlineIPReporter       NodeOnlineIPReporter
+	rttProber              agent.OutboundRTTProber
 	localOutboundsProvider func(context.Context) ([]domain.Outbound, error)
 	syncIntervalSec        int
 	commandTTL             time.Duration
@@ -156,6 +173,7 @@ type NodeService struct {
 	commands         map[string]*nodeCommandRecord
 	activeCmdByKey   map[string]string
 	logCache         map[string]*cachedRemoteLog
+	rttCache         map[uint]*cachedOutboundRTT
 
 	// Singleflight groups are strictly accessed outside mu (never hold mu across Do/DoChan).
 	snapshotFlight singleflight.Group
@@ -182,6 +200,7 @@ func NewNodeService(
 		inboundRepo:      inboundRepo,
 		userRepo:         userRepo,
 		compiler:         compiler,
+		rttProber:        agent.NewRTTProber(),
 		syncIntervalSec:  defaultNodeSyncIntervalSec,
 		commandTTL:       defaultNodeCommandTTL,
 		commandResultTTL: defaultNodeCommandResultTTL,
@@ -192,6 +211,7 @@ func NewNodeService(
 		commands:         make(map[string]*nodeCommandRecord),
 		activeCmdByKey:   make(map[string]string),
 		logCache:         make(map[string]*cachedRemoteLog),
+		rttCache:         make(map[uint]*cachedOutboundRTT),
 	}
 }
 
@@ -204,6 +224,14 @@ func (s *NodeService) WithStateChangeNotifier(fn NodeStateChangeCallback) *NodeS
 // WithOnlineIPReporter injects a reporter receiving validated per-node user online IP snapshots.
 func (s *NodeService) WithOnlineIPReporter(r NodeOnlineIPReporter) *NodeService {
 	s.onlineIPReporter = r
+	return s
+}
+
+// WithRTTProber overrides the Master-side OutboundRTTProber (primarily for deterministic testing).
+func (s *NodeService) WithRTTProber(p agent.OutboundRTTProber) *NodeService {
+	if p != nil {
+		s.rttProber = p
+	}
 	return s
 }
 

@@ -8,6 +8,8 @@ const (
 
 	CommandTypeLogTail       = "log_tail"
 	CommandTypeGeoDataUpdate = "geodata_update"
+	CommandTypeAgentUpgrade  = "agent_upgrade"
+	CommandTypeProbeRTT      = "probe_rtt"
 
 	CommandStatusSucceeded = "succeeded"
 	CommandStatusFailed    = "failed"
@@ -77,27 +79,61 @@ type SyncResponse struct {
 	Commands        []Command    `json:"commands,omitempty"`
 }
 
+// OutboundProbeTarget describes a single outbound host/port target sent by Master for RTT probing.
+type OutboundProbeTarget struct {
+	Tag        string `json:"tag"`
+	Protocol   string `json:"protocol"`
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
+	Security   string `json:"security,omitempty"`
+	ServerName string `json:"serverName,omitempty"`
+}
+
+// OutboundProbeResult carries measured TCP and optional TLS handshake RTT for one outbound target.
+type OutboundProbeResult struct {
+	Tag      string `json:"tag"`
+	Protocol string `json:"protocol"`
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+	Security string `json:"security"`
+	OK       bool   `json:"ok"`
+	TCPRttMs int64  `json:"tcpRttMs"`
+	TLSRttMs int64  `json:"tlsRttMs"`
+	Error    string `json:"error"`
+	ProbedAt string `json:"probedAt"`
+}
+
 // Command represents an asynchronous instruction dispatched by Master during sync.
 type Command struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Service string `json:"service,omitempty"`
-	Lines   int    `json:"lines,omitempty"`
+	ID             string                `json:"id"`
+	Type           string                `json:"type"`
+	Service        string                `json:"service,omitempty"`
+	Lines          int                   `json:"lines,omitempty"`
+	DownloadURL    string                `json:"downloadUrl,omitempty"`
+	ChecksumsURL   string                `json:"checksumsUrl,omitempty"`
+	ExpectedSHA256 string                `json:"expectedSha256,omitempty"`
+	TargetVersion  string                `json:"targetVersion,omitempty"`
+	ProbeTargets   []OutboundProbeTarget `json:"probeTargets,omitempty"`
 }
 
 // CommandResult carries the outcome of an asynchronous command reported back to Master.
 type CommandResult struct {
-	ID              string   `json:"id"`
-	Type            string   `json:"type"`
-	Status          string   `json:"status"`
-	Error           string   `json:"error,omitempty"`
-	Service         string   `json:"service,omitempty"`
-	Lines           []string `json:"lines,omitempty"`
-	CollectedAtUnix int64    `json:"collectedAtUnix,omitempty"`
-	GeoIPSize       int64    `json:"geoipSize,omitempty"`
-	GeoSiteSize     int64    `json:"geositeSize,omitempty"`
-	DurationMs      int64    `json:"durationMs,omitempty"`
-	UpdatedAtUnix   int64    `json:"updatedAtUnix,omitempty"`
+	ID               string                `json:"id"`
+	Type             string                `json:"type"`
+	Status           string                `json:"status"`
+	Error            string                `json:"error,omitempty"`
+	Service          string                `json:"service,omitempty"`
+	Lines            []string              `json:"lines,omitempty"`
+	CollectedAtUnix  int64                 `json:"collectedAtUnix,omitempty"`
+	GeoIPSize        int64                 `json:"geoipSize,omitempty"`
+	GeoSiteSize      int64                 `json:"geositeSize,omitempty"`
+	DurationMs       int64                 `json:"durationMs,omitempty"`
+	UpdatedAtUnix    int64                 `json:"updatedAtUnix,omitempty"`
+	PreviousVersion  string                `json:"previousVersion,omitempty"`
+	NewVersion       string                `json:"newVersion,omitempty"`
+	AppliedSHA256    string                `json:"appliedSha256,omitempty"`
+	RestartScheduled bool                  `json:"restartScheduled,omitempty"`
+	ProbeResults     []OutboundProbeResult `json:"probeResults,omitempty"`
 }
 
 // QuotaPolicy describes the node's monthly quota and autonomous circuit-breaker policy pushed by Master.

@@ -1,6 +1,36 @@
-import type { NodeDesiredState, NodeItem, NodeTrafficCountMode } from '../../api/nodes'
+import type {
+  AgentUpgradePayload,
+  AgentUpgradeTriggerResponse,
+  NodeCommandStatus,
+  NodeDesiredState,
+  NodeItem,
+  NodeOutboundRTTResponse,
+  NodeTrafficCountMode,
+  OutboundProbeResult,
+} from '../../api/nodes'
 
-export type { NodeDesiredState, NodeItem, NodeTrafficCountMode }
+export type {
+  AgentUpgradePayload,
+  AgentUpgradeTriggerResponse,
+  NodeDesiredState,
+  NodeItem,
+  NodeOutboundRTTResponse,
+  NodeTrafficCountMode,
+  OutboundProbeResult,
+}
+
+export interface AgentUpgradeViewState {
+  nodeId: number
+  commandId: string
+  status: NodeCommandStatus
+  message?: string
+  previousVersion?: string
+  newVersion?: string
+  appliedSha256?: string
+  restartScheduled?: boolean
+  error?: string
+  updatedAt?: string
+}
 
 export interface NodeFormData {
   id: number

@@ -82,9 +82,17 @@
           :master-uptime-seconds="masterUptimeSeconds"
           :master-disk-percent="masterDiskPercent"
           :restarting-core="restartingCore"
+          :rtt-loading="loadingRtt"
+          :rtt-probing="probingRtt"
+          :rtt-results="rttResults"
+          :rtt-probed-at="rttResponse?.probedAt"
+          :rtt-status="rttResponse?.status"
+          :rtt-command-id="rttResponse?.commandId"
+          :rtt-error="rttError"
           @switch-tab="switchTab"
           @restart-master="handleRestartMasterCore"
           @open-settings="router.push('/settings')"
+          @probe-rtt="probeOutboundRtt(0)"
         />
         <WorkbenchRemoteOverview
           v-else-if="currentNode"
@@ -95,11 +103,22 @@
           :toggling-drain="togglingDrain"
           :geo-updating="geoUpdating"
           :geo-result="geoResult"
+          :agent-upgrading="upgrading"
+          :agent-upgrade-state="upgradeState"
+          :rtt-loading="loadingRtt"
+          :rtt-probing="probingRtt"
+          :rtt-results="rttResults"
+          :rtt-probed-at="rttResponse?.probedAt"
+          :rtt-status="rttResponse?.status"
+          :rtt-command-id="rttResponse?.commandId"
+          :rtt-error="rttError"
           @switch-tab="switchTab"
           @reset-traffic="handleResetCurrentTraffic"
           @toggle-drain="handleToggleDrain"
           @toggle-enabled="toggleNodeEnabled(currentNode)"
           @trigger-geo="triggerRemoteGeoUpdate(currentNode)"
+          @trigger-agent-upgrade="startAgentUpgrade(currentNode, $event)"
+          @probe-rtt="probeOutboundRtt(currentNode.id)"
           @open-install="openInstallScriptModal"
           @rotate-token="handleRotateToken"
         />
@@ -143,7 +162,9 @@ import {
   Layers,
   ScrollText,
 } from 'lucide-vue-next'
+import { useAgentUpgrade } from './nodes/composables/useAgentUpgrade'
 import { useNodeWorkbench } from './nodes/composables/useNodeWorkbench'
+import { useOutboundRtt } from './nodes/composables/useOutboundRtt'
 import type { WorkbenchTabKey } from './nodes/types'
 import WorkbenchHeader from './nodes/components/WorkbenchHeader.vue'
 import WorkbenchMasterOverview from './nodes/components/WorkbenchMasterOverview.vue'
@@ -234,17 +255,40 @@ const {
   onNodeDeleted,
 } = useNodeWorkbench()
 
+const { upgrading, upgradeState, resetUpgradeState, startAgentUpgrade } = useAgentUpgrade(
+  parsedNodeId,
+  refreshNodesNow
+)
+const {
+  loadingRtt,
+  probingRtt,
+  rttResponse,
+  rttResults,
+  rttError,
+  resetRttState,
+  loadCachedRtt,
+  probeOutboundRtt,
+} = useOutboundRtt(parsedNodeId)
+
 const activeTabComponent = computed(() => TAB_COMPONENTS[activeTab.value] || null)
 
 watch(
   parsedNodeId,
   (nextId) => {
     resetGeoState()
+    resetUpgradeState()
+    resetRttState()
     showFormDrawer.value = false
     showDeleteModal.value = false
-    if (nextId === 0) void fetchMasterDashboard(false)
-    else if (nextId !== null && nextId > 0 && !nodesList.value.some((n) => n.id === nextId))
-      void ensureNodesLoaded(true)
+    if (nextId === 0) {
+      void fetchMasterDashboard(false)
+      void loadCachedRtt(0)
+    } else if (nextId !== null && nextId > 0) {
+      if (!nodesList.value.some((n) => n.id === nextId)) {
+        void ensureNodesLoaded(true)
+      }
+      void loadCachedRtt(nextId)
+    }
   },
   { immediate: true }
 )

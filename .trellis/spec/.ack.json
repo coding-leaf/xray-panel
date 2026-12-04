@@ -13,12 +13,12 @@
   ".trellis/spec/backend/index.md": {
     "specHash": "83fb8fdeaf8ca7b0a430faeadb1a5063",
     "files": {
-      "cmd/agent/main.go": "d2f47c97c5966d7fa395aa409d5632b0",
+      "cmd/agent/main.go": "61ced86d9a53a05f282693eef4680f28",
       "embedded.go": "95977f45911731070fc7387bc4d6bea3",
       "internal/app/service.go": "31f17e3b44c17d6970cc86a0cb6e07c7",
       "internal/config/config.go": "ad9ebf0cc791053225775ddafaa23e92",
       "internal/delivery/http/middleware/jwt.go": "c8f0074b7fc3ba5c7270592552726046",
-      "internal/delivery/http/router.go": "3ff3cedeeb86ec7f2bf364ffbbc26924",
+      "internal/delivery/http/router.go": "2870b6721781880f428fc0411d0ff3a9",
       "main.go": "b1895a1211bf9b794faee121ab3e7e79"
     }
   },
@@ -32,14 +32,14 @@
     }
   },
   ".trellis/spec/backend/multi-node-agent.md": {
-    "specHash": "e4a3dc97a42c9fd89b6e9c3721819333",
+    "specHash": "efdf91ffc06cb12d344f1c30f440d2c1",
     "files": {
       "internal/agent/config_manager.go": "bc1bb29a94e914435a8cf8e5531d4caf",
       "internal/agent/runner_reconcile.go": "4ec6c7029b2ece7ad2cd021baf47ccf5",
       "internal/agent/spool.go": "7af036d4718f31014f8a5a88ec9153a2",
       "internal/agent/sync_state.go": "c49a763b6d88a0fbca8b76a797c07cb2",
-      "internal/service/node_command_service.go": "5f8f8c0be536842896fe6aca02d67bec",
-      "internal/service/node_service.go": "d8a8c5eb6de00984237f53a2d9be1d2c",
+      "internal/service/node_command_service.go": "8dc49660bcc435bb6db96460906e3424",
+      "internal/service/node_service.go": "46ae59090851a8579f26638421604e3d",
       "internal/service/node_snapshot_cache.go": "8abdcd9c7a0f38565208d185e1afedde",
       "internal/service/node_sync_service.go": "c4f241479ea64b9856fc1264e1d07607"
     }
@@ -66,23 +66,23 @@
     }
   },
   ".trellis/spec/backend/xray-and-protocol.md": {
-    "specHash": "c7ebc753278ccfc665fa4e1f5d66b20d",
+    "specHash": "a41523ece9f5f3d5eb8f4403d85bfa76",
     "files": {
       "internal/adapter/xray/compiler.go": "d038d2d1ba6fa38411270f62ec1fa5cd",
       "internal/adapter/xray/manager.go": "8a5ff91b7f00c1b9f1f2f6625e18fd15",
       "internal/adapter/xray/protocol_adapter.go": "587ca8e6491ee9d2ec8f68cbf0fab6a7",
       "internal/protocol/helpers.go": "91ee933a542144215dc445fb6ff79561",
       "internal/service/config_raw_sync.go": "c984a01bbd0310de0a6572550b6765f9",
-      "internal/service/node_relay.go": "b4157c166367b5c8070b1f1b2def3970",
+      "internal/service/node_relay.go": "83b49411d6a4e6174c7407ae92e5f3b7",
       "internal/sub/clash.go": "480257685e926be39567371114f1fc77"
     }
   },
   ".trellis/spec/frontend/api-and-dataflow.md": {
-    "specHash": "9d547dee78f60e5c78155061b4498049",
+    "specHash": "58f428f2f811ad7b5c381b216c7f4aef",
     "files": {
       "web/src/api/backup.ts": "ec17cab3367972308f58eaaf276e0353",
       "web/src/api/index.ts": "4498fcdd9b348a575e6958fa52ea5850",
-      "web/src/api/nodes.ts": "80270244fdaa65d12d4ad9260247f340",
+      "web/src/api/nodes.ts": "d72d29aeb33411d9a45ebc27d52ced10",
       "web/src/api/reality.ts": "9efab9fcaaba76cc9660ceb069f93eaf",
       "web/src/api/users.ts": "0be65b7075b5fb9a29504ceb27c6cf64",
       "web/src/constants/xray.ts": "43404286b26c6f5d4b26bad9f96e4a9e",

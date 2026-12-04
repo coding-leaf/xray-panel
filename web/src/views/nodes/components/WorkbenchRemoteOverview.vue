@@ -195,38 +195,57 @@
     />
 
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <NodeAgentUpgradeCard
+        :node="node"
+        :upgrading="agentUpgrading"
+        :upgrade-state="agentUpgradeState"
+        @trigger="$emit('triggerAgentUpgrade', $event)"
+      />
+
       <NodeGeoUpdateCard
         :node="node"
         :geo-updating="geoUpdating"
         :geo-result="geoResult"
         @trigger="$emit('triggerGeo')"
       />
+    </div>
 
-      <div class="rounded-lg border border-border bg-card p-4 space-y-3">
-        <div class="font-semibold text-xs text-foreground flex items-center gap-1.5">
-          <Terminal class="w-3.5 h-3.5 text-amber-400" />
-          <span>Agent 部署脚本与认证凭证</span>
+    <NodeOutboundRttCard
+      :node-id="node.id"
+      :loading="rttLoading"
+      :probing="rttProbing"
+      :results="rttResults"
+      :probed-at="rttProbedAt"
+      :status="rttStatus"
+      :command-id="rttCommandId"
+      :error="rttError"
+      @probe="$emit('probeRtt')"
+    />
+
+    <div class="rounded-lg border border-border bg-card p-4 space-y-3">
+      <div class="font-semibold text-xs text-foreground flex items-center gap-1.5">
+        <Terminal class="w-3.5 h-3.5 text-amber-400" />
+        <span>Agent 部署脚本与认证凭证</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono text-[11px]">
+        <div class="p-2.5 rounded-md bg-neutral-950 border border-border/70">
+          <div class="text-[10px] text-muted-foreground">节点接入地址</div>
+          <div class="text-foreground mt-0.5 truncate" :title="node.host">{{ node.host }}</div>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono text-[11px]">
-          <div class="p-2.5 rounded-md bg-neutral-950 border border-border/70">
-            <div class="text-[10px] text-muted-foreground">节点接入地址</div>
-            <div class="text-foreground mt-0.5 truncate" :title="node.host">{{ node.host }}</div>
-          </div>
-          <div class="p-2.5 rounded-md bg-neutral-950 border border-border/70">
-            <div class="text-[10px] text-muted-foreground">当前 Token 前缀</div>
-            <div class="text-foreground mt-0.5">{{ node.tokenPrefix || '-' }}*</div>
-          </div>
+        <div class="p-2.5 rounded-md bg-neutral-950 border border-border/70">
+          <div class="text-[10px] text-muted-foreground">当前 Token 前缀</div>
+          <div class="text-foreground mt-0.5">{{ node.tokenPrefix || '-' }}*</div>
         </div>
-        <div class="flex flex-wrap items-center gap-2 pt-1">
-          <Button variant="secondary" size="sm" @click="$emit('openInstall')">
-            <Terminal class="w-3.5 h-3.5 mr-1.5 text-cyan-400" />
-            <span>查看安装脚本</span>
-          </Button>
-          <Button variant="outline" size="sm" @click="$emit('rotateToken')">
-            <KeyRound class="w-3.5 h-3.5 mr-1.5 text-amber-400" />
-            <span>轮换 Agent Token</span>
-          </Button>
-        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 pt-1">
+        <Button variant="secondary" size="sm" @click="$emit('openInstall')">
+          <Terminal class="w-3.5 h-3.5 mr-1.5 text-cyan-400" />
+          <span>查看安装脚本</span>
+        </Button>
+        <Button variant="outline" size="sm" @click="$emit('rotateToken')">
+          <KeyRound class="w-3.5 h-3.5 mr-1.5 text-amber-400" />
+          <span>轮换 Agent Token</span>
+        </Button>
       </div>
     </div>
   </div>
@@ -238,8 +257,10 @@ import Badge from '../../../components/ui/Badge.vue'
 import Button from '../../../components/ui/Button.vue'
 import {
   formatShortHash,
+  type AgentUpgradePayload,
   type NodeItem,
   type NodeSyncStatus,
+  type OutboundProbeResult,
   type RemoteGeoUpdateResult,
 } from '../../../api/nodes'
 import { formatDateTime } from '../../../utils/format'
@@ -249,7 +270,10 @@ import {
   getDesiredStateBadge,
   type NodeQuotaStats,
 } from '../composables/useNodes'
+import type { AgentUpgradeViewState } from '../types'
+import NodeAgentUpgradeCard from './NodeAgentUpgradeCard.vue'
 import NodeGeoUpdateCard from './NodeGeoUpdateCard.vue'
+import NodeOutboundRttCard from './NodeOutboundRttCard.vue'
 import NodeTrafficQuotaCard from './NodeTrafficQuotaCard.vue'
 
 defineProps<{
@@ -260,6 +284,15 @@ defineProps<{
   togglingDrain: boolean
   geoUpdating: boolean
   geoResult: RemoteGeoUpdateResult | null
+  agentUpgrading: boolean
+  agentUpgradeState: AgentUpgradeViewState | null
+  rttLoading: boolean
+  rttProbing: boolean
+  rttResults: OutboundProbeResult[]
+  rttProbedAt?: string
+  rttStatus?: string
+  rttCommandId?: string
+  rttError?: string
 }>()
 
 defineEmits<{
@@ -268,6 +301,8 @@ defineEmits<{
   (e: 'toggleDrain'): void
   (e: 'toggleEnabled'): void
   (e: 'triggerGeo'): void
+  (e: 'triggerAgentUpgrade', payload?: AgentUpgradePayload): void
+  (e: 'probeRtt'): void
   (e: 'openInstall'): void
   (e: 'rotateToken'): void
 }>()

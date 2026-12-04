@@ -11,6 +11,10 @@ func commandGuardKey(cmd Command) string {
 	switch cmd.Type {
 	case CommandTypeGeoDataUpdate:
 		return CommandTypeGeoDataUpdate
+	case CommandTypeAgentUpgrade:
+		return CommandTypeAgentUpgrade
+	case CommandTypeProbeRTT:
+		return CommandTypeProbeRTT
 	case CommandTypeLogTail:
 		return CommandTypeLogTail + ":" + strings.TrimSpace(cmd.Service)
 	default:
@@ -89,7 +93,16 @@ func (r *Runner) spawnCommand(ctx context.Context, cmd Command) {
 		if ctx.Err() != nil {
 			return
 		}
+		// Report-before-restart invariant: deliver terminal result to Master before scheduling self restart.
 		r.deliverCommandResult(ctx, res)
+		if cmd.Type == CommandTypeAgentUpgrade && res.Status == CommandStatusSucceeded && res.RestartScheduled {
+			r.mu.Lock()
+			restartHook := r.onRestartScheduled
+			r.mu.Unlock()
+			if restartHook != nil {
+				restartHook()
+			}
+		}
 	}()
 }
 
@@ -148,6 +161,71 @@ func (r *Runner) executeCommand(ctx context.Context, cmd Command) CommandResult 
 		res.DurationMs = time.Since(start).Milliseconds()
 		res.UpdatedAtUnix = time.Now().Unix()
 		return res
+
+	case CommandTypeAgentUpgrade:
+		r.mu.Lock()
+		updater := r.selfUpdater
+		prevVersion := r.agentVersion
+		r.mu.Unlock()
+
+		start := time.Now()
+		res := CommandResult{
+			ID:              cmd.ID,
+			Type:            cmd.Type,
+			PreviousVersion: prevVersion,
+		}
+		if updater == nil {
+			res.Status = CommandStatusFailed
+			res.Error = "self updater not configured"
+		} else {
+			outcome, err := updater.Upgrade(ctx, UpgradeParams{
+				DownloadURL:    cmd.DownloadURL,
+				ChecksumsURL:   cmd.ChecksumsURL,
+				ExpectedSHA256: cmd.ExpectedSHA256,
+				TargetVersion:  cmd.TargetVersion,
+			})
+			if err != nil {
+				res.Status = CommandStatusFailed
+				res.Error = err.Error()
+			} else if outcome != nil {
+				res.Status = CommandStatusSucceeded
+				if outcome.PreviousVersion != "" {
+					res.PreviousVersion = outcome.PreviousVersion
+				}
+				res.NewVersion = outcome.NewVersion
+				res.AppliedSHA256 = outcome.AppliedSHA256
+				res.RestartScheduled = outcome.RestartScheduled
+			} else {
+				res.Status = CommandStatusSucceeded
+			}
+		}
+		res.DurationMs = time.Since(start).Milliseconds()
+		res.UpdatedAtUnix = time.Now().Unix()
+		return res
+
+	case CommandTypeProbeRTT:
+		r.mu.Lock()
+		prober := r.rttProber
+		r.mu.Unlock()
+		if prober == nil {
+			prober = NewRTTProber()
+		}
+
+		start := time.Now()
+		probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		results := prober.ProbeTargets(probeCtx, cmd.ProbeTargets)
+		cancel()
+		if results == nil {
+			results = make([]OutboundProbeResult, 0)
+		}
+		return CommandResult{
+			ID:              cmd.ID,
+			Type:            cmd.Type,
+			Status:          CommandStatusSucceeded,
+			ProbeResults:    results,
+			DurationMs:      time.Since(start).Milliseconds(),
+			CollectedAtUnix: time.Now().Unix(),
+		}
 
 	default:
 		return CommandResult{

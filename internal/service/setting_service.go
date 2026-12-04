@@ -14,11 +14,14 @@ import (
 const SettingSecretMask = "********"
 
 var readOnlySettingKeys = map[string]struct{}{
-	"jwt_secret":        {},
-	"xray_bin_path":     {},
-	"xray_config_path":  {},
-	"xray_service_name": {},
-	"xray_geodata_dir":  {},
+	"jwt_secret":                   {},
+	"xray_bin_path":                {},
+	"xray_config_path":             {},
+	"xray_service_name":            {},
+	"xray_geodata_dir":             {},
+	domain.SettingBackupLastSentAt: {},
+	domain.SettingBackupLastError:  {},
+	domain.SettingBackupLastSize:   {},
 }
 
 // CorePathSettings 保存启动阶段解析生效的不可变核心路径元数据。
@@ -130,29 +133,109 @@ func (s *SettingService) GetAllSettings(ctx context.Context) (map[string]string,
 			settings["xray_log_level"] = "warning"
 		}
 	}
+	if v, ok := settings[domain.SettingBackupTGEnabled]; !ok || strings.TrimSpace(v) == "" {
+		settings[domain.SettingBackupTGEnabled] = "false"
+	}
+	if v, ok := settings[domain.SettingBackupTGIntervalHours]; !ok || strings.TrimSpace(v) == "" {
+		settings[domain.SettingBackupTGIntervalHours] = strconv.Itoa(domain.BackupDefaultIntervalHours)
+	}
 	return settings, nil
 }
 
+func normalizeBackupTGEnabled(raw interface{}) (string, error) {
+	switch v := raw.(type) {
+	case bool:
+		if v {
+			return "true", nil
+		}
+		return "false", nil
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(v))
+		if lower == "true" || lower == "false" {
+			return lower, nil
+		}
+		return "", fmt.Errorf("%w: %s must be \"true\" or \"false\"", domain.ErrInvalidInput, domain.SettingBackupTGEnabled)
+	default:
+		lower := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", raw)))
+		if lower == "true" || lower == "false" {
+			return lower, nil
+		}
+		return "", fmt.Errorf("%w: %s must be \"true\" or \"false\"", domain.ErrInvalidInput, domain.SettingBackupTGEnabled)
+	}
+}
+
+func normalizeBackupTGIntervalHours(raw interface{}) (string, error) {
+	var hours int
+	switch v := raw.(type) {
+	case int:
+		hours = v
+	case int64:
+		hours = int(v)
+	case float64:
+		if v != float64(int(v)) {
+			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, domain.SettingBackupTGIntervalHours, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+		}
+		hours = int(v)
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, domain.SettingBackupTGIntervalHours, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+		}
+		hours = parsed
+	default:
+		parsed, err := strconv.Atoi(strings.TrimSpace(fmt.Sprintf("%v", raw)))
+		if err != nil {
+			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, domain.SettingBackupTGIntervalHours, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+		}
+		hours = parsed
+	}
+	if hours < domain.BackupMinIntervalHours || hours > domain.BackupMaxIntervalHours {
+		return "", fmt.Errorf("%w: %s must be between %d and %d", domain.ErrInvalidInput, domain.SettingBackupTGIntervalHours, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+	}
+	return strconv.Itoa(hours), nil
+}
+
 func (s *SettingService) UpdateSettings(ctx context.Context, body map[string]interface{}, clientIP string) error {
+	// 前置校验所有受约束设置项，避免部分写入后再失败
+	normalized := make(map[string]string, len(body))
 	for k, v := range body {
 		if v == nil {
 			continue
 		}
 		if _, readOnly := readOnlySettingKeys[k]; readOnly {
-			// 核心路径与 jwt_secret 运行期只读锁定；静默忽略以兼容提交全量表单的旧客户端。
+			// 核心路径、jwt_secret 与备份只读状态键运行期只读锁定；静默忽略以兼容提交全量表单的旧客户端。
 			continue
 		}
-		strVal := fmt.Sprintf("%v", v)
-		if k == "tg_bot_token" && strVal == SettingSecretMask {
-			// 前端回传脱敏占位符时保留原有真实 Token，不覆盖数据库记录。
-			continue
-		}
-		if k == "xray_log_level" {
-			strVal = strings.ToLower(strings.TrimSpace(strVal))
-			if strVal == "warn" {
-				strVal = "warning"
+		switch k {
+		case domain.SettingBackupTGEnabled:
+			normVal, err := normalizeBackupTGEnabled(v)
+			if err != nil {
+				return err
 			}
+			normalized[k] = normVal
+		case domain.SettingBackupTGIntervalHours:
+			normVal, err := normalizeBackupTGIntervalHours(v)
+			if err != nil {
+				return err
+			}
+			normalized[k] = normVal
+		default:
+			strVal := fmt.Sprintf("%v", v)
+			if k == "tg_bot_token" && strVal == SettingSecretMask {
+				// 前端回传脱敏占位符时保留原有真实 Token，不覆盖数据库记录。
+				continue
+			}
+			if k == "xray_log_level" {
+				strVal = strings.ToLower(strings.TrimSpace(strVal))
+				if strVal == "warn" {
+					strVal = "warning"
+				}
+			}
+			normalized[k] = strVal
 		}
+	}
+
+	for k, strVal := range normalized {
 		if err := s.settingRepo.Set(ctx, k, strVal); err != nil {
 			return fmt.Errorf("persist setting %s failed: %w", k, err)
 		}

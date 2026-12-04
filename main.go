@@ -186,6 +186,8 @@ func main() {
 		})
 	realityProber := reality.NewDefaultRealityProber()
 	realityMonitorSvc := service.NewRealityMonitorService(inboundRepo, realityProber, alertSvc)
+	backupAdapter := repository.NewSQLiteBackupAdapter(db, cfg.DBPath)
+	backupSvc := service.NewBackupService(backupAdapter, settingRepo, botAdapter, auditLogSvc)
 
 	// 5. 初始化 HTTP API 处理器
 	handlers := &deliveryHTTP.Handlers{
@@ -198,6 +200,7 @@ func main() {
 		Config:    deliveryHTTP.NewConfigHandler(configSvc, auditLogSvc),
 		Sub:       deliveryHTTP.NewSubHandler(subSvc),
 		Setting:   deliveryHTTP.NewSettingHandler(settingSvc),
+		Backup:    deliveryHTTP.NewBackupHandler(backupSvc),
 		Log:       deliveryHTTP.NewLogHandler(logSvc, auditLogSvc).WithNodeService(nodeSvc),
 		DNS:       deliveryHTTP.NewDNSHandler(configSvc),
 		GeoData:   deliveryHTTP.NewGeoDataHandler(geoSvc).WithNodeService(nodeSvc),
@@ -218,6 +221,7 @@ func main() {
 		WithNodeQuotaCron(nodeSvc).
 		WithNodeBatchRepo(nodeRepo)
 	realitySyncJob := deliveryCron.NewRealitySyncJob(realityMonitorSvc, 12*time.Hour)
+	backupSyncJob := deliveryCron.NewBackupSyncJob(backupSvc, 10*time.Minute)
 
 	services := []struct {
 		name    string
@@ -227,6 +231,7 @@ func main() {
 		{name: "HTTP Server", service: httpSvc},
 		{name: "Traffic Sync Job", service: syncJob},
 		{name: "Reality Sync Job", service: realitySyncJob},
+		{name: "Backup Sync Job", service: backupSyncJob},
 		{name: "Telegram Bot", service: botHandler},
 	}
 

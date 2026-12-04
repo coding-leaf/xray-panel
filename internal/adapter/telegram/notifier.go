@@ -3,8 +3,10 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,8 +17,10 @@ import (
 )
 
 const (
-	defaultTelegramHTTPTimeout   = 45 * time.Second
-	defaultTelegramNotifyTimeout = 10 * time.Second
+	defaultTelegramHTTPTimeout     = 45 * time.Second
+	defaultTelegramNotifyTimeout   = 10 * time.Second
+	defaultTelegramDocumentTimeout = 60 * time.Second
+	telegramMaxDocumentBytes       = 50 * 1024 * 1024
 )
 
 type BotAdapter struct {
@@ -117,6 +121,77 @@ func (b *BotAdapter) UpdateConfig(botToken string, adminChatID int64) error {
 	}
 
 	slog.Info("Telegram bot config updated and reloaded", slog.String("username", bot.Self.UserName))
+	return nil
+}
+
+// IsConfigured reports whether the Telegram bot client is initialized and an admin chat ID is set.
+func (b *BotAdapter) IsConfigured() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.bot != nil && b.adminChatID != 0
+}
+
+func (b *BotAdapter) SendDocument(ctx context.Context, fileName string, data []byte, caption string) error {
+	if b == nil {
+		return domain.ErrTelegramNotConfigured
+	}
+	b.mu.RLock()
+	bot := b.bot
+	chatID := b.adminChatID
+	b.mu.RUnlock()
+
+	if bot == nil || chatID == 0 {
+		return domain.ErrTelegramNotConfigured
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("%w: backup document is empty", domain.ErrBackupInvalid)
+	}
+	if len(data) > telegramMaxDocumentBytes {
+		return fmt.Errorf("%w: document size %d exceeds Telegram 50MB limit", domain.ErrBackupTooLarge, len(data))
+	}
+
+	name := strings.TrimSpace(fileName)
+	if name == "" {
+		name = "xray-panel-backup.db.gz"
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, defaultTelegramDocumentTimeout)
+	defer cancel()
+
+	// 浅拷贝 BotAPI 与 HTTPClient 以挂载 60s 上传超时，既防阻塞又不与长轮询产生竞态
+	baseClient := bot.Client
+	if httpClient, ok := bot.Client.(*http.Client); ok && httpClient != nil {
+		uploadClient := *httpClient
+		uploadClient.Timeout = defaultTelegramDocumentTimeout
+		baseClient = &uploadClient
+	}
+	sendBot := *bot
+	sendBot.Client = &contextAwareHTTPClient{
+		base: baseClient,
+		ctx:  sendCtx,
+	}
+
+	doc := tgbotapi.NewDocument(chatID, tgbotapi.FileBytes{
+		Name:  name,
+		Bytes: data,
+	})
+	doc.Caption = html.EscapeString(caption)
+	doc.ParseMode = "HTML"
+
+	_, err := sendBot.Send(doc)
+	if err != nil {
+		logger.FromContext(ctx).Error("Failed to send telegram document",
+			slog.String("file", name),
+			slog.String("error", err.Error()),
+		)
+		return err
+	}
 	return nil
 }
 

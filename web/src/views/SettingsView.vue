@@ -16,7 +16,7 @@
           {{
             activeTab === 'audit'
               ? '全站管理员操作审计轨迹与配置变更明细，独立于节点上下文'
-              : '配置 Xray Systemd 服务路径、订阅公共域名、Telegram 告警与管理员安全凭证'
+              : '配置 Xray Systemd 服务路径、订阅公共域名、Telegram 告警、数据库热备与管理员安全凭证'
           }}
         </p>
       </div>
@@ -94,6 +94,24 @@
         @test="testTelegram"
       />
 
+      <DatabaseBackupSection
+        :settings="settings"
+        :status="backup.status.value"
+        :loading-status="backup.loadingStatus.value"
+        :downloading-format="backup.downloadingFormat.value"
+        :sending-telegram="backup.sendingTelegram.value"
+        :verifying="backup.verifying.value"
+        :verify-result="backup.verifyResult.value"
+        :verify-error="backup.verifyError.value"
+        :verified-file-name="backup.verifiedFileName.value"
+        @patch="patchSetting"
+        @refresh="backup.fetchBackupStatus"
+        @download="backup.downloadBackup"
+        @send-telegram="backup.pushBackupToTelegram"
+        @verify-file="backup.verifyBackupFile"
+        @clear-verify="backup.clearVerifyResult"
+      />
+
       <SecurityAuthSection
         v-model:old-password="adminSec.oldPassword.value"
         v-model:new-password="adminSec.newPassword.value"
@@ -133,8 +151,10 @@ import { Save, ShieldCheck, Sliders } from 'lucide-vue-next'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
 import { useAdminSecurity } from './settings/composables/useAdminSecurity'
+import { useDatabaseBackup } from './settings/composables/useDatabaseBackup'
 import { useMasterGeoData } from './settings/composables/useMasterGeoData'
 import { useSystemSettings } from './settings/composables/useSystemSettings'
+import DatabaseBackupSection from './settings/components/DatabaseBackupSection.vue'
 import SecurityAuthSection from './settings/components/SecurityAuthSection.vue'
 import SubExportSection from './settings/components/SubExportSection.vue'
 import SystemCoreSection from './settings/components/SystemCoreSection.vue'
@@ -169,8 +189,12 @@ const {
 } = useSystemSettings()
 const { geodataStatus, updatingGeo, geoProgress, fetchGeoStatus, updateGeoData } =
   useMasterGeoData()
+const backup = useDatabaseBackup()
 const adminSec = useAdminSecurity()
-const handleSaveSettings = () => saveSystemSettings(fetchGeoStatus)
+const handleSaveSettings = () =>
+  saveSystemSettings(async () => {
+    await Promise.all([fetchGeoStatus(), backup.fetchBackupStatus()])
+  })
 const patchSetting = (key: string, value: unknown) => {
   settings.value[key] = value
 }
@@ -179,5 +203,6 @@ onMounted(() => {
   void fetchSettings()
   void adminSec.fetchAdminInfo()
   void fetchGeoStatus()
+  void backup.fetchBackupStatus()
 })
 </script>

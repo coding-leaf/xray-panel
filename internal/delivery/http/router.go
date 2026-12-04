@@ -25,6 +25,7 @@ type Handlers struct {
 	Config    *ConfigHandler
 	Sub       *SubHandler
 	Setting   *SettingHandler
+	Backup    *BackupHandler
 	Log       *LogHandler
 	DNS       *DNSHandler
 	GeoData   *GeoDataHandler
@@ -226,6 +227,14 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 			authGroup.GET("/settings", handlers.Setting.GetSettings)
 			authGroup.POST("/settings", handlers.Setting.SaveSettings)
 			authGroup.POST("/settings/test-telegram", handlers.Setting.TestTelegram)
+
+			// 数据库热备与校验
+			if handlers.Backup != nil {
+				authGroup.GET("/backup/status", handlers.Backup.GetStatus)
+				authGroup.GET("/backup/download", handlers.Backup.Download)
+				authGroup.POST("/backup/telegram", handlers.Backup.SendToTelegram)
+				authGroup.POST("/backup/verify", handlers.Backup.Verify)
+			}
 
 			// 远端直连节点管理
 			if handlers.Node != nil {

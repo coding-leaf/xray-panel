@@ -1,9 +1,11 @@
 package http
 
 import (
+	"errors"
 	"net/http"
 
 	"panel/internal/delivery/http/middleware"
+	"panel/internal/domain"
 	"panel/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -36,6 +38,10 @@ func (h *SettingHandler) SaveSettings(c *gin.Context) {
 	}
 
 	if err := h.settingSvc.UpdateSettings(c.Request.Context(), body, middleware.GetRealClientIP(c)); err != nil {
+		if errors.Is(err, domain.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		writeInternalError(c, "failed to update settings", err)
 		return
 	}

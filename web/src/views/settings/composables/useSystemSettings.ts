@@ -8,6 +8,9 @@ const READONLY_SETTING_KEYS = new Set([
   'xray_bin_path',
   'xray_geodata_dir',
   'legacy_path_keys',
+  'backup_last_sent_at',
+  'backup_last_error',
+  'backup_last_size',
 ])
 
 export function useSystemSettings() {
@@ -24,6 +27,8 @@ export function useSystemSettings() {
     public_port: 443,
     tg_bot_token: '',
     tg_admin_chat_id: '',
+    backup_tg_enabled: false,
+    backup_tg_interval_hours: 24,
     sub_show_info_nodes: true,
     sub_custom_announcement: '',
     sub_node_name_template: '{remark}',
@@ -72,6 +77,19 @@ export function useSystemSettings() {
         if (res.sub_clash_mixed_port !== undefined) {
           settings.value.sub_clash_mixed_port = Number(res.sub_clash_mixed_port) || 7890
         }
+        if (res.backup_tg_enabled !== undefined) {
+          settings.value.backup_tg_enabled =
+            res.backup_tg_enabled === true ||
+            res.backup_tg_enabled === 'true' ||
+            res.backup_tg_enabled === '1'
+        }
+        if (res.backup_tg_interval_hours !== undefined) {
+          const parsedHours = Number(res.backup_tg_interval_hours)
+          settings.value.backup_tg_interval_hours =
+            Number.isInteger(parsedHours) && parsedHours >= 1 && parsedHours <= 720
+              ? parsedHours
+              : 24
+        }
       }
       if (!settings.value.public_url || settings.value.public_url.includes('127.0.0.1')) {
         settings.value.public_url = `${window.location.protocol}//${window.location.host}`
@@ -82,11 +100,19 @@ export function useSystemSettings() {
   }
 
   const saveSystemSettings = async (onAfterSave?: () => Promise<void>) => {
+    const rawHours = settings.value.backup_tg_interval_hours
+    const parsedHours = Number(rawHours)
+    if (!Number.isInteger(parsedHours) || parsedHours < 1 || parsedHours > 720) {
+      toast.error('定时备份周期须为 1~720 之间的整数小时')
+      return
+    }
     saving.value = true
     try {
-      const payload = Object.fromEntries(
+      const payload: Record<string, any> = Object.fromEntries(
         Object.entries(settings.value).filter(([key]) => !READONLY_SETTING_KEYS.has(key))
       )
+      payload.backup_tg_enabled = settings.value.backup_tg_enabled ? 'true' : 'false'
+      payload.backup_tg_interval_hours = String(parsedHours)
       await api.post('/settings', payload)
       toast.success('系统与解耦设置已保存并生效')
       await fetchSettings()

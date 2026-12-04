@@ -1,8 +1,10 @@
 package telegram_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1847,6 +1849,156 @@ func TestBotAdapter_SendMessageRespectsContextTimeout(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("expected SendMessage to abort promptly on ctx timeout, took %v", elapsed)
 	}
+}
+
+func TestBotAdapter_IsConfiguredAndSendDocument(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		gotFileName    string
+		gotFileContent []byte
+		gotCaption     string
+		gotParseMode   string
+		gotChatID      string
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "getMe") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":123,"is_bot":true,"first_name":"TestBot","username":"test_bot"}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "sendDocument") {
+			if err := r.ParseMultipartForm(16 << 20); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			file, header, err := r.FormFile("document")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			payload, _ := io.ReadAll(file)
+
+			mu.Lock()
+			gotFileName = header.Filename
+			gotFileContent = payload
+			gotCaption = r.FormValue("caption")
+			gotParseMode = r.FormValue("parse_mode")
+			gotChatID = r.FormValue("chat_id")
+			mu.Unlock()
+
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":2001,"date":1600000000,"chat":{"id":999}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer server.Close()
+
+	// Unconfigured adapter must report false and reject SendDocument
+	unconfigured := telegram.NewBotAdapter("", 0)
+	if unconfigured.IsConfigured() {
+		t.Fatalf("expected empty adapter IsConfigured=false")
+	}
+	if err := unconfigured.SendDocument(context.Background(), "a.db.gz", []byte("abc"), "cap"); !errors.Is(err, panelDomain.ErrTelegramNotConfigured) {
+		t.Fatalf("expected ErrTelegramNotConfigured, got %v", err)
+	}
+
+	adapter := telegram.NewBotAdapter("123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11", 999)
+	adapter.SetAPIEndpointForTest(server.URL + "/bot%s/%s")
+	if adapter.IsConfigured() {
+		t.Fatalf("expected uninitialized adapter IsConfigured=false")
+	}
+	if err := adapter.Init(); err != nil {
+		t.Fatalf("adapter.Init failed: %v", err)
+	}
+	if !adapter.IsConfigured() {
+		t.Fatalf("expected initialized adapter IsConfigured=true")
+	}
+
+	// Enforce 50MB Telegram upload limit without making network request
+	oversized := make([]byte, 50*1024*1024+1)
+	if err := adapter.SendDocument(context.Background(), "huge.db.gz", oversized, "too big"); !errors.Is(err, panelDomain.ErrBackupTooLarge) {
+		t.Fatalf("expected ErrBackupTooLarge for >50MB payload, got %v", err)
+	}
+
+	// Valid document upload with HTML special characters in caption
+	docBytes := []byte("fake-gzip-backup-payload")
+	rawCaption := "Backup <panel.db> & users=10"
+	if err := adapter.SendDocument(context.Background(), "xray-panel-backup-20261204-120000.db.gz", docBytes, rawCaption); err != nil {
+		t.Fatalf("SendDocument failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotChatID != "999" {
+		t.Errorf("expected chat_id=999, got %q", gotChatID)
+	}
+	if gotFileName != "xray-panel-backup-20261204-120000.db.gz" {
+		t.Errorf("unexpected uploaded filename: %q", gotFileName)
+	}
+	if !bytes.Equal(gotFileContent, docBytes) {
+		t.Errorf("uploaded payload mismatch: got %q", string(gotFileContent))
+	}
+	if gotParseMode != "HTML" {
+		t.Errorf("expected parse_mode=HTML, got %q", gotParseMode)
+	}
+	if gotCaption != "Backup &lt;panel.db&gt; &amp; users=10" {
+		t.Errorf("expected HTML-escaped caption, got %q", gotCaption)
+	}
+}
+
+func TestBotAdapter_SendDocumentConcurrentWithPolling(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "getMe") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":123,"is_bot":true,"first_name":"TestBot","username":"test_bot"}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "getUpdates") {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(30 * time.Millisecond):
+				_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
+				return
+			}
+		}
+		if strings.Contains(r.URL.Path, "sendDocument") {
+			_, _ = io.Copy(io.Discard, r.Body)
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":2002,"date":1600000000,"chat":{"id":999}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer server.Close()
+
+	adapter := telegram.NewBotAdapter("123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11", 999)
+	adapter.SetAPIEndpointForTest(server.URL + "/bot%s/%s")
+	if err := adapter.Init(); err != nil {
+		t.Fatalf("adapter.Init failed: %v", err)
+	}
+
+	handler := telegram.NewBotHandler(adapter, nil, nil, nil, nil, nil, "http://localhost")
+	pollCtx, cancelPoll := context.WithCancel(context.Background())
+	pollDone := make(chan error, 1)
+	go func() {
+		pollDone <- handler.Start(pollCtx)
+	}()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if err := adapter.SendDocument(context.Background(), fmt.Sprintf("b-%d.db.gz", idx), []byte("payload"), "cap"); err != nil {
+				t.Errorf("concurrent SendDocument %d failed: %v", idx, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	cancelPoll()
+	<-pollDone
 }
 
 

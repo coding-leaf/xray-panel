@@ -340,3 +340,77 @@ func TestSettingService_MasksBotTokenAndReturnsPersistErrors(t *testing.T) {
 	}
 }
 
+func TestSettingService_BackupSettingsValidationAndReadOnlyKeys(t *testing.T) {
+	repo := &mockSettingRepo{data: map[string]string{
+		domain.SettingBackupLastSentAt: "2026-12-04T00:00:00Z",
+		domain.SettingBackupLastError:  "",
+		domain.SettingBackupLastSize:   "12345",
+	}}
+	svc := NewSettingService(repo, nil, nil, nil)
+
+	// Defaults when unset
+	all, err := svc.GetAllSettings(context.Background())
+	if err != nil {
+		t.Fatalf("GetAllSettings failed: %v", err)
+	}
+	if all[domain.SettingBackupTGEnabled] != "false" {
+		t.Fatalf("expected default backup_tg_enabled='false', got %q", all[domain.SettingBackupTGEnabled])
+	}
+	if all[domain.SettingBackupTGIntervalHours] != "24" {
+		t.Fatalf("expected default backup_tg_interval_hours='24', got %q", all[domain.SettingBackupTGIntervalHours])
+	}
+
+	// Valid updates + read-only backup status keys must be ignored
+	err = svc.UpdateSettings(context.Background(), map[string]interface{}{
+		domain.SettingBackupTGEnabled:       true,
+		domain.SettingBackupTGIntervalHours: float64(12),
+		domain.SettingBackupLastSentAt:      "tampered",
+		domain.SettingBackupLastError:       "tampered",
+		domain.SettingBackupLastSize:        "999999",
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("valid backup settings update failed: %v", err)
+	}
+	if repo.data[domain.SettingBackupTGEnabled] != "true" {
+		t.Fatalf("expected backup_tg_enabled='true', got %q", repo.data[domain.SettingBackupTGEnabled])
+	}
+	if repo.data[domain.SettingBackupTGIntervalHours] != "12" {
+		t.Fatalf("expected backup_tg_interval_hours='12', got %q", repo.data[domain.SettingBackupTGIntervalHours])
+	}
+	if repo.data[domain.SettingBackupLastSentAt] != "2026-12-04T00:00:00Z" ||
+		repo.data[domain.SettingBackupLastError] != "" ||
+		repo.data[domain.SettingBackupLastSize] != "12345" {
+		t.Fatalf("expected read-only backup status keys to remain untouched, got %+v", repo.data)
+	}
+
+	// Boundary values: 1 and 720 must pass
+	for _, validVal := range []interface{}{"1", "720", 1, 720} {
+		if err := svc.UpdateSettings(context.Background(), map[string]interface{}{
+			domain.SettingBackupTGIntervalHours: validVal,
+		}, "127.0.0.1"); err != nil {
+			t.Fatalf("expected interval %v to succeed, got %v", validVal, err)
+		}
+	}
+
+	// Invalid interval values must return ErrInvalidInput without mutating other keys
+	for _, invalidVal := range []interface{}{"0", "-1", "721", "abc", 0, 721, 12.5} {
+		err := svc.UpdateSettings(context.Background(), map[string]interface{}{
+			"site_name":                         "ShouldNotBeWritten",
+			domain.SettingBackupTGIntervalHours: invalidVal,
+		}, "127.0.0.1")
+		if !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for interval %v, got %v", invalidVal, err)
+		}
+		if repo.data["site_name"] == "ShouldNotBeWritten" {
+			t.Fatalf("partial write occurred on invalid interval %v", invalidVal)
+		}
+	}
+
+	// Invalid backup_tg_enabled must return ErrInvalidInput
+	if err := svc.UpdateSettings(context.Background(), map[string]interface{}{
+		domain.SettingBackupTGEnabled: "maybe",
+	}, "127.0.0.1"); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for invalid backup_tg_enabled, got %v", err)
+	}
+}
+

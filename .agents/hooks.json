@@ -9,7 +9,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": ".*(edit|write|replace|command|bash|swarm|subagent).*",
+        "matcher": ".*(edit|write|replace|create|delete|patch|command|bash|swarm|subagent|run_workflow).*",
         "hooks": [
           {
             "type": "command",

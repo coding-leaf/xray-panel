@@ -37,7 +37,7 @@ cd web && mise x -- npm run format:check && mise x -- npm run lint && mise x -- 
 ## 4. 协同与工作流（TrellisX）
 
 - **事前 Spec 路由**：改动代码或派发子代理/Swarm 前，先运行 `tlx spec match <拟改动路径...>` 获取关联 Spec，并将命中的最小路径直接提供给执行者。
-- 涉及多文件修改、复杂排错或方案取舍的任务，遵循 `.trellis/workflow.md`（通过 `tlx` CLI 管理任务、Spec 路由/标脏、测试断言审计与 Skill 同步）。
+- 涉及多文件修改、复杂排错或方案取舍的任务，遵循 `.trellis/workflow.md`（通过 `tlx` CLI 管理任务、Spec 路由/标脏与测试断言审计）。
 - 贴合周边代码风格，不顺手重构无关文件；未经明确确认，不执行 `git push`、发版或修改线上资源。
 - **上下文读取控制**：定位代码先用 `rg -l`/`rg -n`（或 `git grep`），>200 行文件先定位行号再分段读。
 - **Spec 合并替换制**：`.trellis/spec/` 只记录源码单点不易体现的决策、隐形坑洞与外部契约；新增经验原地合并进对应主题，禁止追加发版日记、精确 `:line` 行号或硬编码当前版本号。

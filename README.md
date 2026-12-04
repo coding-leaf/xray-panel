@@ -1,7 +1,7 @@
 # Xray Decoupled Panel
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.10.0-indigo?style=flat-square" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.11.0-indigo?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go" alt="Go Version">
   <img src="https://img.shields.io/badge/Vue-3.4+-4FC08D?style=flat-square&logo=vue.js" alt="Vue Version">
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="License">
@@ -23,9 +23,9 @@
 ## 核心特性
 
 - **控制面与数据面解耦**：日常用户启停、配额与凭证变更通过 gRPC 毫秒级热生效、长连接零中断；仅结构性配置变更触发 `xray -test` 预检、快照备份与平滑重载。
-- **多节点 Agent 纳管与统一工作台**：支持 Master 本机 + 多台远端 `xray-agent` 主动出站轮询（节点零入站控制端口），提供月度节点流量限额与 95% 断网自治熔断、全向跨节点静态中转自动编排，以及统一 `/nodes/:id` 7-Tab 节点工作台。
+- **多节点 Agent 纳管与统一工作台**：支持 Master 本机 + 多台远端 `xray-agent` 主动出站轮询（节点零入站控制端口），提供月度节点流量限额与 95% 断网自治熔断、全向跨节点静态中转自动编排、fail-closed `xray-agent` 一键 OTA 自升级、节点/拓扑出站 TCP/TLS RTT 探测，以及统一 `/nodes/:id` 7-Tab 节点工作台。
 - **单端口多出口分流与聚合订阅**：基于 VLESS 16-bit `routeId` 与统一两层路由池实现单端口多落地线路及用户白名单隔离；支持 VLESS / VMess / Trojan / Shadowsocks (含 SS2022) / Hysteria2 等协议与 Base64、Clash / Mihomo、Sing-box 订阅聚合导出。
-- **可观测性与安全基线**：主机网卡与入站代理流量独立统计、零分配 Xray 日志检索、REALITY 域名合规巡检与 Telegram Bot 运维告警；内置 TOTP (2FA)、JWT 版本吊销、带外提件码（Ticket）与 Cloudflare 边缘防探测网关。
+- **可观测性、热备容灾与安全基线**：主机网卡与入站代理流量独立统计、全集群 Xray 原生在线 IP 去重观测与 `IPLimit` 超限告警/可选冷却自动限流、SQLite `VACUUM INTO` 在线热备（一键下载 + 定时推送 Telegram + 只读完整性校验）、零分配 Xray 日志检索、REALITY 域名合规巡检与 Telegram Bot 运维告警；内置 TOTP (2FA)、JWT 版本吊销、带外提件码（Ticket）与 Cloudflare 边缘防探测网关。
 
 > 版本变更记录见 [CHANGELOG.md](CHANGELOG.md)；系统架构与核心设计决策见 [docs/ARCHITECTURE_AND_LOGIC.md](docs/ARCHITECTURE_AND_LOGIC.md)。
 
@@ -77,7 +77,7 @@ sudo bash deploy/install.sh
 | `-log-json` | *(无)* | `false` | 是否以 JSON 格式输出应用日志 |
 | `-service` | `SERVICE_NAME` | `xray` | Xray systemd 服务名（运行期只读） |
 | `-public-url` | `PUBLIC_URL` | `http://127.0.0.1:9000` | 生成订阅链接的面板公网基础 URL |
-| `-panel-version` | `PANEL_VERSION` | 编译期注入版本（`v2.10.0`） | 覆盖面板展示版本号 |
+| `-panel-version` | `PANEL_VERSION` | 编译期注入版本（`v2.11.0`） | 覆盖面板展示版本号 |
 
 ---
 

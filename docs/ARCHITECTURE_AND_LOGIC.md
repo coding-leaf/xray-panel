@@ -1,6 +1,6 @@
 # Xray Decoupled Panel 系统架构与设计决策
 
-> 架构快照基准：`v2.10.0`。源码是唯一权威来源；本文仅沉淀跨模块拓扑全景、关键设计取舍与单点源码不易看出的系统不变量。
+> 架构快照基准：`v2.11.0`。源码是唯一权威来源；本文仅沉淀跨模块拓扑全景、关键设计取舍与单点源码不易看出的系统不变量。
 
 ---
 
@@ -60,7 +60,7 @@ flowchart LR
 ### 2.4 多节点 `xray-agent` SSOT、零断流自愈与断网自治
 - **零入站端口与 Master SSOT**：Agent 主动出站短轮询 `POST /api/agent/sync`（默认 `60s`，离线判定 `180s`），远端服务器无需开放控制入站端口；Master 编译产出的 `cachedNodeSnapshot` 是唯一权威配置源（`ConfigHash` 控 Xray reload，`FullConfigHash` 比对 Agent 实测 `diskConfigHash` 控落盘），**严禁 Agent 本地 Patch `config.json`**。
 - **零断流落盘与运行态自愈**：仅用户变更时，Agent 先校验并原子 `Persist` 完整 `config.json`（不重启 Xray），再基于 `HandlerService.GetInboundUsers`（不支持时降级 `GetSysStats` `Uptime` 重启检测）执行 gRPC 差量收敛，同时跳过 `relay-auto:*@internal` 与 `*@trojan.local` 静态客户端，确保 Xray 或 Agent 独立重启均不丢用户、不误重载。
-- **断网自治与异步指令**：Agent 在 `spoolDir` 维护 `pending_batch.json`（`(node_id, batch_id)` 幂等重传）、`quota_state.json`（按月配额 95% 断网本地硬熔断，直接复用 `domain` 计费公式）与 `sync_state.json`；因 Master `http.Server.WriteTimeout = 60s`，远端日志拉取与 GeoData 更新全部经 `NodeCommand`（`180s` TTL、`202 Accepted` + 前端轮询 + Agent 后台非阻塞执行与即时 `POST /api/agent/commands/:id/result` 上报）。
+- **断网自治与异步指令**：Agent 在 `spoolDir` 维护 `pending_batch.json`（`(node_id, batch_id)` 幂等重传）、`quota_state.json`（按月配额 95% 断网本地硬熔断，直接复用 `domain` 计费公式）与 `sync_state.json`；因 Master `http.Server.WriteTimeout = 60s`，远端日志拉取（`log_tail`）、GeoData 更新（`geodata_update`）、`xray-agent` fail-closed 安全 OTA 升级（`agent_upgrade`，HTTPS + SHA-256 + ELF64 + `-version` 烟测 + 先回报再平滑重启）与出站 TCP/TLS 延迟探测（`probe_rtt`，防云元数据 SSRF）全部经 `NodeCommand` 异步队列非阻塞执行并即时回报；同时心跳 best-effort 上报活跃用户 `onlineUsers`，由 Master 按节点入站归属隔离后聚合并执行 `IPLimit` 告警与可选冷却临时限流（持久化 `users.suspended_until`）。
 
 ### 2.5 带外提件码与 Cloudflare 边缘网关
 - **提件码四维自毁**：6 位 Crockford Base32 高熵码（单用户仅最新 1 个有效），通过 SQLite CAS 先抢占后发、次数归零即异步物理删除、客户端锁屏超时清空内存与 DOM、响应强制 `Cache-Control: no-store`。
@@ -70,7 +70,7 @@ flowchart LR
 
 ## 3. 核心持久化与安全不变量
 
-- **SQLite 读写分离并发模型**：选用纯 Go `glebarez/sqlite`（零 CGO），开启 `WAL` + `busy_timeout=5000`；写连接池锁定 `MaxOpenConns=1` 消除锁竞争，文件型 DB 额外提供 `InitSQLitePool` / `OpenSQLiteReadOnly` 并发只读池（`mode=ro&_pragma=query_only(1)`，`MaxOpenConns=4`）释放 WAL 无锁快照读（`:memory:` 测试路径强守单池）；流量上报与同步经 `batchIncrementTraffic` 按每批 200 条 `CASE` 批量更新，远端上报仅放行归属当前 `nodeID` 启用入站的授权用户；用户流量重置后享有 **6 秒防冲正窗口**（`IsUserRecentlyReset`）丢弃在途采样。
+- **SQLite 读写分离并发模型与在线热备**：选用纯 Go `glebarez/sqlite`（零 CGO），开启 `WAL` + `busy_timeout=5000`；写连接池锁定 `MaxOpenConns=1` 消除锁竞争，文件型 DB 额外提供 `InitSQLitePool` / `OpenSQLiteReadOnly` 并发只读池（`mode=ro&_pragma=query_only(1)`，`MaxOpenConns=4`）释放 WAL 无锁快照读（`:memory:` 测试路径强守单池）；在线热备经 `VACUUM INTO ?` 产出无 WAL 撕裂快照（`0700` 目录/`0600` 文件、`TryLock` 防重入），支持面板下载、定时推送 Telegram 与只读完整性校验（64MB 防 gzip 炸弹 + `PRAGMA integrity_check(1)`）；流量上报与同步经 `batchIncrementTraffic` 按每批 200 条 `CASE` 批量更新，远端上报仅放行归属当前 `nodeID` 启用入站的授权用户；用户流量重置后享有 **6 秒防冲正窗口**（`IsUserRecentlyReset`）丢弃在途采样。
 - **并发防穿透与低功耗约束**：`MonitorService.GetDashboardData`、`SystemdSupervisor.GetStatus` 与 `NodeService.AuthenticateAgent` 采用 `singleflight` 锁外聚合；`ConfigService` 使用 `sync.RWMutex` 且纯远端用户变更跳过无意义的 Master 本机编译；`GeoDataService` 绑定生命周期优雅停机；`cmd/agent` 经轻量 `internal/xrayrpc` 与服务端编译器解耦，稳态心跳对 `QuotaStore` / `SyncState` 做脏检查消除无谓 `fsync`，`ConfigManager` 基于 `(ModTime, Size)` 缓存配置哈希与入站元数据，`/proc/*` 指标扫描维持低/零分配。
 - **权限与认证基线**：面板默认绑定 `127.0.0.1`、默认严格同源 CORS 并全局注入 `CSP` / `X-Frame-Options: DENY` / `nosniff` / `Referrer-Policy`；空库以 CSPRNG 生成 20 位初始密码写入 `0600 initial-password.txt`（改密自删，后端强制 `8..72` 字节）；`AdminUser.TokenVersion` 支持改密/改 2FA 全端即时吊销旧 JWT，`LastTOTPStep` 防止 TOTP 重放，`Setup2FA` 待绑定密钥仅服务端 10 分钟托管；4 项核心路径（`xray_config_path`/`xray_bin_path`/`xray_service_name`/`xray_geodata_dir`）运行期锁定只读（启动期平滑兼容旧 DB 升级并告警迁移），`tg_bot_token` API 脱敏往返，`LogService` 校验相对路径、符号链接与目录白名单，`DefaultRealityProber` 拨号钩子阻断私网 SSRF 与 CRLF，`GetRealClientIP` 仅在 `PANEL_TRUST_CF_HEADER=true` 时优先 `CF-Connecting-IP`；`/api/agent/*` 挂独立 `120-M` 限流与 30s 内存 Token 缓存抗洪泛；`config.json` 按 `xray.service` 属主自动收敛为 `0640 root:<gid>` 或 `0600`（`.bak` 恒为 `0600`）。
 

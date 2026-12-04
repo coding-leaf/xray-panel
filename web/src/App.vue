@@ -506,7 +506,7 @@ const currentViewName = computed(() => {
   return cur ? cur.name : '控制面板'
 })
 
-const fallbackVersion = (import.meta as any).env?.VITE_APP_VERSION || 'v2.10.0'
+const fallbackVersion = (import.meta as any).env?.VITE_APP_VERSION || 'v2.11.0'
 const panelVersion = computed(() => coreStatus.value.panelVersion || fallbackVersion)
 
 const coreStatus = ref<{

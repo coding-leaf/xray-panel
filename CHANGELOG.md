@@ -4,6 +4,23 @@
 
 ---
 
+## v2.11.0 (2026-12) - SQLite 在线热备与定时容灾、全集群在线 IP 观测与 IPLimit 闭环及 Agent OTA/链路测速
+
+- **SQLite 在线热备、定时推送 Telegram 与只读恢复校验 (`internal/domain/backup.go`, `internal/adapter/repository/sqlite_backup.go`, `internal/adapter/telegram/notifier.go`, `internal/service/backup_service.go`, `internal/delivery/cron/backup_sync.go`, `internal/delivery/http/handler_backup.go`, `web/src/views/settings/`)**：
+  - 基于 SQLite 原生 `VACUUM INTO ?` 生成无 WAL 撕裂的一致快照（`0700` 临时目录、`0600` 文件、结束必清理，兼容文件库与 `:memory:`），新增 JWT 保护的 `/api/backup/{status,download,telegram,verify}`（响应 `Cache-Control: no-store`、`TryLock` 并发防重入返 `409`、全量写入审计日志）；
+  - 为 Telegram `BotAdapter` 新增并发安全的 `SendDocument`（浅拷贝 `BotAPI` + 60s 超时客户端 + 50MB 上限 + HTML 转义）与 `BackupSyncJob` 10 分钟周期巡检，按 `backup_tg_enabled` / `backup_tg_interval_hours`（`1..720`）自动推送 `.db.gz` 热备并持久化只读状态键 `backup_last_*`；
+  - 新增上传备份完整性只读校验（支持 `.db`/`.db.gz`、10MB 请求上限 + 64MB 解压防 gzip 炸弹、魔数与 `mode=ro&_pragma=query_only(1)`、`PRAGMA integrity_check(1)` 及 6 核心表统计），并在设置页新增「数据库热备与恢复校验」卡片及一键复制安全停服替换指引（Demo Mock 全量同步）。
+- **全集群在线 IP 观测与 `IPLimit` 超限治理闭环 (`internal/xrayrpc/proto/stats_online.go`, `internal/xrayrpc/grpc_client.go`, `internal/adapter/xray/compiler.go`, `internal/domain/user_online_ip.go`, `internal/agent/`, `internal/service/ip_limit_service.go`, `web/src/views/users/`, `web/src/views/settings/`)**：
+  - 在 `XrayCompiler` 默认开启 `policy.levels["0"].statsUserOnline: true`，零重依赖补齐 Xray 原生 `StatsService.GetStatsOnlineIpList` 线协议（`NotFound` 归空集、跳过 `relay-auto:*`）；远端 Agent 心跳 best-effort 上报 `onlineUsers`（向后兼容旧版 Agent），Master 侧按当前节点启用入站归属严格隔离，拦截越权/伪造邮箱；
+  - 新增多节点去重 `UserOnlineIPTracker`（带 TTL 过期与删节点清理）与 `IPLimitService`：默认仅发送 HTML 转义的 Telegram 超限告警（可配告警冷却防刷屏）；开启可选自动限流后写入独立 `users.suspended_until` 列（不覆写管理员 `enabled`），立即踢出 Master gRPC 并失效远端缓存，15s 独立巡检（无本地 Xray 的纯控制面同样生效）在冷却到期自动恢复，提供 `POST /api/users/:id/unsuspend` 一键解除；
+  - 用户表与详情抽屉实时展示 `N / limit IP` 徽标、可复制活跃 IP 列表、限流冷却倒计时与「解除限流」按钮，设置页新增「IP 并发超限治理策略」卡片（Demo Mock 使用 RFC 5737 网段全量同步）。
+- **远端 `xray-agent` OTA 安全自升级与节点/拓扑出站 TCP/TLS RTT 探测 (`internal/agent/self_updater.go`, `internal/agent/rtt_prober.go`, `internal/service/node_command_service.go`, `internal/delivery/http/handler_node.go`, `web/src/views/nodes/`, `web/src/views/topology/`)**：
+  - 扩展 `agent_upgrade` 异步命令与纯标准库 `SelfUpdater`：强制 HTTPS（含重定向）、fail-closed SHA-256（`expectedSha256` 或 `checksums.txt`）、64MB 上限、同目录临时文件、ELF64+架构校验、`-version` 5s 烟测、`.bak` 原子替换与失败回滚，严守**先回报 Master 成功回执再延迟 1s 触发 `SIGTERM` 平滑重启**；
+  - 新增共享零依赖 `RTTProber`（拦截 `169.254.0.0/16`、`fd00:ec2::254`、`fe80::/10`、`0.0.0.0/8`、`::/128` 云元数据/未指定地址，并发 4、单目标 5s、最多 32 条），挂载 `POST /api/admin/nodes/:id/agent-upgrade`（含审计）、`GET /api/admin/nodes/:id/outbound-rtt` 与 `POST /api/admin/nodes/:id/probe-rtt`（Master `id=0` 同步直探，远端节点异步入队并缓存，删节点同步清理）；
+  - 节点工作台概览接入 Agent OTA 升级与出站 RTT 测速卡片，拓扑页顶栏新增「测速」按钮并在出站卡片展示分色 TCP/TLS 延迟胶囊（`go.mod` 零新增第三方依赖，`cmd/agent` 维持极薄隔离，Demo Mock 全量同步）。
+
+---
+
 ## v2.10.0 (2026-12) - 安全纵深加固、全栈包体瘦身、并发与 Agent 低功耗优化及前后端巨石模块化拆解
 
 - **安全基线纵深加固与生产缺陷修复 (`internal/config`, `internal/service`, `internal/adapter`, `internal/delivery/http`, `web/src/views/settings/`)**：

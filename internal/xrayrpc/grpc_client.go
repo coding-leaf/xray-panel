@@ -382,11 +382,14 @@ func isOnlineStatNotFoundError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if status.Code(err) == codes.NotFound {
+	code := status.Code(err)
+	if code == codes.NotFound || code == codes.Unimplemented {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") || strings.Contains(msg, "not exist")
+	return strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "not exist") ||
+		strings.Contains(msg, "unknown method")
 }
 
 // GetUserOnlineIPs queries Xray StatsService.GetStatsOnlineIpList for one user email.

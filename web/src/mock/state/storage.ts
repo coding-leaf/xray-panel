@@ -1,7 +1,7 @@
 import { DEFAULT_RAW_STATE } from './seed'
 import type { MockNodeCommandRecord, MockState } from './types'
 
-const STORAGE_KEY = 'xray_panel_demo_state_v3'
+const STORAGE_KEY = 'xray_panel_demo_state_v4'
 
 export const mockNodeCommands = new Map<string, MockNodeCommandRecord>()
 
@@ -16,6 +16,9 @@ export function loadMockState(): MockState {
     }
     if (localStorage.getItem('xray_panel_demo_state_v2')) {
       localStorage.removeItem('xray_panel_demo_state_v2')
+    }
+    if (localStorage.getItem('xray_panel_demo_state_v3')) {
+      localStorage.removeItem('xray_panel_demo_state_v3')
     }
 
     const raw = localStorage.getItem(STORAGE_KEY)

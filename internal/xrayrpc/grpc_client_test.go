@@ -257,3 +257,15 @@ func TestGRPCClient_GetAndQueryUsersOnlineIPs(t *testing.T) {
 		t.Fatalf("unexpected batch online IPs: %+v", batch)
 	}
 }
+
+func TestIsOnlineStatNotFoundError_ToleratesUnimplemented(t *testing.T) {
+	if !isOnlineStatNotFoundError(status.Error(codes.Unimplemented, "unknown method GetStatsOnlineIpList")) {
+		t.Fatal("expected gRPC Unimplemented to be treated as graceful empty online stat")
+	}
+	if !isOnlineStatNotFoundError(status.Error(codes.NotFound, "stat not found")) {
+		t.Fatal("expected gRPC NotFound to be treated as graceful empty online stat")
+	}
+	if isOnlineStatNotFoundError(status.Error(codes.Unavailable, "connection refused")) {
+		t.Fatal("expected gRPC Unavailable to remain an error")
+	}
+}

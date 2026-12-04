@@ -47,7 +47,7 @@
   ".trellis/spec/backend/ops-and-deploy.md": {
     "specHash": "2a3a007cdfa8579896d1469a7980e0f8",
     "files": {
-      ".github/workflows/release.yml": "0fd98b82d9b38b23fa30de888ad6c98c",
+      ".github/workflows/release.yml": "b6c1f514971ac5d21d7071721ab6b600",
       "deploy/cloudflare-pages/portal/index.html": "a2bb7d6299b0a3e1d8bae3f0dce1ad5a",
       "deploy/cloudflare-worker-sub-proxy.js": "8084c4327a087781eba8318c6a119edb",
       "deploy/install-agent.sh": "aaae3762bfdddbd55e46905160001b73",

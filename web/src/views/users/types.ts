@@ -17,6 +17,9 @@ export interface UserItem {
   isOnline?: boolean
   upSpeed?: number
   downSpeed?: number
+  onlineIpCount?: number
+  onlineIps?: string[]
+  suspendedUntil?: number
   [key: string]: any
 }
 

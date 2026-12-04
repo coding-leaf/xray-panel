@@ -38,7 +38,7 @@ ignore:
   - `ListOutbounds` 须完整保留 `sendThrough`/`targetStrategy`/`mux`；`SaveOutbound` 区分省略 `Mux`（保留旧值）与显式 `"{}"`/`"null"`/`enabled:false`（`cleanMux` 清空）；VLESS+Vision 启用时编译期自动抑制互斥的 `mux`。
 - **配置真实性与探测防 SSRF**：REALITY 严禁假域名兜底或 `dest ↔ serverNames` 互推，缺必填项直接返错；`DefaultRealityProber` 入口过滤控制字符/空白防 CRLF 注入，默认（`!AllowPrivate`）通过 `net.Dialer.Control` 阻断回环、私网、链路本地与 CGNAT（`100.64.0.0/10`）等非公网 IP，且 ALPN 协商为 `h2` 时必须走原生 `http2.Transport` 禁发 HTTP/1.1 明文；SS2022 多用户仅允许 `aes-128/256-gcm`（禁 `chacha20`）；`ListInbounds` 对纯 UDP 协议跳过 TCP Dial 复用核心状态。
 - **路由两层单一事实源**：`XrayCompiler` 仅生成 `Layer 1`（`api`）+ `Layer 2`（用户统一规则池，按原序编译，绝不硬编码业务阻断，且静默丢弃无匹配条件的规则）；`ensureSubRouteRules` 负责同步新增/变更及清理已删/改号的僵尸纯兜底规则（`NodeService.getOrBuildSnapshot`、Raw 预览与 Routing UI 必须共用同一 `normalizeNodeRouting` 管道）。
-- **隐式默认值与校验后缀**：`CompileRemoteNodeFull` 硬编码远端 `remoteAPIPort = 8080`（`cmd/agent` 必须匹配默认 `--xray-grpc 127.0.0.1:8080`）；缺省自动补入 `direct`/`block` 出站；`xray run -test` 临时配置文件**必须带 `.json` 扩展名**。
+- **隐式默认值与校验后缀**：`newBaseXrayConfig` 为 Master 与远端节点统一启用 `policy.levels["0"].statsUserOnline: true`（支撑 `GetStatsOnlineIpList`）；`CompileRemoteNodeFull` 硬编码远端 `remoteAPIPort = 8080`（`cmd/agent` 必须匹配默认 `--xray-grpc 127.0.0.1:8080`）；缺省自动补入 `direct`/`block` 出站；`xray run -test` 临时配置文件**必须带 `.json` 扩展名**。
 
 ---
 

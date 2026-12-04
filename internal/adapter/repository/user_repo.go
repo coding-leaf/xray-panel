@@ -15,9 +15,10 @@ type GORMUserRepository struct {
 }
 
 var (
-	_ domain.UserRepository         = (*GORMUserRepository)(nil)
-	_ domain.UserQueryRepository    = (*GORMUserRepository)(nil)
-	_ domain.TrafficBatchRepository = (*GORMUserRepository)(nil)
+	_ domain.UserRepository           = (*GORMUserRepository)(nil)
+	_ domain.UserQueryRepository      = (*GORMUserRepository)(nil)
+	_ domain.UserSuspensionRepository = (*GORMUserRepository)(nil)
+	_ domain.TrafficBatchRepository   = (*GORMUserRepository)(nil)
 )
 
 func NewUserRepository(db *gorm.DB) *GORMUserRepository {
@@ -91,6 +92,23 @@ func (r *GORMUserRepository) UpdateFields(ctx context.Context, id uint, values m
 	return r.db.WithContext(ctx).Model(&domain.User{}).Where("id = ?", id).Updates(values).Error
 }
 
+// UpdateSuspendedUntil updates only suspended_until (and updated_at) without touching traffic counters or enabled.
+func (r *GORMUserRepository) UpdateSuspendedUntil(ctx context.Context, id uint, suspendedUntil int64) error {
+	res := r.db.WithContext(ctx).Model(&domain.User{}).
+		Where("id = ?", id).
+		Updates(map[string]interface{}{
+			"suspended_until": suspendedUntil,
+			"updated_at":      time.Now(),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func (r *GORMUserRepository) ListByInboundTag(ctx context.Context, tag string) ([]domain.User, error) {
 	var candidates []domain.User
 	err := r.reader().WithContext(ctx).Where("inbound_tag = ? OR inbound_tags LIKE ?", tag, "%"+tag+"%").Find(&candidates).Error
@@ -122,8 +140,8 @@ func (r *GORMUserRepository) GetDashboardStats(ctx context.Context, nowUnixMilli
 		Model(&domain.User{}).
 		Select(
 			"COUNT(*) AS total_users, "+
-				"COALESCE(SUM(CASE WHEN enabled = 1 AND (total_bytes <= 0 OR (up_bytes + down_bytes) < total_bytes) AND (expire_time <= 0 OR expire_time > ?) THEN 1 ELSE 0 END), 0) AS active_users",
-			nowUnixMilli,
+				"COALESCE(SUM(CASE WHEN enabled = 1 AND (total_bytes <= 0 OR (up_bytes + down_bytes) < total_bytes) AND (expire_time <= 0 OR expire_time > ?) AND (suspended_until <= 0 OR suspended_until <= ?) THEN 1 ELSE 0 END), 0) AS active_users",
+			nowUnixMilli, nowUnixMilli,
 		).
 		Scan(&row).Error
 	if err != nil {

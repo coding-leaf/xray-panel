@@ -14,9 +14,10 @@ import (
 )
 
 type UserHandler struct {
-	userSvc  *service.UserService
-	subSvc   *service.SubService
-	auditSvc *service.AuditLogService
+	userSvc    *service.UserService
+	subSvc     *service.SubService
+	auditSvc   *service.AuditLogService
+	ipLimitSvc *service.IPLimitService
 }
 
 func NewUserHandler(userSvc *service.UserService, subSvc *service.SubService, auditSvc ...*service.AuditLogService) *UserHandler {
@@ -27,6 +28,12 @@ func NewUserHandler(userSvc *service.UserService, subSvc *service.SubService, au
 	if len(auditSvc) > 0 {
 		h.auditSvc = auditSvc[0]
 	}
+	return h
+}
+
+// WithIPLimitService 链式注入 IPLimitService 以丰富 /users/speeds 的在线 IP 与临时限流视图
+func (h *UserHandler) WithIPLimitService(ipLimitSvc *service.IPLimitService) *UserHandler {
+	h.ipLimitSvc = ipLimitSvc
 	return h
 }
 
@@ -302,8 +309,38 @@ func (h *UserHandler) BatchDelete(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("成功删除 %d 位用户", len(req.IDs))})
 }
 
-// GetSpeeds 纯内存瞬时速率与在线状态查询接口（0 数据库 I/O，微秒级响应）
+// Unsuspend 手动解除用户 IP 超限临时限流，立即恢复访问并失效远端缓存
+func (h *UserHandler) Unsuspend(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.Atoi(idStr)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+
+	user, err := h.userSvc.UnsuspendUser(c.Request.Context(), uint(id))
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
+			return
+		}
+		writeInternalError(c, "failed to unsuspend user", err)
+		return
+	}
+
+	h.auditSvc.RecordFromGin(c, domain.ActionIPLimitUnsuspend, user.Email, fmt.Sprintf("手动解除用户 %s 的 IP 超限临时限流", user.Email), "SUCCESS")
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "已解除临时限流并恢复访问",
+		"user":    user,
+	})
+}
+
+// GetSpeeds 纯内存瞬时速率、在线 IP 与临时限流状态查询接口
 func (h *UserHandler) GetSpeeds(c *gin.Context) {
 	speeds := domain.GetAllUserRuntimeSpeeds()
+	if h.ipLimitSvc != nil {
+		speeds = h.ipLimitSvc.EnrichUserSpeeds(c.Request.Context(), speeds)
+	}
 	c.JSON(http.StatusOK, speeds)
 }

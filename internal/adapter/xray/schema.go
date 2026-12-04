@@ -39,6 +39,7 @@ type XrayPolicyConfig struct {
 type XrayPolicyLevel struct {
 	StatsUserUplink   bool `json:"statsUserUplink,omitempty"`
 	StatsUserDownlink bool `json:"statsUserDownlink,omitempty"`
+	StatsUserOnline   bool `json:"statsUserOnline,omitempty"`
 }
 
 type XrayPolicySystem struct {

@@ -91,6 +91,7 @@ func newBaseXrayConfig(logLevel string) *XrayConfigFile {
 				"0": {
 					StatsUserUplink:   true,
 					StatsUserDownlink: true,
+					StatsUserOnline:   true,
 				},
 			},
 			System: &XrayPolicySystem{

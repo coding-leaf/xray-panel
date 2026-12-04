@@ -139,10 +139,19 @@ func (s *SettingService) GetAllSettings(ctx context.Context) (map[string]string,
 	if v, ok := settings[domain.SettingBackupTGIntervalHours]; !ok || strings.TrimSpace(v) == "" {
 		settings[domain.SettingBackupTGIntervalHours] = strconv.Itoa(domain.BackupDefaultIntervalHours)
 	}
+	if v, ok := settings[domain.SettingIPLimitAutoSuspend]; !ok || strings.TrimSpace(v) == "" {
+		settings[domain.SettingIPLimitAutoSuspend] = "false"
+	}
+	if v, ok := settings[domain.SettingIPLimitSuspendMinutes]; !ok || strings.TrimSpace(v) == "" {
+		settings[domain.SettingIPLimitSuspendMinutes] = strconv.Itoa(domain.IPLimitDefaultSuspendMinutes)
+	}
+	if v, ok := settings[domain.SettingIPLimitAlertCooldownMinutes]; !ok || strings.TrimSpace(v) == "" {
+		settings[domain.SettingIPLimitAlertCooldownMinutes] = strconv.Itoa(domain.IPLimitDefaultAlertCooldownMinutes)
+	}
 	return settings, nil
 }
 
-func normalizeBackupTGEnabled(raw interface{}) (string, error) {
+func normalizeBoolSetting(key string, raw interface{}) (string, error) {
 	switch v := raw.(type) {
 	case bool:
 		if v {
@@ -154,45 +163,45 @@ func normalizeBackupTGEnabled(raw interface{}) (string, error) {
 		if lower == "true" || lower == "false" {
 			return lower, nil
 		}
-		return "", fmt.Errorf("%w: %s must be \"true\" or \"false\"", domain.ErrInvalidInput, domain.SettingBackupTGEnabled)
+		return "", fmt.Errorf("%w: %s must be \"true\" or \"false\"", domain.ErrInvalidInput, key)
 	default:
 		lower := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", raw)))
 		if lower == "true" || lower == "false" {
 			return lower, nil
 		}
-		return "", fmt.Errorf("%w: %s must be \"true\" or \"false\"", domain.ErrInvalidInput, domain.SettingBackupTGEnabled)
+		return "", fmt.Errorf("%w: %s must be \"true\" or \"false\"", domain.ErrInvalidInput, key)
 	}
 }
 
-func normalizeBackupTGIntervalHours(raw interface{}) (string, error) {
-	var hours int
+func normalizeIntRangeSetting(key string, raw interface{}, minVal, maxVal int) (string, error) {
+	var parsedVal int
 	switch v := raw.(type) {
 	case int:
-		hours = v
+		parsedVal = v
 	case int64:
-		hours = int(v)
+		parsedVal = int(v)
 	case float64:
 		if v != float64(int(v)) {
-			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, domain.SettingBackupTGIntervalHours, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, key, minVal, maxVal)
 		}
-		hours = int(v)
+		parsedVal = int(v)
 	case string:
 		parsed, err := strconv.Atoi(strings.TrimSpace(v))
 		if err != nil {
-			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, domain.SettingBackupTGIntervalHours, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, key, minVal, maxVal)
 		}
-		hours = parsed
+		parsedVal = parsed
 	default:
 		parsed, err := strconv.Atoi(strings.TrimSpace(fmt.Sprintf("%v", raw)))
 		if err != nil {
-			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, domain.SettingBackupTGIntervalHours, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+			return "", fmt.Errorf("%w: %s must be an integer between %d and %d", domain.ErrInvalidInput, key, minVal, maxVal)
 		}
-		hours = parsed
+		parsedVal = parsed
 	}
-	if hours < domain.BackupMinIntervalHours || hours > domain.BackupMaxIntervalHours {
-		return "", fmt.Errorf("%w: %s must be between %d and %d", domain.ErrInvalidInput, domain.SettingBackupTGIntervalHours, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+	if parsedVal < minVal || parsedVal > maxVal {
+		return "", fmt.Errorf("%w: %s must be between %d and %d", domain.ErrInvalidInput, key, minVal, maxVal)
 	}
-	return strconv.Itoa(hours), nil
+	return strconv.Itoa(parsedVal), nil
 }
 
 func (s *SettingService) UpdateSettings(ctx context.Context, body map[string]interface{}, clientIP string) error {
@@ -208,13 +217,25 @@ func (s *SettingService) UpdateSettings(ctx context.Context, body map[string]int
 		}
 		switch k {
 		case domain.SettingBackupTGEnabled:
-			normVal, err := normalizeBackupTGEnabled(v)
+			normVal, err := normalizeBoolSetting(k, v)
 			if err != nil {
 				return err
 			}
 			normalized[k] = normVal
 		case domain.SettingBackupTGIntervalHours:
-			normVal, err := normalizeBackupTGIntervalHours(v)
+			normVal, err := normalizeIntRangeSetting(k, v, domain.BackupMinIntervalHours, domain.BackupMaxIntervalHours)
+			if err != nil {
+				return err
+			}
+			normalized[k] = normVal
+		case domain.SettingIPLimitAutoSuspend:
+			normVal, err := normalizeBoolSetting(k, v)
+			if err != nil {
+				return err
+			}
+			normalized[k] = normVal
+		case domain.SettingIPLimitSuspendMinutes, domain.SettingIPLimitAlertCooldownMinutes:
+			normVal, err := normalizeIntRangeSetting(k, v, domain.IPLimitMinMinutes, domain.IPLimitMaxMinutes)
 			if err != nil {
 				return err
 			}

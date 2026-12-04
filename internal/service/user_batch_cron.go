@@ -26,6 +26,9 @@ func (s *UserService) DeleteUser(ctx context.Context, id uint) error {
 	}
 
 	domain.RemoveUserRuntimeSpeed(oldSnapshot.Email)
+	if s.onlineIPs != nil {
+		s.onlineIPs.RemoveUser(oldSnapshot.Email)
+	}
 	s.cleanupUserOrphans(ctx, oldSnapshot)
 	s.invalidateNodeCache()
 	return nil
@@ -245,6 +248,9 @@ func (s *UserService) BatchDelete(ctx context.Context, ids []uint) error {
 
 		for _, snap := range deletedSnapshots {
 			domain.RemoveUserRuntimeSpeed(snap.Email)
+			if s.onlineIPs != nil {
+				s.onlineIPs.RemoveUser(snap.Email)
+			}
 			s.cleanupUserOrphans(ctx, snap)
 		}
 		s.invalidateNodeCache()

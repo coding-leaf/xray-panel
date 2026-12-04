@@ -29,6 +29,9 @@ export function useSystemSettings() {
     tg_admin_chat_id: '',
     backup_tg_enabled: false,
     backup_tg_interval_hours: 24,
+    ip_limit_auto_suspend: false,
+    ip_limit_suspend_minutes: 10,
+    ip_limit_alert_cooldown_minutes: 30,
     sub_show_info_nodes: true,
     sub_custom_announcement: '',
     sub_node_name_template: '{remark}',
@@ -90,6 +93,26 @@ export function useSystemSettings() {
               ? parsedHours
               : 24
         }
+        if (res.ip_limit_auto_suspend !== undefined) {
+          settings.value.ip_limit_auto_suspend =
+            res.ip_limit_auto_suspend === true ||
+            res.ip_limit_auto_suspend === 'true' ||
+            res.ip_limit_auto_suspend === '1'
+        }
+        if (res.ip_limit_suspend_minutes !== undefined) {
+          const parsedSuspend = Number(res.ip_limit_suspend_minutes)
+          settings.value.ip_limit_suspend_minutes =
+            Number.isInteger(parsedSuspend) && parsedSuspend >= 1 && parsedSuspend <= 1440
+              ? parsedSuspend
+              : 10
+        }
+        if (res.ip_limit_alert_cooldown_minutes !== undefined) {
+          const parsedCooldown = Number(res.ip_limit_alert_cooldown_minutes)
+          settings.value.ip_limit_alert_cooldown_minutes =
+            Number.isInteger(parsedCooldown) && parsedCooldown >= 1 && parsedCooldown <= 1440
+              ? parsedCooldown
+              : 30
+        }
       }
       if (!settings.value.public_url || settings.value.public_url.includes('127.0.0.1')) {
         settings.value.public_url = `${window.location.protocol}//${window.location.host}`
@@ -106,6 +129,24 @@ export function useSystemSettings() {
       toast.error('定时备份周期须为 1~720 之间的整数小时')
       return
     }
+    const parsedSuspendMinutes = Number(settings.value.ip_limit_suspend_minutes)
+    if (
+      !Number.isInteger(parsedSuspendMinutes) ||
+      parsedSuspendMinutes < 1 ||
+      parsedSuspendMinutes > 1440
+    ) {
+      toast.error('临时限流冷却时长须为 1~1440 之间的整数分钟')
+      return
+    }
+    const parsedCooldownMinutes = Number(settings.value.ip_limit_alert_cooldown_minutes)
+    if (
+      !Number.isInteger(parsedCooldownMinutes) ||
+      parsedCooldownMinutes < 1 ||
+      parsedCooldownMinutes > 1440
+    ) {
+      toast.error('超限告警冷却时长须为 1~1440 之间的整数分钟')
+      return
+    }
     saving.value = true
     try {
       const payload: Record<string, any> = Object.fromEntries(
@@ -113,6 +154,9 @@ export function useSystemSettings() {
       )
       payload.backup_tg_enabled = settings.value.backup_tg_enabled ? 'true' : 'false'
       payload.backup_tg_interval_hours = String(parsedHours)
+      payload.ip_limit_auto_suspend = settings.value.ip_limit_auto_suspend ? 'true' : 'false'
+      payload.ip_limit_suspend_minutes = String(parsedSuspendMinutes)
+      payload.ip_limit_alert_cooldown_minutes = String(parsedCooldownMinutes)
       await api.post('/settings', payload)
       toast.success('系统与解耦设置已保存并生效')
       await fetchSettings()

@@ -438,6 +438,102 @@ func (s *AlertService) NotifyNodeStateChange(ctx context.Context, node *domain.N
 	}
 }
 
+type ipLimitDirectNotifier interface {
+	SendIPLimitAlert(ctx context.Context, alert domain.IPLimitAlert) error
+	SendIPLimitRecovered(ctx context.Context, email string) error
+}
+
+// NotifyIPLimitViolation sends a Telegram alert when a user exceeds their IPLimit,
+// guarded by a per-user debounce cooldown to prevent notification floods.
+func (s *AlertService) NotifyIPLimitViolation(ctx context.Context, alert domain.IPLimitAlert, cooldown time.Duration) error {
+	if s == nil || s.notifier == nil {
+		return nil
+	}
+	if cooldown <= 0 {
+		cooldown = time.Duration(domain.IPLimitDefaultAlertCooldownMinutes) * time.Minute
+	}
+
+	cacheKey := fmt.Sprintf("ip_limit_alert:%s", alert.Email)
+	if _, found := s.cache.Get(cacheKey); found {
+		return nil
+	}
+
+	var err error
+	if direct, ok := s.notifier.(ipLimitDirectNotifier); ok {
+		err = direct.SendIPLimitAlert(ctx, alert)
+	} else {
+		title := "⚠️ <b>用户并发 IP 超限告警</b>"
+		actionText := "仅告警（未自动限流）"
+		if alert.AutoSuspended {
+			title = "🚫 <b>用户并发 IP 超限 · 已临时限流</b>"
+			actionText = fmt.Sprintf("已临时限流 %d 分钟（到期自动恢复）", alert.SuspendMinutes)
+		}
+		escapedIPs := make([]string, 0, len(alert.OnlineIPs))
+		for i, ip := range alert.OnlineIPs {
+			if i >= 10 {
+				escapedIPs = append(escapedIPs, fmt.Sprintf("... 等共 %d 个 IP", alert.OnlineIPCount))
+				break
+			}
+			escapedIPs = append(escapedIPs, html.EscapeString(ip))
+		}
+		ipList := "-"
+		if len(escapedIPs) > 0 {
+			ipList = strings.Join(escapedIPs, ", ")
+		}
+		text := fmt.Sprintf(
+			"%s\n\n"+
+				"👤 <b>用户:</b> <code>%s</code>\n"+
+				"🌐 <b>在线 IP 数:</b> %d / 上限 %d\n"+
+				"📡 <b>活跃 IP:</b> <code>%s</code>\n"+
+				"🛡️ <b>处置动作:</b> %s",
+			title,
+			html.EscapeString(alert.Email),
+			alert.OnlineIPCount,
+			alert.IPLimit,
+			ipList,
+			html.EscapeString(actionText),
+		)
+		err = s.notifier.SendMessage(ctx, text)
+	}
+	if err != nil {
+		logger.FromContext(ctx).Warn("Send IP limit violation alert failed",
+			slog.String("email", alert.Email),
+			slog.String("error", err.Error()),
+		)
+		return err
+	}
+
+	s.cache.Set(cacheKey, true, cooldown)
+	return nil
+}
+
+// NotifyIPLimitRecovered sends a concise HTML-escaped recovery notice when a temporary IP suspension expires.
+func (s *AlertService) NotifyIPLimitRecovered(ctx context.Context, email string) error {
+	if s == nil || s.notifier == nil {
+		return nil
+	}
+	var err error
+	if direct, ok := s.notifier.(ipLimitDirectNotifier); ok {
+		err = direct.SendIPLimitRecovered(ctx, email)
+	} else {
+		text := fmt.Sprintf(
+			"🟢 <b>用户 IP 限流冷却已结束</b>\n\n"+
+				"👤 <b>用户:</b> <code>%s</code>\n"+
+				"✅ <b>状态:</b> 已自动恢复节点访问权限",
+			html.EscapeString(email),
+		)
+		err = s.notifier.SendMessage(ctx, text)
+	}
+	if err != nil {
+		logger.FromContext(ctx).Warn("Send IP limit recovery notification failed",
+			slog.String("email", email),
+			slog.String("error", err.Error()),
+		)
+		return err
+	}
+	return nil
+}
+
 func parseCertFile(certPath string) (*certInfo, error) {
 	data, err := os.ReadFile(certPath)
 	if err != nil {

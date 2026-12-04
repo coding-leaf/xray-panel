@@ -13,6 +13,12 @@ const (
 	CommandStatusFailed    = "failed"
 )
 
+// UserOnlineIPs carries deduplicated active source IPs observed for a user on this agent node.
+type UserOnlineIPs struct {
+	Email string   `json:"email"`
+	IPs   []string `json:"ips"`
+}
+
 // SyncRequest is the locked HTTP JSON payload sent by cmd/agent to POST /api/agent/sync.
 type SyncRequest struct {
 	ConfigHash     string          `json:"configHash"`
@@ -24,6 +30,7 @@ type SyncRequest struct {
 	HostMetrics    *HostMetrics    `json:"hostMetrics,omitempty"`
 	TrafficBatch   *TrafficBatch   `json:"trafficBatch,omitempty"`
 	CommandResults []CommandResult `json:"commandResults,omitempty"`
+	OnlineUsers    []UserOnlineIPs `json:"onlineUsers,omitempty"`
 }
 
 // HostMetrics carries host CPU, memory, and primary NIC byte deltas.

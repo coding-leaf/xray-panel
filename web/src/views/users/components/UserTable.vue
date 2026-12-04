@@ -61,7 +61,7 @@
 
       <div class="rounded-lg border border-border bg-card p-3 space-y-1">
         <div class="flex items-center justify-between text-muted-foreground text-[11px]">
-          <span>临期/超额/停用</span>
+          <span>到期/超额/停用/限流</span>
           <AlertCircle class="w-3.5 h-3.5 text-amber-400" />
         </div>
         <div class="text-base font-bold font-mono text-amber-400">
@@ -91,6 +91,7 @@
         >
           <option value="all">全部状态</option>
           <option value="online">在线传输</option>
+          <option value="suspended">限流冷却中</option>
           <option value="enabled">已启用</option>
           <option value="disabled">已停用</option>
           <option value="expired">已到期</option>
@@ -359,26 +360,16 @@
               </div>
             </TableCell>
 
-            <!-- Status & Live Speeds -->
+            <!-- Status, Online IPs & Live Speeds -->
             <TableCell>
-              <div class="space-y-1">
-                <div class="flex items-center gap-1.5">
-                  <Badge :variant="getUserBadgeVariant(row.user)" :dot="true" class="text-[10px]">
-                    {{ getUserStatusText(row.user) }}
-                  </Badge>
-                </div>
-                <!-- Real-time transfer speed -->
-                <div
-                  v-if="
-                    getUserSpeed(row.user).isOnline &&
-                    (getUserSpeed(row.user).upSpeed > 0 || getUserSpeed(row.user).downSpeed > 0)
-                  "
-                  class="text-[10px] font-mono text-cyan-400 flex items-center gap-1"
-                >
-                  <span>↑{{ formatBytes(getUserSpeed(row.user).upSpeed) }}/s</span>
-                  <span>↓{{ formatBytes(getUserSpeed(row.user).downSpeed) }}/s</span>
-                </div>
-              </div>
+              <UserLiveStatusCell
+                :user="row.user"
+                :speed="getUserSpeed(row.user)"
+                :status-variant="getUserBadgeVariant(row.user)"
+                :status-text="getUserStatusText(row.user)"
+                :unsuspending="unsuspendingUserId === row.user.id"
+                @unsuspend="emit('unsuspend', $event)"
+              />
             </TableCell>
 
             <!-- Quick Action Buttons -->
@@ -528,20 +519,16 @@
             </div>
           </div>
 
-          <div class="flex flex-col items-end gap-1 shrink-0">
-            <Badge :variant="getUserBadgeVariant(row.user)" :dot="true" class="text-[10px]">
-              {{ getUserStatusText(row.user) }}
-            </Badge>
-            <div
-              v-if="
-                getUserSpeed(row.user).isOnline &&
-                (getUserSpeed(row.user).upSpeed > 0 || getUserSpeed(row.user).downSpeed > 0)
-              "
-              class="text-[10px] font-mono text-cyan-400 flex items-center gap-1"
-            >
-              <span>↑{{ formatBytes(getUserSpeed(row.user).upSpeed) }}/s</span>
-              <span>↓{{ formatBytes(getUserSpeed(row.user).downSpeed) }}/s</span>
-            </div>
+          <div class="shrink-0">
+            <UserLiveStatusCell
+              :user="row.user"
+              :speed="getUserSpeed(row.user)"
+              :status-variant="getUserBadgeVariant(row.user)"
+              :status-text="getUserStatusText(row.user)"
+              :unsuspending="unsuspendingUserId === row.user.id"
+              align="right"
+              @unsuspend="emit('unsuspend', $event)"
+            />
           </div>
         </div>
 
@@ -731,6 +718,7 @@ import TableRow from '../../../components/ui/TableRow.vue'
 import TableCell from '../../../components/ui/TableCell.vue'
 import Button from '../../../components/ui/Button.vue'
 import Badge from '../../../components/ui/Badge.vue'
+import UserLiveStatusCell from './UserLiveStatusCell.vue'
 
 interface Props {
   users: UserItem[]
@@ -741,6 +729,7 @@ interface Props {
   inboundMetaMap?: Map<string, ParsedInboundMeta>
   userSpeeds?: Record<string, UserSpeedState>
   currentInspectorUserId?: number | null
+  unsuspendingUserId?: number | null
   onlineUsersCount: number
   enabledUsersCount: number
   attentionUsersCount: number
@@ -771,6 +760,7 @@ const emit = defineEmits<{
   (e: 'share', user: UserItem): void
   (e: 'history', user: UserItem): void
   (e: 'delete', id: number): void
+  (e: 'unsuspend', id: number): void
   (e: 'batch-renew', days: number): void
   (e: 'batch-reset-traffic'): void
   (e: 'batch-set-status', enabled: boolean): void
@@ -805,10 +795,16 @@ const userDisplayRows = computed(() => {
 const getUserSpeed = (user: UserItem): UserSpeedState => {
   const live = props.userSpeeds?.[user.email]
   if (live) return live
+  const onlineIps = Array.isArray(user.onlineIps) ? user.onlineIps : []
+  const onlineIpCount =
+    typeof user.onlineIpCount === 'number' ? user.onlineIpCount : onlineIps.length
   return {
     upSpeed: user.upSpeed || 0,
     downSpeed: user.downSpeed || 0,
-    isOnline: Boolean(user.isOnline),
+    isOnline: Boolean(user.isOnline || onlineIpCount > 0),
+    onlineIpCount,
+    onlineIps,
+    suspendedUntil: Number(user.suspendedUntil) || 0,
   }
 }
 

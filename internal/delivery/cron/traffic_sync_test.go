@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -798,4 +799,46 @@ func TestTrafficSyncJob_InactiveUserIgnorableRemoveErrorsDoNotSpamWarn(t *testin
 			t.Fatalf("expected 1 WARN log for genuine grpc unavailable error, got %d: %+v", warnCount, records)
 		}
 	})
+}
+
+type stubIPLimitEvaluator struct {
+	calls atomic.Int32
+}
+
+func (s *stubIPLimitEvaluator) Evaluate(ctx context.Context) error {
+	s.calls.Add(1)
+	return nil
+}
+
+func TestTrafficSyncJob_IPLimitEvaluatorRunsWithoutXrayManager(t *testing.T) {
+	eval := &stubIPLimitEvaluator{}
+	// Pure-control Master: xrayManager == nil!
+	job := deliveryCron.NewTrafficSyncJob(nil, nil, nil, nil, nil, nil, nil, 5*time.Second).
+		WithIPLimitEvaluator(eval, 15*time.Millisecond)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- job.Start(ctx)
+	}()
+
+	deadline := time.After(1 * time.Second)
+	for eval.calls.Load() < 2 {
+		select {
+		case <-deadline:
+			cancel()
+			t.Fatalf("expected IPLimitEvaluator to run independently when xrayManager is nil, got %d calls", eval.calls.Load())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected clean shutdown, got %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("TrafficSyncJob did not shut down cleanly after ctx cancel")
+	}
 }

@@ -1830,3 +1830,117 @@ func TestRunner_SteadyStateZeroDiskWritesAndAckThrottling(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+type fakeOnlineIPCollector struct {
+	mu           sync.Mutex
+	lastEmails   []string
+	result       []UserOnlineIPs
+	err          error
+}
+
+func (f *fakeOnlineIPCollector) CollectOnlineIPs(ctx context.Context, emails []string) ([]UserOnlineIPs, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastEmails = append([]string(nil), emails...)
+	return f.result, f.err
+}
+
+func TestRunner_ReportsOnlineUsersAndSkipsRelayAutoBestEffort(t *testing.T) {
+	var mu sync.Mutex
+	var captured []SyncRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req SyncRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		captured = append(captured, req)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(SyncResponse{
+			OK:              true,
+			DesiredState:    DesiredStateActive,
+			SyncIntervalSec: 30,
+			ConfigHash:      "cfg-1",
+			UsersHash:       "usr-1",
+			ConfigUnchanged: true,
+			UsersUnchanged:  false,
+			Users: []RemoteUser{
+				{InboundTag: "vless-1", Protocol: "vless", Email: "alice@example.com", UUID: "u1"},
+				{InboundTag: "vless-1", Protocol: "vless", Email: "relay-auto:out1@internal", UUID: "u2"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	client, _ := NewClient(srv.URL, "test-token", srv.Client())
+	spool, _ := NewSpool(filepath.Join(dir, "spool"))
+	cfgMgr, _ := NewConfigManager(ConfigManagerConfig{
+		ConfigPath:    filepath.Join(dir, "config.json"),
+		ProbeTimeout:  100 * time.Millisecond,
+		ProbeInterval: 10 * time.Millisecond,
+	}, &fakeCommandRunner{}, &fakeHealthProber{})
+	userSync, _ := NewUserSyncer(&fakeUserController{})
+
+	collector := &fakeOnlineIPCollector{
+		result: []UserOnlineIPs{
+			{Email: "alice@example.com", IPs: []string{"198.51.100.1", "203.0.113.5"}},
+		},
+	}
+
+	runner, err := NewRunner(
+		RunnerConfig{AgentVersion: "1.0.0", Interval: 30 * time.Second},
+		client,
+		spool,
+		cfgMgr,
+		userSync,
+		nil,
+		NewMetricsCollector(),
+	)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	runner.WithOnlineIPCollector(collector)
+
+	// Sync #1 populates desiredUsers (includes alice and relay-auto)
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce #1: %v", err)
+	}
+
+	// Sync #2 queries online IPs for alice only (skipping relay-auto:*) and reports in heartbeat
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce #2: %v", err)
+	}
+
+	collector.mu.Lock()
+	queried := append([]string(nil), collector.lastEmails...)
+	collector.mu.Unlock()
+	if len(queried) != 1 || queried[0] != "alice@example.com" {
+		t.Fatalf("expected only alice@example.com queried (relay-auto skipped), got %v", queried)
+	}
+
+	mu.Lock()
+	var foundOnline []UserOnlineIPs
+	for _, req := range captured {
+		if len(req.OnlineUsers) > 0 {
+			foundOnline = req.OnlineUsers
+		}
+	}
+	mu.Unlock()
+	if len(foundOnline) != 1 || foundOnline[0].Email != "alice@example.com" || len(foundOnline[0].IPs) != 2 {
+		t.Fatalf("expected OnlineUsers reported in heartbeat, got %+v", foundOnline)
+	}
+
+	// Sync #3: collector error must NOT block heartbeat!
+	collector.mu.Lock()
+	collector.result = nil
+	collector.err = errors.New("xray grpc temporarily unreachable")
+	collector.mu.Unlock()
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce #3 must succeed best-effort even when online IP collection fails: %v", err)
+	}
+}

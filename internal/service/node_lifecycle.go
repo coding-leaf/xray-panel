@@ -413,6 +413,9 @@ func (s *NodeService) DeleteNodeWithAction(ctx context.Context, id uint, action 
 		}
 		s.invalidateAuthCache()
 		s.purgeNodeMemoryState(id)
+		if s.onlineIPReporter != nil {
+			s.onlineIPReporter.RemoveNodeOnlineIPs(id)
+		}
 		s.InvalidateAll()
 		return []string{}, nil
 
@@ -429,6 +432,9 @@ func (s *NodeService) DeleteNodeWithAction(ctx context.Context, id uint, action 
 		}
 		s.invalidateAuthCache()
 		s.purgeNodeMemoryState(id)
+		if s.onlineIPReporter != nil {
+			s.onlineIPReporter.RemoveNodeOnlineIPs(id)
+		}
 		s.InvalidateAll()
 		if len(deletedTags) > 0 {
 			s.InvalidateUsers()

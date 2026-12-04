@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -11,18 +12,22 @@ import (
 	"panel/internal/domain"
 	"panel/internal/xrayrpc/proto"
 
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/status"
 )
 
 // GRPCClient manages lazy-initialized Xray HandlerService and StatsService gRPC calls.
 type GRPCClient struct {
-	addr       string
-	mu         sync.RWMutex
-	conn       *grpc.ClientConn
-	handlerCli proto.HandlerServiceClient
-	statsCli   proto.StatsServiceClient
+	addr           string
+	mu             sync.RWMutex
+	conn           *grpc.ClientConn
+	handlerCli     proto.HandlerServiceClient
+	statsCli       proto.StatsServiceClient
+	statsOnlineCli proto.StatsOnlineClient
 }
 
 // NewGRPCClient creates a GRPCClient targeting addr (defaulting to "127.0.0.1:8080").
@@ -74,7 +79,21 @@ func (c *GRPCClient) getClients(ctx context.Context) (proto.HandlerServiceClient
 	c.conn = conn
 	c.handlerCli = proto.NewHandlerServiceClient(conn)
 	c.statsCli = proto.NewStatsServiceClient(conn)
+	c.statsOnlineCli = proto.NewStatsOnlineClient(conn)
 	return c.handlerCli, c.statsCli, nil
+}
+
+func (c *GRPCClient) getStatsOnlineClient(ctx context.Context) (proto.StatsOnlineClient, error) {
+	if _, _, err := c.getClients(ctx); err != nil {
+		return nil, err
+	}
+	c.mu.RLock()
+	cli := c.statsOnlineCli
+	c.mu.RUnlock()
+	if cli == nil {
+		return nil, fmt.Errorf("%w: stats online client not initialized", domain.ErrXrayUnavailable)
+	}
+	return cli, nil
 }
 
 func ensureRPCTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -93,6 +112,7 @@ func (c *GRPCClient) Close() error {
 		c.conn = nil
 		c.handlerCli = nil
 		c.statsCli = nil
+		c.statsOnlineCli = nil
 		return err
 	}
 	return nil
@@ -351,4 +371,130 @@ func (c *GRPCClient) GetSysUptime(ctx context.Context) (uint32, error) {
 		return 0, fmt.Errorf("xray get sys stats failed: %w", err)
 	}
 	return resp.GetUptime(), nil
+}
+
+// IsInternalRelayEmail reports whether email is an auto-generated internal relay account.
+func IsInternalRelayEmail(email string) bool {
+	return strings.HasPrefix(strings.TrimSpace(email), "relay-auto:")
+}
+
+func isOnlineStatNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if status.Code(err) == codes.NotFound {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "not exist")
+}
+
+// GetUserOnlineIPs queries Xray StatsService.GetStatsOnlineIpList for one user email.
+// Missing/offline users ("not found" / gRPC NotFound) and internal relay-auto:* emails return (nil, nil).
+func (c *GRPCClient) GetUserOnlineIPs(ctx context.Context, email string) ([]string, error) {
+	trimmed := strings.TrimSpace(email)
+	if trimmed == "" || IsInternalRelayEmail(trimmed) {
+		return nil, nil
+	}
+
+	onlineCli, err := c.getStatsOnlineClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	rpcCtx, cancel := ensureRPCTimeout(ctx)
+	defer cancel()
+
+	resp, err := onlineCli.GetStatsOnlineIpList(rpcCtx, &proto.GetStatsRequest{
+		Name:   "user>>>" + trimmed + ">>>online",
+		Reset_: false,
+	})
+	if err != nil {
+		if isOnlineStatNotFoundError(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("xray get online ip list for %s failed: %w", trimmed, err)
+	}
+
+	rawIPs := resp.GetIps()
+	if len(rawIPs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(rawIPs))
+	ips := make([]string, 0, len(rawIPs))
+	for ip := range rawIPs {
+		norm := strings.TrimSpace(ip)
+		if norm == "" {
+			continue
+		}
+		if _, exists := seen[norm]; exists {
+			continue
+		}
+		seen[norm] = struct{}{}
+		ips = append(ips, norm)
+	}
+	sort.Strings(ips)
+	return ips, nil
+}
+
+// QueryUsersOnlineIPs queries active online IPs for a batch of user emails with bounded concurrency.
+// Internal relay-auto:* accounts and offline users are skipped cleanly.
+func (c *GRPCClient) QueryUsersOnlineIPs(ctx context.Context, emails []string) (map[string][]string, error) {
+	unique := make([]string, 0, len(emails))
+	seen := make(map[string]struct{}, len(emails))
+	for _, raw := range emails {
+		email := strings.TrimSpace(raw)
+		if email == "" || IsInternalRelayEmail(email) {
+			continue
+		}
+		if _, ok := seen[email]; ok {
+			continue
+		}
+		seen[email] = struct{}{}
+		unique = append(unique, email)
+	}
+
+	result := make(map[string][]string, len(unique))
+	if len(unique) == 0 {
+		return result, nil
+	}
+
+	var (
+		mu       sync.Mutex
+		firstErr error
+	)
+	g, gCtx := errgroup.WithContext(ctx)
+	g.SetLimit(8)
+
+	for _, email := range unique {
+		email := email
+		g.Go(func() error {
+			if gCtx.Err() != nil {
+				return nil
+			}
+			ips, err := c.GetUserOnlineIPs(gCtx, email)
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				if status.Code(err) == codes.Unimplemented || status.Code(err) == codes.Unavailable {
+					return err
+				}
+				return nil
+			}
+			if len(ips) > 0 {
+				mu.Lock()
+				result[email] = ips
+				mu.Unlock()
+			}
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return result, err
+	}
+	return result, firstErr
 }

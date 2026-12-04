@@ -385,3 +385,38 @@ func TestAlertService_NotifyNodeStateChange(t *testing.T) {
 		t.Fatalf("unexpected state notification texts: %v", notifier.messages)
 	}
 }
+
+func TestAlertService_NotifyIPLimitViolation_CooldownAndEscape(t *testing.T) {
+	notifier := &mockNotifier{}
+	svc := NewAlertService(notifier, nil, nil, nil)
+	ctx := context.Background()
+
+	alert := domain.IPLimitAlert{
+		Email:         "user<b>@example.com",
+		OnlineIPCount: 3,
+		IPLimit:       1,
+		OnlineIPs:     []string{"203.0.113.1", "198.51.100.<2>"},
+		AutoSuspended: false,
+	}
+
+	if err := svc.NotifyIPLimitViolation(ctx, alert, 30*time.Minute); err != nil {
+		t.Fatalf("first NotifyIPLimitViolation failed: %v", err)
+	}
+	// Second call within cooldown must be suppressed
+	if err := svc.NotifyIPLimitViolation(ctx, alert, 30*time.Minute); err != nil {
+		t.Fatalf("second NotifyIPLimitViolation failed: %v", err)
+	}
+	if len(notifier.messages) != 1 {
+		t.Fatalf("expected cooldown to suppress duplicate alert, got %d messages", len(notifier.messages))
+	}
+	if strings.Contains(notifier.messages[0], "user<b>") || !strings.Contains(notifier.messages[0], "user&lt;b&gt;@example.com") {
+		t.Fatalf("expected HTML-escaped email in fallback message, got: %s", notifier.messages[0])
+	}
+
+	if err := svc.NotifyIPLimitRecovered(ctx, "user<b>@example.com"); err != nil {
+		t.Fatalf("NotifyIPLimitRecovered failed: %v", err)
+	}
+	if len(notifier.messages) != 2 || !strings.Contains(notifier.messages[1], "user&lt;b&gt;@example.com") {
+		t.Fatalf("unexpected recovery message: %v", notifier.messages)
+	}
+}

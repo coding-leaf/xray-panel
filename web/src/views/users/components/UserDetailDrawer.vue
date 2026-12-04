@@ -70,6 +70,69 @@
         </div>
       </div>
 
+      <!-- 1.5 Real-time Online IPs & Device Limit -->
+      <div class="rounded-lg border border-border bg-card p-4 space-y-3">
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2"
+        >
+          <span
+            class="font-mono font-semibold text-foreground text-xs uppercase tracking-wider flex items-center gap-1.5"
+          >
+            <Globe class="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
+            <span>实时在线 IP 与设备限制</span>
+          </span>
+          <Badge :variant="ipCountBadgeVariant" :dot="true" class="text-[10px] font-mono">
+            {{
+              user.ipLimit > 0
+                ? `${onlineIpCount} / ${user.ipLimit} IP`
+                : `${onlineIpCount} IP · 无上限`
+            }}
+          </Badge>
+        </div>
+
+        <div
+          v-if="isSuspended"
+          role="alert"
+          class="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+        >
+          <div class="space-y-0.5 text-[11px] text-amber-200/90">
+            <p class="font-medium text-amber-200">
+              当前处于 IP 超限临时冷却 · 剩余约 {{ suspendRemainingMinutes }} 分钟
+            </p>
+            <p class="text-[10px] font-mono text-amber-200/75">
+              预计自动恢复时间：{{ formatDateTime(suspendedUntil) }}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            class="shrink-0 border-amber-500/40 text-amber-200 hover:bg-amber-500/20"
+            :loading="unsuspending"
+            @click="emit('unsuspend', user.id)"
+          >
+            <ShieldCheck class="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+            <span>解除限流</span>
+          </Button>
+        </div>
+
+        <div v-if="onlineIps.length > 0" class="flex flex-wrap gap-1.5">
+          <button
+            v-for="ip in onlineIps"
+            :key="ip"
+            type="button"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-neutral-950 border border-border hover:border-cyan-500/40 text-[11px] font-mono text-foreground transition-colors"
+            title="点击复制 IP 地址"
+            @click="copyText(ip, '已复制活跃 IP 地址')"
+          >
+            <span>{{ ip }}</span>
+          </button>
+        </div>
+        <p v-else class="text-[11px] text-muted-foreground font-mono">
+          当前无活跃连接 IP（多节点去重统计，最多展示 64 条）
+        </p>
+      </div>
+
       <!-- 2. Quota & Bandwidth Diagnostics -->
       <div class="rounded-lg border border-border bg-card p-4 space-y-3">
         <div class="flex items-center justify-between border-b border-border/60 pb-2">
@@ -360,9 +423,19 @@
 </template>
 
 <script setup lang="ts">
-import { Copy, QrCode, BarChart2, RotateCcw, Edit, Trash2 } from 'lucide-vue-next'
+import { computed } from 'vue'
+import {
+  Copy,
+  QrCode,
+  BarChart2,
+  RotateCcw,
+  Edit,
+  Trash2,
+  Globe,
+  ShieldCheck,
+} from 'lucide-vue-next'
 import { copyText } from '../../../utils/clipboard'
-import { formatBytes, formatDate } from '../../../utils/format'
+import { formatBytes, formatDate, formatDateTime } from '../../../utils/format'
 import { UserSubscriptionService } from '../services/subscription'
 import type { UserItem } from '../types'
 
@@ -374,6 +447,7 @@ interface Props {
   modelValue: boolean
   user?: UserItem | null
   availableInbounds: any[]
+  unsuspending?: boolean
   getUserBadgeVariant: (
     user: UserItem
   ) => 'default' | 'secondary' | 'outline' | 'success' | 'warning' | 'destructive'
@@ -391,10 +465,39 @@ const emit = defineEmits<{
   (e: 'share', user: UserItem): void
   (e: 'history', user: UserItem): void
   (e: 'toggle-enabled', user: UserItem): void
+  (e: 'unsuspend', id: number): void
   (e: 'reset-traffic', id: number): void
   (e: 'renew-one', id: number, days: number): void
   (e: 'reset-token', id: number): void
 }>()
+
+const onlineIps = computed(() => (Array.isArray(props.user?.onlineIps) ? props.user.onlineIps : []))
+
+const onlineIpCount = computed(() => {
+  if (!props.user) return 0
+  return typeof props.user.onlineIpCount === 'number'
+    ? props.user.onlineIpCount
+    : onlineIps.value.length
+})
+
+const suspendedUntil = computed(() => Number(props.user?.suspendedUntil) || 0)
+
+const isSuspended = computed(
+  () => Boolean(props.user?.enabled) && suspendedUntil.value > Date.now()
+)
+
+const suspendRemainingMinutes = computed(() => {
+  const diff = suspendedUntil.value - Date.now()
+  if (diff <= 0) return 0
+  return Math.max(1, Math.ceil(diff / 60000))
+})
+
+const ipCountBadgeVariant = computed(() => {
+  if (!props.user) return 'secondary'
+  if (props.user.ipLimit > 0 && onlineIpCount.value > props.user.ipLimit) return 'destructive'
+  if (onlineIpCount.value > 0) return 'success'
+  return 'secondary'
+})
 
 const getNodeTags = (user: UserItem): string[] => {
   return UserSubscriptionService.getNodeTags(user, props.availableInbounds)

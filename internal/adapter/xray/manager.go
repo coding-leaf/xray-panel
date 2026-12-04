@@ -85,6 +85,14 @@ func (m *Manager) QueryTrafficStats(ctx context.Context, reset bool) ([]domain.T
 	return m.grpcClient.QueryTrafficStats(ctx, reset)
 }
 
+func (m *Manager) GetUserOnlineIPs(ctx context.Context, email string) ([]string, error) {
+	return m.grpcClient.GetUserOnlineIPs(ctx, email)
+}
+
+func (m *Manager) QueryUsersOnlineIPs(ctx context.Context, emails []string) (map[string][]string, error) {
+	return m.grpcClient.QueryUsersOnlineIPs(ctx, emails)
+}
+
 func (m *Manager) ValidateConfig(ctx context.Context, rawJSON []byte) error {
 	return m.configMgr.ValidateConfig(ctx, rawJSON)
 }

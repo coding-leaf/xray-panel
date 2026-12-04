@@ -24,6 +24,7 @@ import (
 	"panel/internal/config"
 	deliveryCron "panel/internal/delivery/cron"
 	deliveryHTTP "panel/internal/delivery/http"
+	"panel/internal/domain"
 	"panel/internal/pkg/logger"
 	"panel/internal/service"
 )
@@ -188,12 +189,24 @@ func main() {
 	realityMonitorSvc := service.NewRealityMonitorService(inboundRepo, realityProber, alertSvc)
 	backupAdapter := repository.NewSQLiteBackupAdapter(db, cfg.DBPath)
 	backupSvc := service.NewBackupService(backupAdapter, settingRepo, botAdapter, auditLogSvc)
+	ipLimitSvc := service.NewIPLimitService(
+		domain.NewUserOnlineIPTracker(),
+		userRepo,
+		settingRepo,
+		xrayManager,
+		xrayManager,
+		nodeSvc,
+		alertSvc,
+		auditLogSvc,
+	)
+	nodeSvc.WithOnlineIPReporter(ipLimitSvc)
+	userSvc.WithOnlineIPProvider(ipLimitSvc)
 
 	// 5. 初始化 HTTP API 处理器
 	handlers := &deliveryHTTP.Handlers{
 		Auth:      deliveryHTTP.NewAuthHandler(authSvc),
 		Dashboard: deliveryHTTP.NewDashboardHandler(monitorSvc, cfg.PanelVersion, cfg.Commit, cfg.BuildTime),
-		User:      deliveryHTTP.NewUserHandler(userSvc, subSvc, auditLogSvc),
+		User:      deliveryHTTP.NewUserHandler(userSvc, subSvc, auditLogSvc).WithIPLimitService(ipLimitSvc),
 		Inbound:   deliveryHTTP.NewInboundHandler(configSvc, auditLogSvc, realityMonitorSvc),
 		Outbound:  deliveryHTTP.NewOutboundHandler(configSvc, auditLogSvc),
 		Routing:   deliveryHTTP.NewRoutingHandler(configSvc, auditLogSvc),
@@ -219,7 +232,8 @@ func main() {
 	httpSvc := deliveryHTTP.NewServer(cfg.ListenHost, cfg.ListenPort, router, deliveryHTTP.WithShutdownTimeout(5*time.Second))
 	syncJob := deliveryCron.NewTrafficSyncJob(xrayManager, userRepo, inboundRepo, trafficLogRepo, alertSvc, userSvc, ticketRepo, 5*time.Second).
 		WithNodeQuotaCron(nodeSvc).
-		WithNodeBatchRepo(nodeRepo)
+		WithNodeBatchRepo(nodeRepo).
+		WithIPLimitEvaluator(ipLimitSvc, 15*time.Second)
 	realitySyncJob := deliveryCron.NewRealitySyncJob(realityMonitorSvc, 12*time.Hour)
 	backupSyncJob := deliveryCron.NewBackupSyncJob(backupSvc, 10*time.Minute)
 

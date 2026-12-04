@@ -414,3 +414,51 @@ func TestSettingService_BackupSettingsValidationAndReadOnlyKeys(t *testing.T) {
 	}
 }
 
+func TestSettingService_IPLimitSettingsDefaultsAndValidation(t *testing.T) {
+	repo := &mockSettingRepo{data: map[string]string{}}
+	svc := NewSettingService(repo, nil, nil, nil)
+
+	// Defaults when unset
+	all, err := svc.GetAllSettings(context.Background())
+	if err != nil {
+		t.Fatalf("GetAllSettings failed: %v", err)
+	}
+	if all[domain.SettingIPLimitAutoSuspend] != "false" {
+		t.Fatalf("expected default ip_limit_auto_suspend='false', got %q", all[domain.SettingIPLimitAutoSuspend])
+	}
+	if all[domain.SettingIPLimitSuspendMinutes] != "10" {
+		t.Fatalf("expected default ip_limit_suspend_minutes='10', got %q", all[domain.SettingIPLimitSuspendMinutes])
+	}
+	if all[domain.SettingIPLimitAlertCooldownMinutes] != "30" {
+		t.Fatalf("expected default ip_limit_alert_cooldown_minutes='30', got %q", all[domain.SettingIPLimitAlertCooldownMinutes])
+	}
+
+	// Valid updates
+	if err := svc.UpdateSettings(context.Background(), map[string]interface{}{
+		domain.SettingIPLimitAutoSuspend:          true,
+		domain.SettingIPLimitSuspendMinutes:       float64(15),
+		domain.SettingIPLimitAlertCooldownMinutes: "45",
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("valid ip_limit settings failed: %v", err)
+	}
+	if repo.data[domain.SettingIPLimitAutoSuspend] != "true" ||
+		repo.data[domain.SettingIPLimitSuspendMinutes] != "15" ||
+		repo.data[domain.SettingIPLimitAlertCooldownMinutes] != "45" {
+		t.Fatalf("unexpected persisted ip_limit settings: %+v", repo.data)
+	}
+
+	// Invalid values rejected with ErrInvalidInput
+	for _, tc := range []map[string]interface{}{
+		{domain.SettingIPLimitAutoSuspend: "yes"},
+		{domain.SettingIPLimitSuspendMinutes: "0"},
+		{domain.SettingIPLimitSuspendMinutes: "1441"},
+		{domain.SettingIPLimitSuspendMinutes: 5.5},
+		{domain.SettingIPLimitAlertCooldownMinutes: "-1"},
+		{domain.SettingIPLimitAlertCooldownMinutes: "2000"},
+	} {
+		if err := svc.UpdateSettings(context.Background(), tc, "127.0.0.1"); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for %+v, got %v", tc, err)
+		}
+	}
+}
+

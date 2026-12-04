@@ -12,6 +12,8 @@ import (
 	"panel/internal/xrayrpc/proto"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type mockHandlerServer struct {
@@ -40,8 +42,26 @@ func (m *mockHandlerServer) GetInboundUsers(ctx context.Context, req *proto.GetI
 
 type mockStatsServer struct {
 	proto.UnimplementedStatsServiceServer
-	calls  atomic.Int64
-	uptime atomic.Uint32
+	proto.UnimplementedStatsOnlineServiceServer
+	calls     atomic.Int64
+	uptime    atomic.Uint32
+	mu        sync.Mutex
+	onlineIPs map[string]map[string]int64
+}
+
+func (m *mockStatsServer) GetStatsOnlineIpList(ctx context.Context, req *proto.GetStatsRequest) (*proto.GetStatsOnlineIpListResponse, error) {
+	m.calls.Add(1)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.onlineIPs != nil {
+		if ips, ok := m.onlineIPs[req.GetName()]; ok {
+			return &proto.GetStatsOnlineIpListResponse{
+				Name: req.GetName(),
+				Ips:  ips,
+			}, nil
+		}
+	}
+	return nil, status.Errorf(codes.NotFound, "stat %s not found", req.GetName())
 }
 
 func (m *mockStatsServer) QueryStats(ctx context.Context, req *proto.QueryStatsRequest) (*proto.QueryStatsResponse, error) {
@@ -74,7 +94,7 @@ func startMockGRPCServer(t *testing.T) (string, *mockHandlerServer, *mockStatsSe
 	hSrv := &mockHandlerServer{}
 	sSrv := &mockStatsServer{}
 	proto.RegisterHandlerServiceServer(srv, hSrv)
-	proto.RegisterStatsServiceServer(srv, sSrv)
+	proto.RegisterFullStatsServiceServer(srv, sSrv)
 
 	go func() {
 		_ = srv.Serve(lis)
@@ -173,5 +193,67 @@ func TestGRPCClient_OperationsAndAllProtocols(t *testing.T) {
 	got, err := client.GetInboundUsers(ctx, "ss2022-in")
 	if err != nil || len(got) != 1 || got[0].Protocol != "shadowsocks-2022" {
 		t.Fatalf("GetInboundUsers(ss2022-in) = %+v, err=%v", got, err)
+	}
+}
+
+func TestGRPCClient_GetAndQueryUsersOnlineIPs(t *testing.T) {
+	addr, _, sSrv, cleanup := startMockGRPCServer(t)
+	defer cleanup()
+
+	sSrv.mu.Lock()
+	sSrv.onlineIPs = map[string]map[string]int64{
+		"user>>>alice@example.com>>>online": {
+			"203.0.113.2": 100,
+			"203.0.113.1": 200,
+		},
+		"user>>>bob@example.com>>>online": {
+			"198.51.100.5": 300,
+		},
+		"user>>>relay-auto:out1@internal>>>online": {
+			"192.0.2.9": 400,
+		},
+	}
+	sSrv.mu.Unlock()
+
+	client := NewGRPCClient(addr)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Single user returns sorted IPs
+	aliceIPs, err := client.GetUserOnlineIPs(ctx, "alice@example.com")
+	if err != nil {
+		t.Fatalf("GetUserOnlineIPs(alice) failed: %v", err)
+	}
+	if len(aliceIPs) != 2 || aliceIPs[0] != "203.0.113.1" || aliceIPs[1] != "203.0.113.2" {
+		t.Fatalf("unexpected alice IPs: %v", aliceIPs)
+	}
+
+	// Missing user ("not found") returns (nil, nil)
+	missingIPs, err := client.GetUserOnlineIPs(ctx, "offline@example.com")
+	if err != nil || len(missingIPs) != 0 {
+		t.Fatalf("expected (nil, nil) for offline user, got ips=%v err=%v", missingIPs, err)
+	}
+
+	// Internal relay-auto:* account is skipped without querying
+	relayIPs, err := client.GetUserOnlineIPs(ctx, "relay-auto:out1@internal")
+	if err != nil || len(relayIPs) != 0 {
+		t.Fatalf("expected relay-auto account skipped, got ips=%v err=%v", relayIPs, err)
+	}
+
+	// Batch query deduplicates, skips relay-auto, and tolerates offline users
+	batch, err := client.QueryUsersOnlineIPs(ctx, []string{
+		"alice@example.com",
+		"alice@example.com",
+		"bob@example.com",
+		"offline@example.com",
+		"relay-auto:out1@internal",
+	})
+	if err != nil {
+		t.Fatalf("QueryUsersOnlineIPs failed: %v", err)
+	}
+	if len(batch) != 2 || len(batch["alice@example.com"]) != 2 || len(batch["bob@example.com"]) != 1 {
+		t.Fatalf("unexpected batch online IPs: %+v", batch)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"panel/internal/domain"
@@ -14,6 +15,11 @@ import (
 // TrafficCollector queries local Xray traffic counters and returns a non-empty delta batch.
 type TrafficCollector interface {
 	CollectTrafficStats(ctx context.Context) (*TrafficBatch, error)
+}
+
+// OnlineIPCollector queries active source IPs for authorized users from local Xray gRPC.
+type OnlineIPCollector interface {
+	CollectOnlineIPs(ctx context.Context, emails []string) ([]UserOnlineIPs, error)
 }
 
 // XrayGRPCAdapter adapts internal/xrayrpc.GRPCClient to the narrow interfaces
@@ -153,4 +159,27 @@ func (a *XrayGRPCAdapter) CollectTrafficStats(ctx context.Context) (*TrafficBatc
 		batch.Inbounds = append(batch.Inbounds, *ib)
 	}
 	return batch, nil
+}
+
+// CollectOnlineIPs queries active source IPs for the given emails from local Xray gRPC.
+// Internal relay-auto:* emails and offline users are skipped cleanly.
+func (a *XrayGRPCAdapter) CollectOnlineIPs(ctx context.Context, emails []string) ([]UserOnlineIPs, error) {
+	byEmail, err := a.client.QueryUsersOnlineIPs(ctx, emails)
+	if len(byEmail) == 0 {
+		return nil, err
+	}
+	out := make([]UserOnlineIPs, 0, len(byEmail))
+	for email, ips := range byEmail {
+		if len(ips) == 0 {
+			continue
+		}
+		out = append(out, UserOnlineIPs{
+			Email: email,
+			IPs:   ips,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Email < out[j].Email
+	})
+	return out, err
 }

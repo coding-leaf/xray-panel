@@ -36,6 +36,7 @@ type UserService struct {
 	xrayManager    XrayUserManager
 	configSvc      ConfigFileSynchronizer
 	nodeCacheInv   NodeCacheInvalidator
+	onlineIPs      UserOnlineIPProvider
 }
 
 func NewUserService(
@@ -66,6 +67,30 @@ func (s *UserService) WithNodeCacheInvalidator(inv NodeCacheInvalidator) *UserSe
 	return s
 }
 
+// WithOnlineIPProvider 链式注入全局在线 IP 与临时限流视图提供器
+func (s *UserService) WithOnlineIPProvider(p UserOnlineIPProvider) *UserService {
+	s.onlineIPs = p
+	return s
+}
+
+func (s *UserService) populateUserRuntimeState(u *domain.User) {
+	if u == nil {
+		return
+	}
+	u.UpSpeed, u.DownSpeed, u.LastActive, u.IsOnline = domain.GetUserRuntimeSpeed(u.Email)
+	if s.onlineIPs != nil {
+		snap := s.onlineIPs.GetUserOnlineSnapshot(u.Email)
+		u.OnlineIPCount = snap.Count
+		u.OnlineIPs = snap.IPs
+		if snap.Count > 0 {
+			u.IsOnline = true
+		}
+	}
+	if u.OnlineIPs == nil {
+		u.OnlineIPs = make([]string, 0)
+	}
+}
+
 func (s *UserService) invalidateNodeCache() {
 	if s.nodeCacheInv != nil {
 		s.nodeCacheInv.InvalidateUsers()
@@ -83,7 +108,7 @@ func (s *UserService) GetByID(ctx context.Context, id uint) (*domain.User, error
 	if err != nil || u == nil {
 		return u, err
 	}
-	u.UpSpeed, u.DownSpeed, u.LastActive, u.IsOnline = domain.GetUserRuntimeSpeed(u.Email)
+	s.populateUserRuntimeState(u)
 	return u, nil
 }
 
@@ -92,7 +117,7 @@ func (s *UserService) GetByEmail(ctx context.Context, email string) (*domain.Use
 	if err != nil || u == nil {
 		return u, err
 	}
-	u.UpSpeed, u.DownSpeed, u.LastActive, u.IsOnline = domain.GetUserRuntimeSpeed(u.Email)
+	s.populateUserRuntimeState(u)
 	return u, nil
 }
 
@@ -101,10 +126,61 @@ func (s *UserService) ListUsers(ctx context.Context) ([]domain.User, error) {
 	if err != nil {
 		return nil, err
 	}
+	var allOnline map[string]domain.UserOnlineIPSnapshot
+	if s.onlineIPs != nil {
+		s.onlineIPs.SyncSuspendedUsers(users)
+		allOnline = s.onlineIPs.SnapshotAllOnlineIPs()
+	}
 	for i := range users {
 		users[i].UpSpeed, users[i].DownSpeed, users[i].LastActive, users[i].IsOnline = domain.GetUserRuntimeSpeed(users[i].Email)
+		if snap, ok := allOnline[users[i].Email]; ok {
+			users[i].OnlineIPCount = snap.Count
+			users[i].OnlineIPs = snap.IPs
+			if snap.Count > 0 {
+				users[i].IsOnline = true
+			}
+		}
+		if users[i].OnlineIPs == nil {
+			users[i].OnlineIPs = make([]string, 0)
+		}
 	}
 	return users, nil
+}
+
+// UnsuspendUser clears an active IP-limit temporary suspension, restores local Xray gRPC access if active,
+// and invalidates remote node user snapshots.
+func (s *UserService) UnsuspendUser(ctx context.Context, id uint) (*domain.User, error) {
+	user, err := s.userRepo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, domain.ErrNotFound
+	}
+
+	if err := updateUserSuspendedUntil(ctx, s.userRepo, id, 0); err != nil {
+		return nil, fmt.Errorf("clear user suspension failed: %w", err)
+	}
+	user.SuspendedUntil = 0
+
+	if user.IsActive() && s.xrayManager != nil {
+		for _, t := range user.GetInboundTagList() {
+			if err := s.xrayManager.AddUser(ctx, t, user); err != nil && !isXrayIgnorableAddUserError(err) {
+				slog.Warn("Failed to re-add unsuspended user to local Xray inbound",
+					slog.String("email", user.Email),
+					slog.String("inbound", t),
+					slog.Any("error", err),
+				)
+			}
+		}
+	}
+
+	if s.onlineIPs != nil {
+		s.onlineIPs.SetUserSuspendedUntil(user.Email, 0)
+	}
+	s.invalidateNodeCache()
+	s.populateUserRuntimeState(user)
+	return user, nil
 }
 
 func (s *UserService) GetTrafficHistory(ctx context.Context, userID uint, days int) ([]domain.TrafficLog, error) {

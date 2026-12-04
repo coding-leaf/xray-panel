@@ -22,6 +22,12 @@ const (
 // NodeStateChangeCallback is invoked when a node automatically changes or recovers its desired state.
 type NodeStateChangeCallback func(ctx context.Context, node *domain.Node, oldState, newState, reason string)
 
+// NodeOnlineIPReporter ingests validated per-node user online IP snapshots and handles node removal.
+type NodeOnlineIPReporter interface {
+	ReportRemoteNodeOnlineIPs(nodeID uint, byEmail map[string][]string, ttl time.Duration)
+	RemoveNodeOnlineIPs(nodeID uint)
+}
+
 // NodeCacheInvalidator invalidates cached compiled node configuration and user snapshots.
 type NodeCacheInvalidator interface {
 	InvalidateNode(nodeID uint)
@@ -133,6 +139,7 @@ type NodeService struct {
 	userRepo               domain.UserRepository
 	compiler               RemoteNodeCompiler
 	stateNotifier          NodeStateChangeCallback
+	onlineIPReporter       NodeOnlineIPReporter
 	localOutboundsProvider func(context.Context) ([]domain.Outbound, error)
 	syncIntervalSec        int
 	commandTTL             time.Duration
@@ -191,6 +198,12 @@ func NewNodeService(
 // WithStateChangeNotifier injects a callback invoked on automatic node quota state transitions.
 func (s *NodeService) WithStateChangeNotifier(fn NodeStateChangeCallback) *NodeService {
 	s.stateNotifier = fn
+	return s
+}
+
+// WithOnlineIPReporter injects a reporter receiving validated per-node user online IP snapshots.
+func (s *NodeService) WithOnlineIPReporter(r NodeOnlineIPReporter) *NodeService {
+	s.onlineIPReporter = r
 	return s
 }
 

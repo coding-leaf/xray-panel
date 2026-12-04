@@ -2001,5 +2001,64 @@ func TestBotAdapter_SendDocumentConcurrentWithPolling(t *testing.T) {
 	<-pollDone
 }
 
+func TestBotAdapter_SendIPLimitAlertAndRecovered_HTMLEscaped(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		messages []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "getMe") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":123,"is_bot":true,"first_name":"TestBot","username":"test_bot"}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "sendMessage") {
+			_ = r.ParseForm()
+			mu.Lock()
+			messages = append(messages, r.FormValue("text"))
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":3001,"date":1600000000,"chat":{"id":999}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer server.Close()
+
+	adapter := telegram.NewBotAdapter("123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11", 999)
+	adapter.SetAPIEndpointForTest(server.URL + "/bot%s/%s")
+	if err := adapter.Init(); err != nil {
+		t.Fatalf("adapter.Init failed: %v", err)
+	}
+
+	if err := adapter.SendIPLimitAlert(context.Background(), panelDomain.IPLimitAlert{
+		Email:          "alice<script>@example.com",
+		OnlineIPCount:  4,
+		IPLimit:        2,
+		OnlineIPs:      []string{"203.0.113.1", "198.51.100.<2>&x"},
+		AutoSuspended:  true,
+		SuspendMinutes: 10,
+	}); err != nil {
+		t.Fatalf("SendIPLimitAlert failed: %v", err)
+	}
+	if err := adapter.SendIPLimitRecovered(context.Background(), "alice<script>@example.com"); err != nil {
+		t.Fatalf("SendIPLimitRecovered failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(messages) != 2 {
+		t.Fatalf("expected 2 sent messages, got %d", len(messages))
+	}
+	if strings.Contains(messages[0], "<script>") || !strings.Contains(messages[0], "alice&lt;script&gt;@example.com") {
+		t.Fatalf("expected HTML-escaped email in violation alert, got: %s", messages[0])
+	}
+	if !strings.Contains(messages[0], "198.51.100.&lt;2&gt;&amp;x") {
+		t.Fatalf("expected HTML-escaped IP in violation alert, got: %s", messages[0])
+	}
+	if strings.Contains(messages[1], "<script>") || !strings.Contains(messages[1], "alice&lt;script&gt;@example.com") {
+		t.Fatalf("expected HTML-escaped email in recovery notice, got: %s", messages[1])
+	}
+}
+
 
 

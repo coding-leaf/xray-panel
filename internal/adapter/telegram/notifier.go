@@ -290,3 +290,50 @@ func (b *BotAdapter) SendCertAlert(ctx context.Context, alert domain.CertAlert) 
 	)
 	return b.SendMessage(ctx, text)
 }
+
+func (b *BotAdapter) SendIPLimitAlert(ctx context.Context, alert domain.IPLimitAlert) error {
+	title := "⚠️ <b>用户并发 IP 超限告警</b>"
+	actionText := "仅告警（未自动限流）"
+	if alert.AutoSuspended {
+		title = "🚫 <b>用户并发 IP 超限 · 已临时限流</b>"
+		actionText = fmt.Sprintf("已临时限流 %d 分钟（到期自动恢复）", alert.SuspendMinutes)
+	}
+
+	escapedIPs := make([]string, 0, len(alert.OnlineIPs))
+	for i, ip := range alert.OnlineIPs {
+		if i >= 10 {
+			escapedIPs = append(escapedIPs, fmt.Sprintf("... 等共 %d 个 IP", alert.OnlineIPCount))
+			break
+		}
+		escapedIPs = append(escapedIPs, html.EscapeString(ip))
+	}
+	ipList := "-"
+	if len(escapedIPs) > 0 {
+		ipList = strings.Join(escapedIPs, ", ")
+	}
+
+	text := fmt.Sprintf(
+		"%s\n\n"+
+			"👤 <b>用户:</b> <code>%s</code>\n"+
+			"🌐 <b>在线 IP 数:</b> %d / 上限 %d\n"+
+			"📡 <b>活跃 IP:</b> <code>%s</code>\n"+
+			"🛡️ <b>处置动作:</b> %s",
+		title,
+		html.EscapeString(alert.Email),
+		alert.OnlineIPCount,
+		alert.IPLimit,
+		ipList,
+		html.EscapeString(actionText),
+	)
+	return b.SendMessage(ctx, text)
+}
+
+func (b *BotAdapter) SendIPLimitRecovered(ctx context.Context, email string) error {
+	text := fmt.Sprintf(
+		"🟢 <b>用户 IP 限流冷却已结束</b>\n\n"+
+			"👤 <b>用户:</b> <code>%s</code>\n"+
+			"✅ <b>状态:</b> 已自动恢复节点访问权限",
+		html.EscapeString(email),
+	)
+	return b.SendMessage(ctx, text)
+}

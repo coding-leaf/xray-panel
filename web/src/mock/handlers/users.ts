@@ -135,21 +135,43 @@ export function handleUsersMock({
   state,
 }: MockRequestContext): Promise<any> | null {
   if (cleanUrl.endsWith('/users/speeds') && method === 'GET') {
+    const now = Date.now()
     const speeds: Record<string, any> = {}
     for (const u of state.users) {
+      const suspendedUntil = Number(u.suspendedUntil) || 0
+      const suspended = suspendedUntil > now
+      const onlineIps = !suspended && Array.isArray(u.onlineIps) ? [...u.onlineIps] : []
+      const onlineIpCount = !suspended
+        ? typeof u.onlineIpCount === 'number'
+          ? u.onlineIpCount
+          : onlineIps.length
+        : 0
+      const isOnline = !suspended && Boolean(u.isOnline || onlineIpCount > 0)
       speeds[u.email] = {
         email: u.email,
-        upSpeed: u.isOnline ? Math.floor(800000 + Math.random() * 500000) : 0,
-        downSpeed: u.isOnline ? Math.floor(6000000 + Math.random() * 3000000) : 0,
-        lastActive: Date.now(),
-        isOnline: u.isOnline,
+        upSpeed: isOnline ? Math.floor(800000 + Math.random() * 500000) : 0,
+        downSpeed: isOnline ? Math.floor(6000000 + Math.random() * 3000000) : 0,
+        lastActive: now,
+        isOnline,
+        onlineIpCount,
+        onlineIps,
+        suspendedUntil: suspended ? suspendedUntil : 0,
       }
     }
     return delay(speeds, 40)
   }
 
   if (cleanUrl.endsWith('/users') && method === 'GET') {
-    return delay(state.users)
+    const normalized = state.users.map((u) => {
+      const onlineIps = Array.isArray(u.onlineIps) ? u.onlineIps : []
+      return {
+        ...u,
+        onlineIpCount: typeof u.onlineIpCount === 'number' ? u.onlineIpCount : onlineIps.length,
+        onlineIps,
+        suspendedUntil: Number(u.suspendedUntil) || 0,
+      }
+    })
+    return delay(normalized)
   }
 
   if (cleanUrl.endsWith('/users') && method === 'POST') {
@@ -186,6 +208,9 @@ export function handleUsersMock({
       isOnline: false,
       upSpeed: 0,
       downSpeed: 0,
+      onlineIpCount: 0,
+      onlineIps: [],
+      suspendedUntil: 0,
       createdAt: new Date().toISOString(),
     }
     state.users.push(user)
@@ -220,10 +245,38 @@ export function handleUsersMock({
   if (cleanUrl.endsWith('/users/batch-status') && method === 'POST') {
     const { ids = [], enabled = true } = data || {}
     for (const u of state.users) {
-      if (ids.includes(u.id)) u.enabled = enabled
+      if (ids.includes(u.id)) {
+        u.enabled = enabled
+        if (enabled) u.suspendedUntil = 0
+      }
     }
     saveMockState(state)
     return delay({ success: true, count: ids.length })
+  }
+
+  const unsuspendMatch = cleanUrl.match(/\/users\/(\d+)\/unsuspend$/)
+  if (unsuspendMatch && method === 'POST') {
+    const id = parseInt(unsuspendMatch[1], 10)
+    const user = state.users.find((u) => u.id === id)
+    if (!user) {
+      return Promise.reject('用户不存在')
+    }
+    user.suspendedUntil = 0
+    saveMockState(state)
+    return delay({
+      message: '已解除用户限流冷却',
+      user: {
+        ...user,
+        onlineIps: Array.isArray(user.onlineIps) ? user.onlineIps : [],
+        onlineIpCount:
+          typeof user.onlineIpCount === 'number'
+            ? user.onlineIpCount
+            : Array.isArray(user.onlineIps)
+              ? user.onlineIps.length
+              : 0,
+        suspendedUntil: 0,
+      },
+    })
   }
 
   const userIdMatch = cleanUrl.match(/\/users\/(\d+)$/)
@@ -243,6 +296,7 @@ export function handleUsersMock({
           expireTime: data.expireTime !== undefined ? data.expireTime : current.expireTime,
           upBytes: current.upBytes,
           downBytes: current.downBytes,
+          suspendedUntil: data.enabled === true ? 0 : current.suspendedUntil || 0,
           createdAt: current.createdAt,
         }
         saveMockState(state)

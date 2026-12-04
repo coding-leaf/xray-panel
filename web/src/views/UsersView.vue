@@ -10,6 +10,7 @@
       :inbound-meta-map="inboundMetaMap"
       :user-speeds="userSpeeds"
       :current-inspector-user-id="currentInspectorUser?.id"
+      :unsuspending-user-id="unsuspendingUserId"
       :online-users-count="onlineUsersCount"
       :enabled-users-count="enabledUsersCount"
       :attention-users-count="attentionUsersCount"
@@ -30,6 +31,7 @@
       @share="openShareModal"
       @history="openHistoryModal"
       @delete="handleDeleteUser"
+      @unsuspend="unsuspendUser"
       @batch-renew="batchRenew"
       @batch-reset-traffic="batchResetTraffic"
       @batch-set-status="batchSetStatus"
@@ -41,6 +43,7 @@
       v-model="showInspectorDrawer"
       :user="currentInspectorUser"
       :available-inbounds="availableInbounds"
+      :unsuspending="unsuspendingUserId === currentInspectorUser?.id"
       :get-user-badge-variant="getUserBadgeVariant"
       :get-user-status-text="getUserStatusText"
       :get-traffic-percent="getTrafficPercent"
@@ -50,6 +53,7 @@
       @share="openShareModal"
       @history="openHistoryModal"
       @toggle-enabled="toggleUserEnabled"
+      @unsuspend="unsuspendUser"
       @reset-traffic="resetTraffic"
       @renew-one="batchRenewOne"
       @reset-token="handleResetToken"
@@ -103,6 +107,7 @@ const {
   userSpeeds,
   selectedUserIds,
   selectedUserIdSet,
+  unsuspendingUserId,
   searchQuery,
   statusFilter,
   filteredUsers,
@@ -124,6 +129,7 @@ const {
   batchSetStatus,
   batchDeleteUsers,
   toggleUserEnabled,
+  unsuspendUser,
   deleteUser,
   resetTraffic,
   resetUserSubToken,
@@ -143,6 +149,9 @@ const currentInspectorUser = computed(() => {
       upSpeed: speed.upSpeed,
       downSpeed: speed.downSpeed,
       isOnline: speed.isOnline,
+      onlineIpCount: speed.onlineIpCount,
+      onlineIps: speed.onlineIps,
+      suspendedUntil: speed.suspendedUntil,
     }
   }
   return base

@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"panel/internal/adapter/repository"
 	deliveryHTTP "panel/internal/delivery/http"
+	"panel/internal/delivery/http/middleware"
 	"panel/internal/domain"
 	"panel/internal/service"
 
@@ -172,4 +174,145 @@ func TestUserHandler_BatchDelete(t *testing.T) {
 			t.Fatalf("expected audit log with ActionUserDelete, got total=%d err=%v", total, err)
 		}
 	})
+}
+
+func TestUserHandler_OnlineIPsSpeedsAndUnsuspend(t *testing.T) {
+	t.Setenv("PANEL_INIT_PASSWORD", "UserHandler-IP-Pass-2026!")
+
+	db, err := repository.InitSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	userRepo := repository.NewUserRepository(db)
+	inboundRepo := repository.NewInboundRepository(db)
+	settingRepo := repository.NewSettingRepository(db)
+	auditLogRepo := repository.NewGormAuditLogRepository(db)
+	auditSvc := service.NewAuditLogService(auditLogRepo)
+
+	ctx := context.Background()
+	until := time.Now().Add(15 * time.Minute).UnixMilli()
+	u1 := &domain.User{
+		Email:          "online@example.com",
+		UUID:           "88888888-8888-4888-8888-888888888881",
+		SubToken:       "tok-online-1",
+		IPLimit:        2,
+		Enabled:        true,
+		SuspendedUntil: until,
+	}
+	u2 := &domain.User{
+		Email:    "offline@example.com",
+		UUID:     "88888888-8888-4888-8888-888888888882",
+		SubToken: "tok-offline-2",
+		Enabled:  true,
+	}
+	if err := userRepo.Create(ctx, u1); err != nil {
+		t.Fatalf("create u1 failed: %v", err)
+	}
+	if err := userRepo.Create(ctx, u2); err != nil {
+		t.Fatalf("create u2 failed: %v", err)
+	}
+
+	tracker := domain.NewUserOnlineIPTracker()
+	tracker.UpdateNodeSnapshot(0, map[string][]string{
+		"online@example.com": {"203.0.113.10", "198.51.100.2"},
+	}, domain.MasterOnlineIPTTL)
+
+	ipLimitSvc := service.NewIPLimitService(tracker, userRepo, settingRepo, nil, nil, nil, nil, auditSvc)
+	userSvc := service.NewUserService(userRepo, inboundRepo, nil, nil, nil).WithOnlineIPProvider(ipLimitSvc)
+	subSvc := service.NewSubService(userRepo, inboundRepo, settingRepo)
+
+	const jwtSecret = "user-ip-limit-secret"
+	router := deliveryHTTP.SetupRouter(&deliveryHTTP.Handlers{
+		User: deliveryHTTP.NewUserHandler(userSvc, subSvc, auditSvc).WithIPLimitService(ipLimitSvc),
+		Sub:  deliveryHTTP.NewSubHandler(subSvc),
+	}, jwtSecret, nil)
+
+	token, err := middleware.GenerateToken("admin", jwtSecret, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateToken failed: %v", err)
+	}
+	authHeader := "Bearer " + token
+
+	// 1. GET /api/users includes onlineIpCount, non-nil onlineIps ([]), suspendedUntil, and isOnline=true
+	req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+	req.Header.Set("Authorization", authHeader)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/users expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), `"onlineIps":null`) {
+		t.Fatalf("onlineIps must never serialize as null: %s", w.Body.String())
+	}
+	var listed []domain.User
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("unmarshal users failed: %v", err)
+	}
+	if len(listed) != 2 || listed[0].OnlineIPCount != 2 || !listed[0].IsOnline || listed[0].SuspendedUntil != until {
+		t.Fatalf("unexpected listed user runtime fields: %+v", listed)
+	}
+	if listed[1].OnlineIPCount != 0 || listed[1].OnlineIPs == nil || len(listed[1].OnlineIPs) != 0 {
+		t.Fatalf("expected offline user to have non-nil empty onlineIps, got %+v", listed[1])
+	}
+
+	// 2. GET /api/users/speeds enriches onlineIpCount, onlineIps, suspendedUntil, isOnline=true
+	req = httptest.NewRequest(http.MethodGet, "/api/users/speeds", nil)
+	req.Header.Set("Authorization", authHeader)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/users/speeds expected 200, got %d", w.Code)
+	}
+	var speeds map[string]domain.UserSpeedStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &speeds); err != nil {
+		t.Fatalf("unmarshal speeds failed: %v", err)
+	}
+	st := speeds["online@example.com"]
+	if !st.IsOnline || st.OnlineIPCount != 2 || len(st.OnlineIPs) != 2 || st.SuspendedUntil != until {
+		t.Fatalf("unexpected enriched speed status: %+v", st)
+	}
+
+	// 3. POST /api/users/:id/unsuspend requires JWT (401 without token)
+	req = httptest.NewRequest(http.MethodPost, "/api/users/1/unsuspend", nil)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", w.Code)
+	}
+
+	// 4. POST /api/users/999/unsuspend -> 404
+	req = httptest.NewRequest(http.MethodPost, "/api/users/999/unsuspend", nil)
+	req.Header.Set("Authorization", authHeader)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown user id, got %d", w.Code)
+	}
+
+	// 5. POST /api/users/1/unsuspend -> 200 { message, user }, clears suspendedUntil, logs ip_limit_unsuspend
+	req = httptest.NewRequest(http.MethodPost, "/api/users/1/unsuspend", nil)
+	req.Header.Set("Authorization", authHeader)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on unsuspend, got %d: %s", w.Code, w.Body.String())
+	}
+	var unsuspendResp struct {
+		Message string      `json:"message"`
+		User    domain.User `json:"user"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &unsuspendResp); err != nil {
+		t.Fatalf("unmarshal unsuspend response failed: %v", err)
+	}
+	if unsuspendResp.Message == "" || unsuspendResp.User.SuspendedUntil != 0 || unsuspendResp.User.OnlineIPs == nil {
+		t.Fatalf("unexpected unsuspend response: %+v", unsuspendResp)
+	}
+
+	auditLogs, total, err := auditLogRepo.List(ctx, 0, 10, domain.ActionIPLimitUnsuspend, "", "")
+	if err != nil || total != 1 || len(auditLogs) != 1 || auditLogs[0].Target != "online@example.com" {
+		t.Fatalf("expected 1 ip_limit_unsuspend audit log, got total=%d logs=%+v err=%v", total, auditLogs, err)
+	}
 }

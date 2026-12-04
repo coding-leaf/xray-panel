@@ -183,6 +183,7 @@ func (s *UserService) CreateUser(ctx context.Context, dto CreateUserDTO) (*domai
 	}
 
 	s.invalidateNodeCache()
+	user.OnlineIPs = make([]string, 0)
 	return user, nil
 }
 
@@ -353,6 +354,10 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 	updatedUser.IPLimit = dto.IPLimit
 	if dto.Enabled != nil {
 		updatedUser.Enabled = *dto.Enabled
+		if *dto.Enabled {
+			// 管理员显式启用用户时自动解除临时 IP 限流挂起
+			updatedUser.SuspendedUntil = 0
+		}
 	}
 	updatedUser.UpdatedAt = time.Now()
 
@@ -410,6 +415,12 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 
 	if emailChanged {
 		domain.RemoveUserRuntimeSpeed(oldSnapshot.Email)
+		if s.onlineIPs != nil {
+			s.onlineIPs.RemoveUser(oldSnapshot.Email)
+		}
+	}
+	if s.onlineIPs != nil {
+		s.onlineIPs.SetUserSuspendedUntil(updatedUser.Email, updatedUser.SuspendedUntil)
 	}
 
 	if len(modifiedSubRouteInbounds) > 0 {
@@ -426,5 +437,6 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 		}
 	}
 	s.invalidateNodeCache()
+	s.populateUserRuntimeState(&updatedUser)
 	return &updatedUser, nil
 }

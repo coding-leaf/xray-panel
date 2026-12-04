@@ -201,6 +201,33 @@ func (s *NodeService) HandleAgentSync(ctx context.Context, nodeID uint, req *dom
 		return nil, err
 	}
 
+	if s.onlineIPReporter != nil && (req.HostMetrics != nil || len(req.OnlineUsers) > 0) {
+		allowedEmails := make(map[string]struct{}, len(snap.Users))
+		for _, u := range snap.Users {
+			if email := strings.TrimSpace(u.Email); email != "" {
+				allowedEmails[email] = struct{}{}
+			}
+		}
+		validated := make(map[string][]string, len(req.OnlineUsers))
+		for _, item := range req.OnlineUsers {
+			email := strings.TrimSpace(item.Email)
+			if email == "" || strings.HasPrefix(email, "relay-auto:") {
+				continue
+			}
+			if _, ok := allowedEmails[email]; !ok {
+				slog.Warn("Dropped unauthorized online IP report from remote node",
+					slog.Uint64("node_id", uint64(nodeID)),
+					slog.String("email", email),
+				)
+				continue
+			}
+			if len(item.IPs) > 0 {
+				validated[email] = item.IPs
+			}
+		}
+		s.onlineIPReporter.ReportRemoteNodeOnlineIPs(nodeID, validated, domain.RemoteOnlineIPTTL(s.syncIntervalSec))
+	}
+
 	configUnchanged := req.ConfigHash != "" && req.ConfigHash == snap.ConfigHash
 	usersUnchanged := req.UsersHash != "" && req.UsersHash == snap.UsersHash
 	diskConfigStale := req.DiskConfigHash != "" && req.DiskConfigHash != snap.FullConfigHash

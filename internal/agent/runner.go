@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -27,6 +28,7 @@ type Runner struct {
 	cfgMgr       *ConfigManager
 	userSync     *UserSyncer
 	traffic      TrafficCollector
+	onlineIPs    OnlineIPCollector
 	metrics      *MetricsCollector
 	quotaStore   *QuotaStore
 	syncState    *SyncStateStore
@@ -98,12 +100,20 @@ func NewRunner(
 		uptimeProv = up
 	}
 
+	var onlineIPs OnlineIPCollector
+	if oc, ok := traffic.(OnlineIPCollector); ok {
+		onlineIPs = oc
+	} else if oc, ok := userSync.ctrl.(OnlineIPCollector); ok {
+		onlineIPs = oc
+	}
+
 	r := &Runner{
 		client:         client,
 		spool:          spool,
 		cfgMgr:         cfgMgr,
 		userSync:       userSync,
 		traffic:        traffic,
+		onlineIPs:      onlineIPs,
 		metrics:        metrics,
 		syncState:      syncState,
 		uptimeProv:     uptimeProv,
@@ -154,6 +164,14 @@ func (r *Runner) WithLogCollector(c LogCollector) *Runner {
 func (r *Runner) WithGeoDataUpdater(u GeoDataUpdater) *Runner {
 	r.mu.Lock()
 	r.geoUpdater = u
+	r.mu.Unlock()
+	return r
+}
+
+// WithOnlineIPCollector attaches an optional OnlineIPCollector for heartbeat online IP reporting.
+func (r *Runner) WithOnlineIPCollector(c OnlineIPCollector) *Runner {
+	r.mu.Lock()
+	r.onlineIPs = c
 	r.mu.Unlock()
 	return r
 }
@@ -224,7 +242,22 @@ func (r *Runner) SyncOnce(ctx context.Context) error {
 	r.mu.Lock()
 	broken := r.circuitBroken
 	needXrayVer := r.xrayVersion == ""
+	onlineCollector := r.onlineIPs
+	candidateEmails := collectOnlineIPCandidateEmails(r.desiredUsers, pending)
 	r.mu.Unlock()
+
+	var onlineUsers []UserOnlineIPs
+	if !broken && onlineCollector != nil && len(candidateEmails) > 0 {
+		ipCtx, ipCancel := context.WithTimeout(ctx, 5*time.Second)
+		collectedOnline, colErr := onlineCollector.CollectOnlineIPs(ipCtx, candidateEmails)
+		ipCancel()
+		if colErr != nil {
+			slog.Warn("Failed to collect xray online user IPs (best-effort)", slog.String("error", colErr.Error()))
+		}
+		if len(collectedOnline) > 0 {
+			onlineUsers = collectedOnline
+		}
+	}
 
 	var detectedVer string
 	if needXrayVer {
@@ -254,6 +287,7 @@ func (r *Runner) SyncOnce(ctx context.Context) error {
 		HostMetrics:    &hostMetrics,
 		TrafficBatch:   pending,
 		CommandResults: sentResults,
+		OnlineUsers:    onlineUsers,
 	}
 	r.mu.Unlock()
 
@@ -320,4 +354,29 @@ func (r *Runner) setLastError(msg string) {
 	r.mu.Lock()
 	r.lastError = msg
 	r.mu.Unlock()
+}
+
+func collectOnlineIPCandidateEmails(desiredUsers []RemoteUser, pending *TrafficBatch) []string {
+	seen := make(map[string]struct{}, len(desiredUsers))
+	emails := make([]string, 0, len(desiredUsers))
+	add := func(raw string) {
+		email := strings.TrimSpace(raw)
+		if email == "" || strings.HasPrefix(email, "relay-auto:") {
+			return
+		}
+		if _, ok := seen[email]; ok {
+			return
+		}
+		seen[email] = struct{}{}
+		emails = append(emails, email)
+	}
+	for _, u := range desiredUsers {
+		add(u.Email)
+	}
+	if pending != nil {
+		for _, u := range pending.Users {
+			add(u.Email)
+		}
+	}
+	return emails
 }

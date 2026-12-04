@@ -51,6 +51,9 @@ export function handleSettingsMock({
       backup_last_sent_at: '',
       backup_last_error: '',
       backup_last_size: '',
+      ip_limit_auto_suspend: 'false',
+      ip_limit_suspend_minutes: '10',
+      ip_limit_alert_cooldown_minutes: '30',
       ...rawSettings,
       tg_bot_token: rawSettings.tg_bot_token ? '********' : '',
     })
@@ -77,6 +80,22 @@ export function handleSettingsMock({
             return Promise.reject('定时备份周期须为 1~720 之间的整数小时')
           }
           nextSettings.backup_tg_interval_hours = String(parsed)
+          continue
+        }
+        if (key === 'ip_limit_auto_suspend') {
+          nextSettings.ip_limit_auto_suspend = isTruthyFlag(val) ? 'true' : 'false'
+          continue
+        }
+        if (key === 'ip_limit_suspend_minutes' || key === 'ip_limit_alert_cooldown_minutes') {
+          const parsed = Number(String(val).trim())
+          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1440) {
+            return Promise.reject(
+              key === 'ip_limit_suspend_minutes'
+                ? '临时限流冷却时长须为 1~1440 之间的整数分钟'
+                : '超限告警冷却时长须为 1~1440 之间的整数分钟'
+            )
+          }
+          nextSettings[key] = String(parsed)
           continue
         }
         nextSettings[key] = val

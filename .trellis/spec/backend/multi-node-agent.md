@@ -27,7 +27,7 @@ ignore:
 ## 1. 本机与远端隔离、Master SSOT 与零断流落盘
 
 - **本机 vs 远端硬隔离**：`xray.Manager.AddUser/RemoveUser` 入口必检 `inbound.IsLocal()`；Master Raw JSON 写入（`validateRawInboundsOwnershipLocked`）必拦截与远端入站碰撞的 `tag`；远端 SS/SS2022 增量热更须通过 `AgentSyncUser.Method` 透传套件并纳入 `UserSyncer` 比对。
-- **Master SSOT 与零断流落盘**：Master `cachedNodeSnapshot`（`ConfigHash` 控 reload，`FullConfigHash` 比对 `req.DiskConfigHash` 控落盘）是唯一配置权威，**严禁 Agent 本地 Patch `config.json`**。仅用户变更时 Agent 必须先 `ConfigManager.Persist`（临时文件 → `xray -test` → `.bak` → 原子 `Rename`，不重启 Xray）再 gRPC `ReconcileWithRuntime`；跳过 `relay-auto:*@internal`、`*@trojan.local` 与磁盘静态客户端；上游 gRPC 线协议严格对齐 `HandlerService.GetInboundUsers` 与 `StatsService.GetSysStats`（`Uptime=10`，`Unimplemented` 时降级 `GetSysStats` 重启检测）。
+- **Master SSOT、零断流落盘与跨节点在线 IP 隔离**：Master `cachedNodeSnapshot`（`ConfigHash` 控 reload，`FullConfigHash` 比对 `req.DiskConfigHash` 控落盘）是唯一配置权威，**严禁 Agent 本地 Patch `config.json`**。仅用户变更时 Agent 必须先 `ConfigManager.Persist`（临时文件 → `xray -test` → `.bak` → 原子 `Rename`，不重启 Xray）再 gRPC `ReconcileWithRuntime`；跳过 `relay-auto:*@internal`、`*@trojan.local` 与磁盘静态客户端；上游 gRPC 线协议严格对齐 `HandlerService.GetInboundUsers`、`StatsService.GetSysStats`（`Uptime=10`，`Unimplemented` 时降级）与 `StatsService.GetStatsOnlineIpList`（`NotFound` 归空集，Agent 心跳 best-effort 附带可选 `onlineUsers`）。Master `HandleAgentSync` **严禁轻信越权邮箱**：仅采信归属当前 `nodeID` 启用入站（`snap.Users`）的在线 IP 上报，越权邮箱记 `Warn` 丢弃防跨节点 `IPLimit` DoS，且节点删除时同步清除该节点的在线 IP 源。
 
 ---
 

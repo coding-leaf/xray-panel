@@ -427,6 +427,12 @@ type StaticInboundClient struct {
 	Email      string `json:"email"`
 }
 
+// UserOnlineIPs carries deduplicated active source IPs observed for a user on an agent node.
+type UserOnlineIPs struct {
+	Email string   `json:"email"`
+	IPs   []string `json:"ips"`
+}
+
 // AgentSyncRequest is the locked POST /api/agent/sync request contract.
 type AgentSyncRequest struct {
 	ConfigHash     string               `json:"configHash"`
@@ -438,6 +444,7 @@ type AgentSyncRequest struct {
 	HostMetrics    *AgentHostMetrics    `json:"hostMetrics,omitempty"`
 	TrafficBatch   *AgentTrafficBatch   `json:"trafficBatch,omitempty"`
 	CommandResults []AgentCommandResult `json:"commandResults,omitempty"`
+	OnlineUsers    []UserOnlineIPs      `json:"onlineUsers,omitempty"`
 }
 
 // AgentSyncUser represents an authorized active user credential for a node inbound.

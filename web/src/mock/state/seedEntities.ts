@@ -16,7 +16,9 @@ const makeUser = (
   upSpeed: number,
   downSpeed: number,
   subToken: string,
-  createdDaysAgo: number
+  createdDaysAgo: number,
+  onlineIps: string[] = [],
+  suspendedUntil = 0
 ) => ({
   id,
   email,
@@ -34,6 +36,9 @@ const makeUser = (
   isOnline,
   upSpeed,
   downSpeed,
+  onlineIpCount: onlineIps.length,
+  onlineIps,
+  suspendedUntil,
   subToken,
   createdAt: new Date(now - createdDaysAgo * 86400000).toISOString(),
 })
@@ -55,7 +60,8 @@ export const SEED_USERS = [
     1250000,
     8450000,
     '7117295ba1334dfc',
-    30
+    30,
+    ['198.51.100.12', '203.0.113.45']
   ),
   makeUser(
     2,
@@ -73,7 +79,8 @@ export const SEED_USERS = [
     450000,
     2100000,
     '90da5e0c99322d49',
-    15
+    15,
+    ['198.51.100.28']
   ),
   makeUser(
     3,
@@ -87,11 +94,12 @@ export const SEED_USERS = [
     90,
     1,
     2,
-    false,
-    0,
-    0,
+    true,
+    320000,
+    1850000,
     'a8e146525b1b4d08',
-    12
+    12,
+    ['192.0.2.88', '203.0.113.10', '203.0.113.24']
   ),
   makeUser(
     4,
@@ -109,7 +117,9 @@ export const SEED_USERS = [
     0,
     0,
     'e79b2940b63487f8',
-    8
+    8,
+    [],
+    now + 8 * 60000
   ),
   makeUser(
     5,
@@ -193,6 +203,9 @@ export const SEED_SETTINGS = {
   public_port: 443,
   tg_bot_token: 'demo-bot-token-configured',
   tg_admin_chat_id: '987654321',
+  ip_limit_auto_suspend: 'false',
+  ip_limit_suspend_minutes: '10',
+  ip_limit_alert_cooldown_minutes: '30',
   totpEnabled: false,
   sub_show_info_nodes: true,
   sub_custom_announcement: '',

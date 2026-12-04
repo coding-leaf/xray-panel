@@ -24,6 +24,11 @@ type NodeQuotaCron interface {
 	CheckAndResetMonthlyTraffic(ctx context.Context) error
 }
 
+// IPLimitEvaluator 定义定时任务所需的在线 IP 聚合与 IPLimit 巡检接口
+type IPLimitEvaluator interface {
+	Evaluate(ctx context.Context) error
+}
+
 const (
 	trafficLogRetentionDays       = 180
 	nodeTrafficBatchRetentionDays = 7
@@ -38,6 +43,8 @@ type TrafficSyncJob struct {
 	alertSvc               *service.AlertService
 	userSvc                *service.UserService
 	nodeSvc                NodeQuotaCron
+	ipLimitSvc             IPLimitEvaluator
+	ipLimitInterval        time.Duration
 	ticketRepo             domain.TicketRepository
 	interval               time.Duration
 	pruneMu                sync.Mutex
@@ -65,7 +72,9 @@ func NewTrafficSyncJob(
 		trafficLogRepo: trafficLogRepo,
 		alertSvc:       alertSvc,
 		userSvc:        userSvc,
-		ticketRepo:     ticketRepo,
+		nodeSvc:         nil,
+		ipLimitInterval: 15 * time.Second,
+		ticketRepo:      ticketRepo,
 		interval:       interval,
 	}
 }
@@ -82,24 +91,39 @@ func (j *TrafficSyncJob) WithNodeBatchRepo(repo domain.NodeRepository) *TrafficS
 	return j
 }
 
+// WithIPLimitEvaluator 注入并发 IP 限制巡检器（独立于 xrayManager，纯控制面同样生效）
+func (j *TrafficSyncJob) WithIPLimitEvaluator(eval IPLimitEvaluator, interval ...time.Duration) *TrafficSyncJob {
+	j.ipLimitSvc = eval
+	if len(interval) > 0 && interval[0] > 0 {
+		j.ipLimitInterval = interval[0]
+	}
+	return j
+}
+
 func (j *TrafficSyncJob) Start(ctx context.Context) error {
 	ticker := time.NewTicker(j.interval)
 	defer ticker.Stop()
 
 	alertTicker := time.NewTicker(5 * time.Minute)
 	ticketCleanTicker := time.NewTicker(1 * time.Minute)
+	ipLimitInterval := j.ipLimitInterval
+	if ipLimitInterval <= 0 {
+		ipLimitInterval = 15 * time.Second
+	}
+	ipLimitTicker := time.NewTicker(ipLimitInterval)
 
 	slog.Info("Traffic sync job started", slog.Duration("interval", j.interval))
 
 	var wg sync.WaitGroup
 	alertSem := make(chan struct{}, 1)
 
-	// 1. 独立外部告警与周期维护协程：执行月度流量重置、节点批次表清理与异步有界 Telegram 告警（不依赖 xrayManager）
+	// 1. 独立外部告警与周期维护协程：执行月度流量重置、节点批次表清理、IP 限流巡检与异步有界 Telegram 告警（不依赖 xrayManager）
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		defer alertTicker.Stop()
 		defer ticketCleanTicker.Stop()
+		defer ipLimitTicker.Stop()
 
 		startupPruneCtx, startupPruneCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		j.pruneOldNodeTrafficBatchesIfNeeded(startupPruneCtx, time.Now())
@@ -109,6 +133,14 @@ func (j *TrafficSyncJob) Start(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return
+			case <-ipLimitTicker.C:
+				if j.ipLimitSvc != nil {
+					ipCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+					if err := j.ipLimitSvc.Evaluate(ipCtx); err != nil && ctx.Err() == nil {
+						slog.Warn("Failed to evaluate user IP limit policy", slog.String("error", err.Error()))
+					}
+					cancel()
+				}
 			case <-ticketCleanTicker.C:
 				if j.ticketRepo != nil {
 					if err := j.ticketRepo.CleanExpired(ctx); err != nil {

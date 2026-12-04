@@ -12,11 +12,14 @@ type UserSpeedRecord struct {
 }
 
 type UserSpeedStatus struct {
-	Email      string `json:"email"`
-	UpSpeed    int64  `json:"upSpeed"`
-	DownSpeed  int64  `json:"downSpeed"`
-	LastActive int64  `json:"lastActive"`
-	IsOnline   bool   `json:"isOnline"`
+	Email          string   `json:"email"`
+	UpSpeed        int64    `json:"upSpeed"`
+	DownSpeed      int64    `json:"downSpeed"`
+	LastActive     int64    `json:"lastActive"`
+	IsOnline       bool     `json:"isOnline"`
+	OnlineIPCount  int      `json:"onlineIpCount"`
+	OnlineIPs      []string `json:"onlineIps"`
+	SuspendedUntil int64    `json:"suspendedUntil"`
 }
 
 type UserTrafficDeltaUpdate struct {
@@ -184,6 +187,7 @@ func GetAllUserRuntimeSpeeds() map[string]UserSpeedStatus {
 			DownSpeed:  curDown,
 			LastActive: r.LastActive,
 			IsOnline:   online,
+			OnlineIPs:  make([]string, 0),
 		}
 	}
 	return result

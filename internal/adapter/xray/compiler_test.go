@@ -2715,6 +2715,35 @@ func TestXrayCompiler_RejectsRealityCRLFAndWhitespace(t *testing.T) {
 	}
 }
 
+func TestXrayCompiler_EnablesStatsUserOnline(t *testing.T) {
+	compiler := xray.NewXrayCompiler(18080)
+	rawMaster, err := compiler.CompileToJSON(nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CompileToJSON failed: %v", err)
+	}
+	var masterCfg xray.XrayConfigFile
+	if err := json.Unmarshal(rawMaster, &masterCfg); err != nil {
+		t.Fatalf("unmarshal master config failed: %v", err)
+	}
+	if masterCfg.Policy == nil || !masterCfg.Policy.Levels["0"].StatsUserOnline {
+		t.Fatalf("expected master policy.levels[0].statsUserOnline=true, got %+v", masterCfg.Policy)
+	}
+	validateWithXrayCore(t, rawMaster)
+
+	rawRemote, err := compiler.CompileRemoteNodeFullToJSON(nil, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CompileRemoteNodeFullToJSON failed: %v", err)
+	}
+	var remoteCfg xray.XrayConfigFile
+	if err := json.Unmarshal(rawRemote, &remoteCfg); err != nil {
+		t.Fatalf("unmarshal remote config failed: %v", err)
+	}
+	if remoteCfg.Policy == nil || !remoteCfg.Policy.Levels["0"].StatsUserOnline {
+		t.Fatalf("expected remote policy.levels[0].statsUserOnline=true, got %+v", remoteCfg.Policy)
+	}
+	validateWithXrayCore(t, rawRemote)
+}
+
 
 
 

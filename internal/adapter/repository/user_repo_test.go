@@ -382,3 +382,62 @@ func TestUserRepo_SQLAggregationsAndFilteredQueries(t *testing.T) {
 		t.Fatalf("expected 2 reset candidates for 202612, got %d", len(resetCandidates))
 	}
 }
+
+func TestUserRepo_UpdateSuspendedUntil_PreservesTrafficAndEnabled(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewUserRepository(db)
+	ctx := context.Background()
+
+	u := &domain.User{
+		Email:    "suspend-target@test.com",
+		UUID:     "uuid-suspend-1",
+		SubToken: "sub-suspend-1",
+		UpBytes:  1234,
+		DownBytes: 5678,
+		Enabled:  true,
+	}
+	if err := repo.Create(ctx, u); err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	until := time.Now().Add(10 * time.Minute).UnixMilli()
+	if err := repo.UpdateSuspendedUntil(ctx, u.ID, until); err != nil {
+		t.Fatalf("UpdateSuspendedUntil failed: %v", err)
+	}
+
+	loaded, err := repo.GetByID(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("GetByID failed: %v", err)
+	}
+	if loaded.SuspendedUntil != until {
+		t.Fatalf("expected SuspendedUntil=%d, got %d", until, loaded.SuspendedUntil)
+	}
+	if loaded.UpBytes != 1234 || loaded.DownBytes != 5678 || !loaded.Enabled {
+		t.Fatalf("UpdateSuspendedUntil mutated protected fields: up=%d down=%d enabled=%v", loaded.UpBytes, loaded.DownBytes, loaded.Enabled)
+	}
+
+	// Suspended user must not count toward ActiveUsers in GetDashboardStats
+	stats, err := repo.GetDashboardStats(ctx, until-1000)
+	if err != nil {
+		t.Fatalf("GetDashboardStats failed: %v", err)
+	}
+	if stats.ActiveUsers != 0 {
+		t.Fatalf("expected ActiveUsers=0 while suspended, got %d", stats.ActiveUsers)
+	}
+
+	// Clearing SuspendedUntil restores active count
+	if err := repo.UpdateSuspendedUntil(ctx, u.ID, 0); err != nil {
+		t.Fatalf("clear UpdateSuspendedUntil failed: %v", err)
+	}
+	statsAfter, err := repo.GetDashboardStats(ctx, until-1000)
+	if err != nil {
+		t.Fatalf("GetDashboardStats after clear failed: %v", err)
+	}
+	if statsAfter.ActiveUsers != 1 {
+		t.Fatalf("expected ActiveUsers=1 after clear, got %d", statsAfter.ActiveUsers)
+	}
+
+	if err := repo.UpdateSuspendedUntil(ctx, 999999, until); err != domain.ErrNotFound {
+		t.Fatalf("expected ErrNotFound for unknown user ID, got %v", err)
+	}
+}

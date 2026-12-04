@@ -8,6 +8,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	gproto "google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	myproto "panel/internal/xrayrpc/proto"
 )
@@ -295,5 +297,128 @@ func TestGRPCClientServer(t *testing.T) {
 	}
 	if resp.Stat[0].Value != 1000 || resp.Stat[1].Value != 2000 {
 		t.Fatalf("unexpected stats values: %v, %v", resp.Stat[0].Value, resp.Stat[1].Value)
+	}
+}
+
+type mockOnlineStatsServer struct {
+	myproto.UnimplementedStatsServiceServer
+	myproto.UnimplementedStatsOnlineServiceServer
+	lastName  string
+	lastReset bool
+	ips       map[string]int64
+}
+
+func (s *mockOnlineStatsServer) GetStatsOnlineIpList(ctx context.Context, req *myproto.GetStatsRequest) (*myproto.GetStatsOnlineIpListResponse, error) {
+	s.lastName = req.GetName()
+	s.lastReset = req.GetReset_()
+	return &myproto.GetStatsOnlineIpListResponse{
+		Name: req.GetName(),
+		Ips:  s.ips,
+	}, nil
+}
+
+func TestGetStatsOnlineIpList_WireCompatibilityAndGRPC(t *testing.T) {
+	// 1. Verify exact protobuf wire format for GetStatsRequest{name:1, reset:2}
+	req := &myproto.GetStatsRequest{
+		Name:   "user>>>alice@example.com>>>online",
+		Reset_: true,
+	}
+	rawReq, err := gproto.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal GetStatsRequest failed: %v", err)
+	}
+	var gotName string
+	var gotReset bool
+	for b := rawReq; len(b) > 0; {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			t.Fatalf("ConsumeTag failed")
+		}
+		b = b[n:]
+		switch num {
+		case 1:
+			if typ != protowire.BytesType {
+				t.Fatalf("field 1 expected BytesType, got %v", typ)
+			}
+			v, m := protowire.ConsumeString(b)
+			if m < 0 {
+				t.Fatalf("ConsumeString failed")
+			}
+			gotName = v
+			b = b[m:]
+		case 2:
+			if typ != protowire.VarintType {
+				t.Fatalf("field 2 expected VarintType, got %v", typ)
+			}
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				t.Fatalf("ConsumeVarint failed")
+			}
+			gotReset = v != 0
+			b = b[m:]
+		default:
+			t.Fatalf("unexpected field number %d", num)
+		}
+	}
+	if gotName != req.Name || !gotReset {
+		t.Fatalf("wire decode mismatch: name=%q reset=%v", gotName, gotReset)
+	}
+
+	// 2. Build raw Xray-core wire response manually (name:1, map<string,int64> ips:2) and unmarshal
+	var entry []byte
+	entry = protowire.AppendTag(entry, 1, protowire.BytesType)
+	entry = protowire.AppendString(entry, "203.0.113.10")
+	entry = protowire.AppendTag(entry, 2, protowire.VarintType)
+	entry = protowire.AppendVarint(entry, 1733300000)
+
+	var rawResp []byte
+	rawResp = protowire.AppendTag(rawResp, 1, protowire.BytesType)
+	rawResp = protowire.AppendString(rawResp, "user>>>alice@example.com>>>online")
+	rawResp = protowire.AppendTag(rawResp, 2, protowire.BytesType)
+	rawResp = protowire.AppendBytes(rawResp, entry)
+
+	var decoded myproto.GetStatsOnlineIpListResponse
+	if err := gproto.Unmarshal(rawResp, &decoded); err != nil {
+		t.Fatalf("unmarshal raw wire response failed: %v", err)
+	}
+	if decoded.GetName() != "user>>>alice@example.com>>>online" {
+		t.Fatalf("unexpected decoded name: %q", decoded.GetName())
+	}
+	if decoded.GetIps()["203.0.113.10"] != 1733300000 {
+		t.Fatalf("unexpected decoded ips: %+v", decoded.GetIps())
+	}
+
+	// 3. Round-trip over bufconn gRPC via /xray.app.stats.command.StatsService/GetStatsOnlineIpList
+	lis := bufconn.Listen(1024 * 1024)
+	srv := grpc.NewServer()
+	onlineSrv := &mockOnlineStatsServer{
+		ips: map[string]int64{
+			"198.51.100.1": 1733300001,
+			"2001:db8::1":  1733300002,
+		},
+	}
+	myproto.RegisterFullStatsServiceServer(srv, onlineSrv)
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+
+	ctx := context.Background()
+	conn, err := grpc.DialContext(ctx, "bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	cli := myproto.NewStatsOnlineClient(conn)
+	resp, err := cli.GetStatsOnlineIpList(ctx, &myproto.GetStatsRequest{
+		Name: "user>>>alice@example.com>>>online",
+	})
+	if err != nil {
+		t.Fatalf("GetStatsOnlineIpList RPC failed: %v", err)
+	}
+	if onlineSrv.lastName != "user>>>alice@example.com>>>online" || len(resp.GetIps()) != 2 {
+		t.Fatalf("unexpected RPC response: lastName=%q ips=%+v", onlineSrv.lastName, resp.GetIps())
 	}
 }

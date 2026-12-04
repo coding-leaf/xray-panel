@@ -94,6 +94,8 @@
         @test="testTelegram"
       />
 
+      <IpLimitPolicySection :settings="settings" @patch="patchSetting" />
+
       <DatabaseBackupSection
         :settings="settings"
         :status="backup.status.value"
@@ -155,6 +157,7 @@ import { useDatabaseBackup } from './settings/composables/useDatabaseBackup'
 import { useMasterGeoData } from './settings/composables/useMasterGeoData'
 import { useSystemSettings } from './settings/composables/useSystemSettings'
 import DatabaseBackupSection from './settings/components/DatabaseBackupSection.vue'
+import IpLimitPolicySection from './settings/components/IpLimitPolicySection.vue'
 import SecurityAuthSection from './settings/components/SecurityAuthSection.vue'
 import SubExportSection from './settings/components/SubExportSection.vue'
 import SystemCoreSection from './settings/components/SystemCoreSection.vue'

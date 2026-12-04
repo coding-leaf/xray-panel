@@ -343,12 +343,18 @@ func TestXrayCore_GRPC_RealBinary(t *testing.T) {
 		t.Fatalf("Mutation UUID AddUser failed: %v\nxray logs:\n%s", err, logBuf.String())
 	}
 
-	// 3. QueryTrafficStats
+	// 3. QueryTrafficStats & GetUserOnlineIPs (real Xray GetStatsOnlineIpList wire compatibility)
 	stats, err := client.QueryTrafficStats(ctx, false)
 	if err != nil {
 		t.Fatalf("QueryTrafficStats failed: %v\nxray logs:\n%s", err, logBuf.String())
 	}
 	t.Logf("QueryTrafficStats succeeded, record count: %d", len(stats))
+
+	onlineIPs, err := client.GetUserOnlineIPs(ctx, rotatedUUIDUser.Email)
+	if err != nil {
+		t.Fatalf("GetUserOnlineIPs against real Xray failed: %v\nxray logs:\n%s", err, logBuf.String())
+	}
+	t.Logf("GetUserOnlineIPs against real Xray succeeded (offline user -> %d IPs)", len(onlineIPs))
 
 	// 4. Teardown all users across protocols
 	if err := client.RemoveUser(ctx, "vless-test", rotatedUUIDUser.Email); err != nil {

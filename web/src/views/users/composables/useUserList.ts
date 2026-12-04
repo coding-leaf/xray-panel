@@ -1,17 +1,24 @@
 import { ref, shallowRef, computed } from 'vue'
 import api from '../../../api'
-import { batchDeleteUsers as batchDeleteUsersApi } from '../../../api/users'
+import {
+  batchDeleteUsers as batchDeleteUsersApi,
+  unsuspendUser as unsuspendUserApi,
+} from '../../../api/users'
 import { useActiveNode } from '../../../composables/useActiveNode'
 import { toast } from '../../../utils/toast'
 import type { UserItem } from '../types'
 import { UserSubscriptionService } from '../services/subscription'
 
-export type StatusFilterType = 'all' | 'online' | 'enabled' | 'disabled' | 'expired' | 'overquota'
+export type StatusFilterType =
+  'all' | 'online' | 'suspended' | 'enabled' | 'disabled' | 'expired' | 'overquota'
 
 export interface UserSpeedState {
   upSpeed: number
   downSpeed: number
   isOnline: boolean
+  onlineIpCount: number
+  onlineIps: string[]
+  suspendedUntil: number
 }
 
 export function useUserList() {
@@ -21,6 +28,7 @@ export function useUserList() {
   const userSpeeds = shallowRef<Record<string, UserSpeedState>>({})
   const selectedUserIds = ref<number[]>([])
   const loading = ref(false)
+  const unsuspendingUserId = ref<number | null>(null)
 
   // Search & Filter
   const searchQuery = ref('')
@@ -32,17 +40,49 @@ export function useUserList() {
 
   const selectedUserIdSet = computed(() => new Set(selectedUserIds.value))
 
+  const getUserOnlineIps = (user: UserItem): string[] => {
+    const live = userSpeeds.value[user.email]
+    if (live) return live.onlineIps
+    return Array.isArray(user.onlineIps) ? user.onlineIps : []
+  }
+
+  const getUserOnlineIpCount = (user: UserItem): number => {
+    const live = userSpeeds.value[user.email]
+    if (live) return live.onlineIpCount
+    return typeof user.onlineIpCount === 'number'
+      ? user.onlineIpCount
+      : Array.isArray(user.onlineIps)
+        ? user.onlineIps.length
+        : 0
+  }
+
+  const getUserSuspendedUntil = (user: UserItem): number => {
+    const live = userSpeeds.value[user.email]
+    if (live !== undefined) return live.suspendedUntil
+    return user.suspendedUntil || 0
+  }
+
+  const isUserSuspended = (user: UserItem, now = Date.now()): boolean => {
+    return getUserSuspendedUntil(user) > now
+  }
+
+  const getSuspendRemainingMinutes = (user: UserItem, now = Date.now()): number => {
+    const until = getUserSuspendedUntil(user)
+    if (until <= now) return 0
+    return Math.max(1, Math.ceil((until - now) / 60000))
+  }
+
   const isUserOnline = (user: UserItem): boolean => {
     const live = userSpeeds.value[user.email]
-    return live ? live.isOnline : Boolean(user.isOnline)
+    if (live) return Boolean(live.isOnline || live.onlineIpCount > 0)
+    return Boolean(user.isOnline || (user.onlineIpCount || 0) > 0)
   }
 
   // KPI Metrics
   const onlineUsersCount = computed(() => {
     let count = 0
-    const speeds = userSpeeds.value
     for (const u of users.value) {
-      if (speeds[u.email]?.isOnline) count++
+      if (isUserOnline(u)) count++
     }
     return count
   })
@@ -53,7 +93,8 @@ export function useUserList() {
       const expired = u.expireTime > 0 && u.expireTime < now
       const overquota = u.totalBytes > 0 && u.upBytes + u.downBytes >= u.totalBytes
       const disabled = !u.enabled
-      return expired || overquota || disabled
+      const suspended = isUserSuspended(u, now)
+      return expired || overquota || disabled || suspended
     }).length
   })
 
@@ -70,6 +111,7 @@ export function useUserList() {
     user: UserItem
   ): 'default' | 'secondary' | 'outline' | 'success' | 'warning' | 'destructive' => {
     if (!user.enabled) return 'destructive'
+    if (isUserSuspended(user)) return 'warning'
     if (isUserExpired(user)) return 'warning'
     if (isUserOverQuota(user)) return 'destructive'
     if (isUserOnline(user)) return 'success'
@@ -78,6 +120,9 @@ export function useUserList() {
 
   const getUserStatusText = (user: UserItem): string => {
     if (!user.enabled) return '已停用'
+    if (isUserSuspended(user)) {
+      return `限流冷却中 · 剩 ${getSuspendRemainingMinutes(user)} 分钟`
+    }
     if (isUserExpired(user)) return '已到期'
     if (isUserOverQuota(user)) return '已超额'
     if (isUserOnline(user)) return '在线传输'
@@ -102,12 +147,12 @@ export function useUserList() {
     const query = searchQuery.value.trim().toLowerCase()
     const now = Date.now()
     const filter = statusFilter.value
-    const speeds = filter === 'online' ? userSpeeds.value : null
     const inbMap = inboundMetaMap.value
 
     return users.value.filter((user) => {
       // 状态过滤
-      if (filter === 'online' && !speeds?.[user.email]?.isOnline) return false
+      if (filter === 'online' && !isUserOnline(user)) return false
+      if (filter === 'suspended' && !isUserSuspended(user, now)) return false
       if (filter === 'enabled' && !user.enabled) return false
       if (filter === 'disabled' && user.enabled) return false
       if (filter === 'expired') {
@@ -125,10 +170,11 @@ export function useUserList() {
       const uuidMatch = user.uuid?.toLowerCase().includes(query)
       const subTokenMatch = user.subToken?.toLowerCase().includes(query)
       const remarkMatch = user.remark?.toLowerCase().includes(query)
+      const ipMatch = getUserOnlineIps(user).some((ip) => ip.toLowerCase().includes(query))
       const inboundMatch = UserSubscriptionService.getNodeTags(user, inbMap).some((tag) =>
         tag.toLowerCase().includes(query)
       )
-      return emailMatch || uuidMatch || subTokenMatch || remarkMatch || inboundMatch
+      return emailMatch || uuidMatch || subTokenMatch || remarkMatch || ipMatch || inboundMatch
     })
   })
 
@@ -167,11 +213,18 @@ export function useUserList() {
 
       const initialSpeeds: Record<string, UserSpeedState> = {}
       for (const u of list) {
-        if (u.isOnline || u.upSpeed || u.downSpeed) {
+        const onlineIps = Array.isArray(u.onlineIps) ? u.onlineIps : []
+        const onlineIpCount =
+          typeof u.onlineIpCount === 'number' ? u.onlineIpCount : onlineIps.length
+        const suspendedUntil = Number(u.suspendedUntil) || 0
+        if (u.isOnline || u.upSpeed || u.downSpeed || onlineIpCount > 0 || suspendedUntil > 0) {
           initialSpeeds[u.email] = {
             upSpeed: u.upSpeed || 0,
             downSpeed: u.downSpeed || 0,
-            isOnline: Boolean(u.isOnline),
+            isOnline: Boolean(u.isOnline || onlineIpCount > 0),
+            onlineIpCount,
+            onlineIps,
+            suspendedUntil,
           }
         }
       }
@@ -194,11 +247,18 @@ export function useUserList() {
         const next: Record<string, UserSpeedState> = {}
         for (const email of Object.keys(res)) {
           const s = res[email]
-          if (s && (s.isOnline || s.upSpeed > 0 || s.downSpeed > 0)) {
+          if (s && typeof s === 'object') {
+            const onlineIps = Array.isArray(s.onlineIps) ? s.onlineIps : []
+            const onlineIpCount =
+              typeof s.onlineIpCount === 'number' ? s.onlineIpCount : onlineIps.length
+            const suspendedUntil = Number(s.suspendedUntil) || 0
             next[email] = {
-              upSpeed: s.upSpeed || 0,
-              downSpeed: s.downSpeed || 0,
-              isOnline: Boolean(s.isOnline),
+              upSpeed: Number(s.upSpeed) || 0,
+              downSpeed: Number(s.downSpeed) || 0,
+              isOnline: Boolean(s.isOnline || onlineIpCount > 0),
+              onlineIpCount,
+              onlineIps,
+              suspendedUntil,
             }
           }
         }
@@ -344,6 +404,21 @@ export function useUserList() {
     }
   }
 
+  const unsuspendUser = async (userId: number) => {
+    if (unsuspendingUserId.value === userId) return
+    unsuspendingUserId.value = userId
+    try {
+      await unsuspendUserApi(userId)
+      toast.success('已解除用户限流冷却并恢复授权')
+      await fetchAll()
+      await fetchSpeeds()
+    } catch (err: any) {
+      toast.error('解除限流失败：' + err)
+    } finally {
+      unsuspendingUserId.value = null
+    }
+  }
+
   return {
     users,
     availableInbounds,
@@ -352,6 +427,7 @@ export function useUserList() {
     selectedUserIds,
     selectedUserIdSet,
     loading,
+    unsuspendingUserId,
     searchQuery,
     statusFilter,
     filteredUsers,
@@ -361,6 +437,11 @@ export function useUserList() {
     attentionUsersCount,
     isUserExpired,
     isUserOverQuota,
+    isUserSuspended,
+    getUserSuspendedUntil,
+    getSuspendRemainingMinutes,
+    getUserOnlineIpCount,
+    getUserOnlineIps,
     getUserBadgeVariant,
     getUserStatusText,
     getTrafficPercent,
@@ -374,6 +455,7 @@ export function useUserList() {
     batchSetStatus,
     batchDeleteUsers,
     toggleUserEnabled,
+    unsuspendUser,
     deleteUser,
     resetTraffic,
     resetUserSubToken,

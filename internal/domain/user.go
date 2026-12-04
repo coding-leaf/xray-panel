@@ -21,16 +21,19 @@ type User struct {
 	ExpireTime  int64     `gorm:"default:0" json:"expireTime"` // 毫秒时间戳，0 为永不过期
 	ResetDay    int       `gorm:"column:reset_day;index:idx_users_reset_day_month,priority:1;default:0" json:"resetDay"` // 每月几号重置流量 (0为不重置, 1-31)
 	LastResetMonth int    `gorm:"column:last_reset_month;index:idx_users_reset_day_month,priority:2;default:0" json:"lastResetMonth"` // 最近一次重置年月 (格式如 202608)
-	IPLimit     int       `gorm:"column:ip_limit;default:0" json:"ipLimit"`   // 并发连接限制 (0为不限制)
-	Enabled     bool      `gorm:"index:idx_users_enabled_total_bytes,priority:1;default:true" json:"enabled"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	IPLimit        int       `gorm:"column:ip_limit;default:0" json:"ipLimit"`                  // 并发连接限制 (0为不限制)
+	SuspendedUntil int64     `gorm:"column:suspended_until;default:0" json:"suspendedUntil"`    // IP 超限临时限流截止时间 (Unix 毫秒, 0 为未限流)
+	Enabled        bool      `gorm:"index:idx_users_enabled_total_bytes,priority:1;default:true" json:"enabled"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 
 	// 内存运行时实时速率与在线状态 (不入持久化表)
-	UpSpeed    int64 `gorm:"-" json:"upSpeed"`    // Bytes/s
-	DownSpeed  int64 `gorm:"-" json:"downSpeed"`  // Bytes/s
-	LastActive int64 `gorm:"-" json:"lastActive"` // Unix 毫秒
-	IsOnline   bool  `gorm:"-" json:"isOnline"`
+	UpSpeed       int64    `gorm:"-" json:"upSpeed"`       // Bytes/s
+	DownSpeed     int64    `gorm:"-" json:"downSpeed"`     // Bytes/s
+	LastActive    int64    `gorm:"-" json:"lastActive"`    // Unix 毫秒
+	IsOnline      bool     `gorm:"-" json:"isOnline"`
+	OnlineIPCount int      `gorm:"-" json:"onlineIpCount"`
+	OnlineIPs     []string `gorm:"-" json:"onlineIps"`
 }
 
 // GetInboundTagList 获取该用户所属的所有节点 Tag 列表
@@ -120,21 +123,39 @@ func (u *User) IsTrafficExceeded() bool {
 
 // IsExpired 检查是否已过期
 func (u *User) IsExpired() bool {
-	return u.ExpireTime > 0 && time.Now().UnixMilli() > u.ExpireTime
+	return u.IsExpiredAt(time.Now().UnixMilli())
 }
 
-// IsActive 检查用户是否处于正常可用状态（未禁用、未超额、未过期）
-func (u *User) IsActive() bool {
+// IsExpiredAt 检查用户在给定毫秒时间戳是否已过期
+func (u *User) IsExpiredAt(nowMs int64) bool {
+	return u.ExpireTime > 0 && nowMs > u.ExpireTime
+}
+
+// IsSuspendedAt 检查用户在给定毫秒时间戳是否处于 IP 超限临时限流期
+func (u *User) IsSuspendedAt(nowMs int64) bool {
+	return u.SuspendedUntil > 0 && nowMs < u.SuspendedUntil
+}
+
+// IsActiveAt 检查用户在给定毫秒时间戳是否处于正常可用状态（未禁用、未超额、未过期、未处于临时限流期）
+func (u *User) IsActiveAt(nowMs int64) bool {
 	if !u.Enabled {
 		return false
 	}
 	if u.IsTrafficExceeded() {
 		return false
 	}
-	if u.IsExpired() {
+	if u.IsExpiredAt(nowMs) {
+		return false
+	}
+	if u.IsSuspendedAt(nowMs) {
 		return false
 	}
 	return true
+}
+
+// IsActive 检查用户是否处于正常可用状态（未禁用、未超额、未过期、未处于临时限流期）
+func (u *User) IsActive() bool {
+	return u.IsActiveAt(time.Now().UnixMilli())
 }
 
 type NodeShareInfo struct {

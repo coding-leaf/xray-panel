@@ -34,6 +34,11 @@ type UserQueryRepository interface {
 	ListMonthlyResetCandidates(ctx context.Context, currentYearMonth int) ([]User, error)
 }
 
+// UserSuspensionRepository 定义用户临时限流单列更新接口（仅更新 suspended_until，保护流量与 enabled 列）
+type UserSuspensionRepository interface {
+	UpdateSuspendedUntil(ctx context.Context, id uint, suspendedUntil int64) error
+}
+
 // InboundTrafficSummary 保存 Dashboard 所需的 SQL 聚合入站流量与数量统计
 type InboundTrafficSummary struct {
 	TotalCount int64

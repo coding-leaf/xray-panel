@@ -1,6 +1,7 @@
 <template>
-  <!-- Global Toast Notification Container -->
+  <!-- Global Toast & Confirm Containers -->
   <ToastContainer />
+  <ConfirmDialog />
 
   <div v-if="isBlankLayout" class="min-h-screen bg-background">
     <router-view />
@@ -364,7 +365,9 @@ import {
   Server,
 } from 'lucide-vue-next'
 import ToastContainer from './components/ToastContainer.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
 import { toast } from './utils/toast'
+import { confirmDialog } from './utils/confirm'
 import api from './api'
 import { useActiveNode } from './composables/useActiveNode'
 import { isMockMode } from './mock/env'
@@ -407,7 +410,13 @@ const statusPill = computed(() => {
 
 const isMock = computed(() => isMockMode())
 const handleResetDemo = async () => {
-  if (confirm('确认将演示数据重置为初始状态吗？')) {
+  const confirmed = await confirmDialog({
+    title: '重置演示数据',
+    message: '确认将演示数据重置为初始状态吗？',
+    confirmText: '确认重置',
+    variant: 'warning',
+  })
+  if (confirmed) {
     const { resetMockState } = await import('./mock')
     resetMockState()
     toast.success('已恢复初始状态')

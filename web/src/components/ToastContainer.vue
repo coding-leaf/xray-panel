@@ -2,7 +2,7 @@
   <div
     aria-live="polite"
     aria-atomic="false"
-    class="fixed top-5 left-4 right-4 sm:left-auto sm:right-5 sm:w-80 z-50 flex flex-col gap-2.5 pointer-events-none"
+    class="fixed top-5 left-4 right-4 sm:left-auto sm:right-5 sm:w-80 z-[70] flex flex-col gap-2.5 pointer-events-none"
   >
     <transition-group name="toast-slide">
       <div

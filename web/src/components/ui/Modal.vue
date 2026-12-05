@@ -1,39 +1,31 @@
 <template>
   <Teleport to="body">
-    <div
-      v-if="modelValue"
-      class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-    >
-      <!-- Backdrop -->
-      <transition
-        enter-active-class="transition-opacity duration-200 ease-out"
-        enter-from-class="opacity-0"
-        enter-to-class="opacity-100"
-        leave-active-class="transition-opacity duration-150 ease-in"
-        leave-from-class="opacity-100"
-        leave-to-class="opacity-0"
+    <Transition name="modal-fade" :duration="{ enter: 200, leave: 150 }" appear>
+      <div
+        v-if="modelValue"
+        :class="[
+          'fixed inset-0 flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain',
+          zIndexClass,
+        ]"
       >
-        <div v-if="modelValue" class="fixed inset-0 bg-black/75" @click="close" />
-      </transition>
-
-      <!-- Modal Content Panel -->
-      <transition
-        enter-active-class="transition-all duration-200 ease-out"
-        enter-from-class="opacity-0 scale-95"
-        enter-to-class="opacity-100 scale-100"
-        leave-active-class="transition-all duration-150 ease-in"
-        leave-from-class="opacity-100 scale-100"
-        leave-to-class="opacity-0 scale-95"
-      >
+        <!-- Backdrop -->
         <div
-          v-if="modelValue"
+          class="modal-backdrop fixed inset-0 bg-black/75"
+          @pointerdown.self="onBackdropPointerDown"
+          @pointerup.self="onBackdropPointerUp"
+          @pointercancel="backdropPointerDown = false"
+        />
+
+        <!-- Modal Content Panel -->
+        <div
           ref="panelRef"
           tabindex="-1"
           role="dialog"
           aria-modal="true"
           :aria-labelledby="title ? titleId : undefined"
+          :aria-describedby="describedBy || undefined"
           :class="[
-            'relative z-10 w-full bg-neutral-950 border border-border rounded-lg shadow-2xl flex flex-col overflow-hidden max-h-[90vh] focus:outline-none',
+            'modal-panel relative z-10 w-full bg-neutral-950 border border-border rounded-lg shadow-2xl flex flex-col overflow-hidden max-h-[90vh] focus:outline-none',
             sizeClass,
           ]"
         >
@@ -74,7 +66,7 @@
           <slot name="sub-header" />
 
           <!-- Body -->
-          <div class="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+          <div class="flex-1 overflow-y-auto overscroll-contain p-5 space-y-4 text-xs">
             <slot />
           </div>
 
@@ -86,8 +78,8 @@
             <slot name="footer" />
           </div>
         </div>
-      </transition>
-    </div>
+      </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -95,23 +87,31 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { X } from 'lucide-vue-next'
 import { nextUid } from '../../utils/uid'
+import { isTopOverlay, popOverlay, pushOverlay } from '../../utils/overlayStack'
 
 interface ModalProps {
   modelValue: boolean
   title?: string
   description?: string
+  describedBy?: string
   size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl'
+  zIndexClass?: string
 }
 
 const props = withDefaults(defineProps<ModalProps>(), {
   title: '',
   description: '',
+  describedBy: '',
   size: 'md',
+  zIndexClass: 'z-50',
 })
 
+const overlayId = nextUid('modal-overlay')
 const titleId = nextUid('modal-title')
 const panelRef = ref<HTMLElement | null>(null)
 let previousActiveElement: HTMLElement | null = null
+let backdropPointerDown = false
+let isActive = false
 
 const sizeMap: Record<NonNullable<ModalProps['size']>, string> = {
   sm: 'max-w-md',
@@ -136,12 +136,24 @@ const restoreFocus = () => {
 }
 
 const close = () => {
+  backdropPointerDown = false
   emit('update:modelValue', false)
   emit('close')
 }
 
+const onBackdropPointerDown = () => {
+  backdropPointerDown = true
+}
+
+const onBackdropPointerUp = () => {
+  if (backdropPointerDown) {
+    close()
+  }
+  backdropPointerDown = false
+}
+
 const handleKeyDown = (e: KeyboardEvent) => {
-  if (e.key === 'Escape' && props.modelValue) {
+  if (e.key === 'Escape' && props.modelValue && isTopOverlay(overlayId)) {
     close()
   }
 }
@@ -149,18 +161,30 @@ const handleKeyDown = (e: KeyboardEvent) => {
 watch(
   () => props.modelValue,
   (val) => {
-    if (val) {
+    if (val && !isActive) {
+      isActive = true
+      backdropPointerDown = false
       previousActiveElement =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null
-      document.body.style.overflow = 'hidden'
+        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null
+      pushOverlay(overlayId)
       nextTick(() => {
-        panelRef.value?.focus()
+        const autofocusEl = panelRef.value?.querySelector<HTMLElement>('[data-autofocus]')
+        if (autofocusEl) {
+          autofocusEl.focus()
+        } else {
+          panelRef.value?.focus()
+        }
       })
-    } else {
-      document.body.style.overflow = ''
+    } else if (!val && isActive) {
+      isActive = false
+      backdropPointerDown = false
+      popOverlay(overlayId)
       restoreFocus()
     }
-  }
+  },
+  { immediate: true }
 )
 
 onMounted(() => {
@@ -169,7 +193,56 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown)
-  document.body.style.overflow = ''
-  restoreFocus()
+  if (isActive) {
+    isActive = false
+    popOverlay(overlayId)
+    restoreFocus()
+  }
 })
 </script>
+
+<style scoped>
+.modal-fade-enter-active .modal-backdrop {
+  transition: opacity 0.2s ease-out;
+}
+.modal-fade-leave-active .modal-backdrop {
+  transition: opacity 0.15s ease-in;
+}
+.modal-fade-enter-from .modal-backdrop,
+.modal-fade-leave-to .modal-backdrop {
+  opacity: 0;
+}
+
+.modal-fade-enter-active .modal-panel {
+  transition:
+    opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.modal-fade-leave-active .modal-panel {
+  transition:
+    opacity 0.15s ease-in,
+    transform 0.15s ease-in;
+}
+.modal-fade-enter-from .modal-panel,
+.modal-fade-leave-to .modal-panel {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .modal-fade-enter-from .modal-panel {
+    transform: scale(0.96) translateY(4px);
+  }
+  .modal-fade-leave-to .modal-panel {
+    transform: scale(0.97) translateY(2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-fade-enter-active .modal-backdrop,
+  .modal-fade-leave-active .modal-backdrop,
+  .modal-fade-enter-active .modal-panel,
+  .modal-fade-leave-active .modal-panel {
+    transition-duration: 0.1s;
+  }
+}
+</style>

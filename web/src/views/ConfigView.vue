@@ -124,7 +124,7 @@
         v-model="rawContent"
         :readonly="isReadOnly"
         spellcheck="false"
-        class="w-full h-[600px] bg-neutral-950 text-foreground font-['JetBrains_Mono',monospace] text-xs p-4 focus:outline-none leading-relaxed resize-none selection:bg-brand-500 selection:text-white"
+        class="w-full h-[600px] bg-neutral-950 text-foreground font-mono text-xs p-4 focus:outline-none leading-relaxed resize-none selection:bg-neutral-700 selection:text-foreground"
         :class="isReadOnly ? 'text-neutral-300 cursor-default' : ''"
         placeholder="正在加载配置文件..."
       ></textarea>
@@ -198,6 +198,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { CheckCircle2, AlertCircle, Save, History, Lock, RefreshCw, Copy } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import { toast } from '../utils/toast'
+import { confirmDialog } from '../utils/confirm'
 import { copyText } from '../utils/clipboard'
 import { formatDateTime as formatDate } from '../utils/format'
 import api from '../api'
@@ -270,7 +271,13 @@ const openSnapshotsModal = async () => {
 }
 
 const rollbackToSnapshot = async (id: number) => {
-  if (!confirm('确定回滚至该历史快照版本吗？当前配置将被替换并自动重载。')) return
+  const confirmed = await confirmDialog({
+    title: '回滚历史快照',
+    message: '确定回滚至该历史快照版本吗？当前配置将被替换并自动重载。',
+    confirmText: '确认回滚',
+    variant: 'warning',
+  })
+  if (!confirmed) return
   rollingBack.value = true
   try {
     await api.post(`/config/snapshots/${id}/rollback`)
@@ -313,7 +320,13 @@ const validateConfig = async () => {
 }
 
 const saveConfig = async () => {
-  if (!confirm('确定保存并覆盖当前的 Xray 核心配置吗？')) return
+  const confirmed = await confirmDialog({
+    title: '覆盖核心配置',
+    message: '确定保存并覆盖当前的 Xray 核心配置吗？',
+    confirmText: '保存并覆盖',
+    variant: 'warning',
+  })
+  if (!confirmed) return
   saving.value = true
   testResult.value = null
   try {

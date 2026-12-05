@@ -1,6 +1,7 @@
 import { onUnmounted, ref } from 'vue'
 import api from '../../../api'
 import { toast } from '../../../utils/toast'
+import { confirmDialog } from '../../../utils/confirm'
 
 export function useMasterGeoData() {
   const geodataStatus = ref<any>(null)
@@ -78,11 +79,14 @@ export function useMasterGeoData() {
   }
 
   const updateGeoData = async () => {
-    if (
-      !confirm(
-        '确定在线更新本机 Master 的 GeoIP / GeoSite 规则库吗？更新完成后将自动重载 Xray 核心。'
-      )
-    ) {
+    const confirmed = await confirmDialog({
+      title: '更新 GeoIP / GeoSite 规则库',
+      message:
+        '确定在线更新本机 Master 的 GeoIP / GeoSite 规则库吗？更新完成后将自动重载 Xray 核心。',
+      confirmText: '开始更新',
+      variant: 'default',
+    })
+    if (!confirmed) {
       return
     }
     stopGeoTimers()

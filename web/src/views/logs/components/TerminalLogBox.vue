@@ -14,7 +14,7 @@
 
     <div
       :class="[
-        'h-[600px] overflow-y-auto p-4 sm:p-5 font-[\'JetBrains_Mono\',monospace] leading-[1.7] select-text space-y-0.5 bg-neutral-950 text-foreground',
+        'h-[600px] overflow-y-auto p-4 sm:p-5 font-mono leading-[1.7] select-text space-y-0.5 bg-neutral-950 text-foreground',
         fontSizeClass,
       ]"
     >

@@ -1,36 +1,24 @@
 <template>
   <Teleport to="body">
-    <div v-if="modelValue" class="fixed inset-0 z-50 flex justify-end">
-      <!-- Backdrop -->
-      <transition
-        enter-active-class="transition-opacity duration-200 ease-out"
-        enter-from-class="opacity-0"
-        enter-to-class="opacity-100"
-        leave-active-class="transition-opacity duration-150 ease-in"
-        leave-from-class="opacity-100"
-        leave-to-class="opacity-0"
-      >
-        <div v-if="modelValue" class="fixed inset-0 bg-black/65" @click="close" />
-      </transition>
-
-      <!-- Drawer Content Panel -->
-      <transition
-        enter-active-class="transition-transform duration-200 ease-out"
-        enter-from-class="translate-x-full"
-        enter-to-class="translate-x-0"
-        leave-active-class="transition-transform duration-150 ease-in"
-        leave-from-class="translate-x-0"
-        leave-to-class="translate-x-full"
-      >
+    <Transition name="drawer-slide" :duration="{ enter: 220, leave: 180 }" appear>
+      <div v-if="modelValue" :class="['fixed inset-0 flex justify-end', zIndexClass]">
+        <!-- Backdrop -->
         <div
-          v-if="modelValue"
+          class="drawer-backdrop fixed inset-0 bg-black/65"
+          @pointerdown.self="onBackdropPointerDown"
+          @pointerup.self="onBackdropPointerUp"
+          @pointercancel="backdropPointerDown = false"
+        />
+
+        <!-- Drawer Content Panel -->
+        <div
           ref="panelRef"
           tabindex="-1"
           role="dialog"
           aria-modal="true"
           :aria-labelledby="title ? titleId : undefined"
           :class="[
-            'relative z-10 h-full bg-neutral-950 border-l border-border flex flex-col shadow-2xl overflow-hidden focus:outline-none',
+            'drawer-panel relative z-10 h-full bg-neutral-950 border-l border-border flex flex-col shadow-2xl overflow-hidden focus:outline-none',
             widthClass,
           ]"
         >
@@ -61,7 +49,7 @@
           </div>
 
           <!-- Body -->
-          <div class="flex-1 overflow-y-auto p-5 space-y-5">
+          <div class="flex-1 overflow-y-auto overscroll-contain p-5 space-y-5">
             <slot />
           </div>
 
@@ -73,8 +61,8 @@
             <slot name="footer" />
           </div>
         </div>
-      </transition>
-    </div>
+      </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -82,23 +70,29 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { X } from 'lucide-vue-next'
 import { nextUid } from '../../utils/uid'
+import { isTopOverlay, popOverlay, pushOverlay } from '../../utils/overlayStack'
 
 interface Props {
   modelValue: boolean
   title?: string
   description?: string
   width?: string
+  zIndexClass?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
   title: '',
   description: '',
   width: 'w-full sm:max-w-xl md:max-w-2xl',
+  zIndexClass: 'z-50',
 })
 
+const overlayId = nextUid('drawer-overlay')
 const titleId = nextUid('drawer-title')
 const panelRef = ref<HTMLElement | null>(null)
 let previousActiveElement: HTMLElement | null = null
+let backdropPointerDown = false
+let isActive = false
 
 const widthClass = computed(() => props.width)
 
@@ -115,12 +109,24 @@ const restoreFocus = () => {
 }
 
 const close = () => {
+  backdropPointerDown = false
   emit('update:modelValue', false)
   emit('close')
 }
 
+const onBackdropPointerDown = () => {
+  backdropPointerDown = true
+}
+
+const onBackdropPointerUp = () => {
+  if (backdropPointerDown) {
+    close()
+  }
+  backdropPointerDown = false
+}
+
 const handleKeyDown = (e: KeyboardEvent) => {
-  if (e.key === 'Escape' && props.modelValue) {
+  if (e.key === 'Escape' && props.modelValue && isTopOverlay(overlayId)) {
     close()
   }
 }
@@ -128,18 +134,30 @@ const handleKeyDown = (e: KeyboardEvent) => {
 watch(
   () => props.modelValue,
   (val) => {
-    if (val) {
+    if (val && !isActive) {
+      isActive = true
+      backdropPointerDown = false
       previousActiveElement =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null
-      document.body.style.overflow = 'hidden'
+        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null
+      pushOverlay(overlayId)
       nextTick(() => {
-        panelRef.value?.focus()
+        const autofocusEl = panelRef.value?.querySelector<HTMLElement>('[data-autofocus]')
+        if (autofocusEl) {
+          autofocusEl.focus()
+        } else {
+          panelRef.value?.focus()
+        }
       })
-    } else {
-      document.body.style.overflow = ''
+    } else if (!val && isActive) {
+      isActive = false
+      backdropPointerDown = false
+      popOverlay(overlayId)
       restoreFocus()
     }
-  }
+  },
+  { immediate: true }
 )
 
 onMounted(() => {
@@ -148,7 +166,54 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown)
-  document.body.style.overflow = ''
-  restoreFocus()
+  if (isActive) {
+    isActive = false
+    popOverlay(overlayId)
+    restoreFocus()
+  }
 })
 </script>
+
+<style scoped>
+.drawer-slide-enter-active .drawer-backdrop {
+  transition: opacity 0.22s ease-out;
+}
+.drawer-slide-leave-active .drawer-backdrop {
+  transition: opacity 0.18s ease-in;
+}
+.drawer-slide-enter-from .drawer-backdrop,
+.drawer-slide-leave-to .drawer-backdrop {
+  opacity: 0;
+}
+
+.drawer-slide-enter-active .drawer-panel {
+  transition:
+    opacity 0.22s ease-out,
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.drawer-slide-leave-active .drawer-panel {
+  transition:
+    opacity 0.18s ease-in,
+    transform 0.18s ease-in;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .drawer-slide-enter-from .drawer-panel,
+  .drawer-slide-leave-to .drawer-panel {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-slide-enter-from .drawer-panel,
+  .drawer-slide-leave-to .drawer-panel {
+    opacity: 0;
+  }
+  .drawer-slide-enter-active .drawer-backdrop,
+  .drawer-slide-leave-active .drawer-backdrop,
+  .drawer-slide-enter-active .drawer-panel,
+  .drawer-slide-leave-active .drawer-panel {
+    transition-duration: 0.1s;
+  }
+}
+</style>

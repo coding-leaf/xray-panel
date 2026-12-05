@@ -518,6 +518,7 @@ import {
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
 import { toast } from '../utils/toast'
+import { confirmDialog } from '../utils/confirm'
 import { formatBytes } from '../utils/format'
 import api from '../api'
 import { getRealityStatus, type RealitySummaryStatus } from '../api/reality'
@@ -619,7 +620,13 @@ const pollDashboard = async (forceReality = false) => {
 }
 
 const restartXray = async () => {
-  if (!confirm('确认全量重启 Xray 核心进程吗？（重启耗时约 1 秒）')) return
+  const confirmed = await confirmDialog({
+    title: '重启 Xray 核心',
+    message: '确认全量重启 Xray 核心进程吗？（重启耗时约 1 秒）',
+    confirmText: '确认重启',
+    variant: 'warning',
+  })
+  if (!confirmed) return
   restarting.value = true
   try {
     await api.post('/service/restart')

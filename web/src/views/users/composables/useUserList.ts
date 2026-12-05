@@ -6,6 +6,7 @@ import {
 } from '../../../api/users'
 import { useActiveNode } from '../../../composables/useActiveNode'
 import { toast } from '../../../utils/toast'
+import { confirmDialog } from '../../../utils/confirm'
 import type { UserItem } from '../types'
 import { UserSubscriptionService } from '../services/subscription'
 
@@ -274,8 +275,13 @@ export function useUserList() {
   // Single / Batch Operations
   const batchRenew = async (days: number) => {
     if (!selectedUserIds.value.length) return
-    if (!confirm(`确定为选中的 ${selectedUserIds.value.length} 位用户统一延期 ${days} 天吗？`))
-      return
+    const confirmed = await confirmDialog({
+      title: '批量延期用户',
+      message: `确定为选中的 ${selectedUserIds.value.length} 位用户统一延期 ${days} 天吗？`,
+      confirmText: '确认延期',
+      variant: 'default',
+    })
+    if (!confirmed) return
     try {
       await api.post('/users/batch-renew', {
         ids: selectedUserIds.value,
@@ -304,8 +310,13 @@ export function useUserList() {
 
   const batchResetTraffic = async () => {
     if (!selectedUserIds.value.length) return
-    if (!confirm(`确定重置选中的 ${selectedUserIds.value.length} 位用户的已用上下行流量吗？`))
-      return
+    const confirmed = await confirmDialog({
+      title: '批量重置流量',
+      message: `确定重置选中的 ${selectedUserIds.value.length} 位用户的已用上下行流量吗？`,
+      confirmText: '确认重置',
+      variant: 'warning',
+    })
+    if (!confirmed) return
     try {
       await api.post('/users/batch-reset-traffic', {
         ids: selectedUserIds.value,
@@ -321,7 +332,13 @@ export function useUserList() {
   const batchSetStatus = async (enabled: boolean) => {
     if (!selectedUserIds.value.length) return
     const action = enabled ? '启用' : '禁用'
-    if (!confirm(`确定批量${action}选中的 ${selectedUserIds.value.length} 位用户吗？`)) return
+    const confirmed = await confirmDialog({
+      title: `批量${action}用户`,
+      message: `确定批量${action}选中的 ${selectedUserIds.value.length} 位用户吗？`,
+      confirmText: `确认${action}`,
+      variant: enabled ? 'default' : 'warning',
+    })
+    if (!confirmed) return
     try {
       await api.post('/users/batch-status', {
         ids: selectedUserIds.value,
@@ -337,8 +354,13 @@ export function useUserList() {
 
   const batchDeleteUsers = async () => {
     if (!selectedUserIds.value.length) return
-    if (!confirm(`确定批量删除选中的 ${selectedUserIds.value.length} 位用户吗？此操作不可逆。`))
-      return
+    const confirmed = await confirmDialog({
+      title: '批量删除用户',
+      message: `确定批量删除选中的 ${selectedUserIds.value.length} 位用户吗？此操作不可逆。`,
+      confirmText: '确认删除',
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     try {
       await batchDeleteUsersApi(selectedUserIds.value)
       toast.success('已批量删除选中用户')
@@ -363,7 +385,13 @@ export function useUserList() {
   }
 
   const deleteUser = async (id: number) => {
-    if (!confirm('确定删除该用户并将其从所有节点下线吗？')) return false
+    const confirmed = await confirmDialog({
+      title: '删除用户',
+      message: '确定删除该用户并将其从所有节点下线吗？',
+      confirmText: '确认删除',
+      variant: 'destructive',
+    })
+    if (!confirmed) return false
     try {
       await api.delete(`/users/${id}`)
       toast.success('用户已删除')
@@ -376,7 +404,13 @@ export function useUserList() {
   }
 
   const resetTraffic = async (id: number) => {
-    if (!confirm('确定重置该用户的上下行流量吗？')) return
+    const confirmed = await confirmDialog({
+      title: '重置用户流量',
+      message: '确定重置该用户的上下行流量吗？',
+      confirmText: '确认重置',
+      variant: 'warning',
+    })
+    if (!confirmed) return
     try {
       await api.post(`/users/${id}/reset-traffic`)
       toast.success('用户已用流量已重置为 0')
@@ -389,10 +423,13 @@ export function useUserList() {
   const resetUserSubToken = async (
     userId: number
   ): Promise<{ subToken?: string; uuid?: string } | null> => {
-    if (
-      !confirm('确定重置该用户的订阅与连接密钥吗？所有旧设备将立即断开连接，旧订阅链接也将失效。')
-    )
-      return null
+    const confirmed = await confirmDialog({
+      title: '重置订阅与连接密钥',
+      message: '确定重置该用户的订阅与连接密钥吗？所有旧设备将立即断开连接，旧订阅链接也将失效。',
+      confirmText: '确认重置',
+      variant: 'destructive',
+    })
+    if (!confirmed) return null
     try {
       const res: any = await api.post(`/users/${userId}/reset-token`)
       toast.success('订阅与密钥已重置，旧设备已断开')

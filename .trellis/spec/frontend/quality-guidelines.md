@@ -38,6 +38,6 @@ cd web && mise x -- npm run build         # vite build -> web/dist
 
 ## 3. 安全、表单与文案红线
 
-- **防探测外壳与克制文案**：保留 `web/index.html`、`LoginView`、`PortalClaimView`、`App.vue` 的中性防探测文案（`System Management Console` 等）；Toast 使用克制中文控制台语气，禁感叹号 `！` 与冗余“已成功”，冒号用全角 `：`，中英文间留半角空格；用户可见反馈统一走 `toast` 单例（禁原生 `alert`/`confirm`）。
+- **防探测外壳与克制文案**：保留 `web/index.html`、`LoginView`、`PortalClaimView`、`App.vue` 的中性防探测文案（`System Management Console` 等）；Toast 与确认弹窗使用克制中文控制台语气，禁感叹号 `！` 与冗余“已成功”，冒号用全角 `：`，中英文间留半角空格；用户可见反馈与二次确认统一走 `toast` / `confirmDialog` 单例（禁原生 `alert`/`confirm`）。
 - **语义归因真实**：面板策略暂未开放的协议组合须注明“面板当前管理策略暂未开放/暂仅支持原生监听”，严禁误称为“Xray 不支持”；REALITY 必填项缺失须拦截提交；TLS 表单严禁出现 `allowInsecure`。
 - **零敏感硬编码**：源码、配置与 `web/src/mock/` 严禁出现真实公网 IP、生产域名、Token 或私钥。

@@ -92,24 +92,25 @@
     }
   },
   ".trellis/spec/frontend/components-and-routing.md": {
-    "specHash": "59f6b77a9dde9e19d46af7e667700aff",
+    "specHash": "7f252bb965a5e1bb648bb7a365e17721",
     "files": {
-      "web/src/components/ui/Drawer.vue": "dc044f173f167cc7405300401fa57142",
-      "web/src/components/ui/Modal.vue": "5271d911410f243cc9edab1a80172ed6",
+      "web/src/components/ui/Drawer.vue": "be041b56386f61273ae01574f3ca19ec",
+      "web/src/components/ui/Modal.vue": "fe4cef76352419bb91bde07c4beea47f",
       "web/src/components/xray/SecurityTlsRealityFields.vue": "9530d6770d0aaa1b6e403ec98bf08a29",
       "web/src/components/xray/TransportConfigFields.vue": "96112b0fb9734c741a5c1381f6cacf3b",
       "web/src/composables/useActiveNode.ts": "3a29f29966e3d4fda85943bac1e44dfd",
       "web/src/router/index.ts": "c0ffca17f1977f95be8203fd83554d10",
-      "web/src/style.css": "2c9114c331c34c8b3862ee236038fb15",
+      "web/src/style.css": "471762eb4ecde77d82578b2ce2175649",
+      "web/src/utils/confirm.ts": "062a517b5c02c896e418a056ad2fc154",
       "web/src/utils/toast.ts": "89d97151b3227efa9d6fd25959fcd935",
       "web/src/utils/uid.ts": "eed7855968140f8c0f87094193619755"
     }
   },
   ".trellis/spec/frontend/index.md": {
-    "specHash": "91e82dfea06c1de2b0ea29b034b85b14",
+    "specHash": "87bd988a62ee097ff9acf0bcf4502dce",
     "files": {
       "web/package.json": "ae79a6b86eceb9599a82bd5f3f8de78b",
-      "web/src/App.vue": "8f3e73be6f5c6d23dc2019ee76774f98",
+      "web/src/App.vue": "5878707d30be0314c7617079a8a6c430",
       "web/src/composables/useActiveNode.ts": "3a29f29966e3d4fda85943bac1e44dfd",
       "web/src/composables/useDesktopMedia.ts": "5d25bab534e324416fec10bf0fb1b57e",
       "web/src/composables/useMasterDashboard.ts": "9be11f13895249e10568b401867c604a",
@@ -119,10 +120,10 @@
     }
   },
   ".trellis/spec/frontend/quality-guidelines.md": {
-    "specHash": "91a94504dd78190408c04199dd41935a",
+    "specHash": "da9d1064036cd15aab3b74700dba6311",
     "files": {
       "web/eslint.config.js": "4e2eb19719c303d2719f9bc16347468b",
-      "web/index.html": "f6bd293625ed0b3daea89b300c9a26b0",
+      "web/index.html": "bf3a549816261a2cd4e4c992952aa3dc",
       "web/tsconfig.json": "693bebc2fcbb43ea18e2475e7273818b"
     }
   }

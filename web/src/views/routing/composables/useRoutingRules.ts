@@ -1,6 +1,7 @@
 import { computed, onUnmounted, ref, shallowRef, type Ref } from 'vue'
 import api from '../../../api'
 import { toast } from '../../../utils/toast'
+import { confirmDialog } from '../../../utils/confirm'
 import { buildPresetData } from '../presets'
 import type {
   RoutingConfig,
@@ -266,9 +267,12 @@ export function useRoutingRules({
         )
       )
       if (unknownTags.length > 0) {
-        const confirmed = confirm(
-          `检测到以下规则引用了当前节点尚不存在的出站 Tag：${unknownTags.join(', ')}\n继续保存可能导致 Agent xray -test 校验失败，确认继续保存吗？`
-        )
+        const confirmed = await confirmDialog({
+          title: '检测到未定义的出站 Tag',
+          message: `检测到以下规则引用了当前节点尚不存在的出站 Tag：${unknownTags.join(', ')}\n继续保存可能导致 Agent xray -test 校验失败，确认继续保存吗？`,
+          confirmText: '继续保存',
+          variant: 'warning',
+        })
         if (!confirmed) return
       }
     }

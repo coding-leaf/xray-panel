@@ -22,6 +22,8 @@ covers:
   - web/src/views/topology/**
   - web/src/utils/uid.ts
   - web/src/utils/toast.ts
+  - web/src/utils/confirm.ts
+  - web/src/utils/overlayStack.ts
   - web/src/utils/clipboard.ts
   - web/src/utils/format.ts
 watch:
@@ -32,6 +34,7 @@ watch:
   - web/src/components/xray/**
   - web/src/utils/uid.ts
   - web/src/utils/toast.ts
+  - web/src/utils/confirm.ts
   - web/src/composables/useActiveNode.ts
 ---
 
@@ -44,9 +47,9 @@ watch:
 ## 1. SFC、兼容基线与 Design Tokens
 
 - **Vue 3.4 禁 `useId()`**：当前锁定 `vue ^3.4.x`，不可使用 Vue 3.5+ 的 `useId()`，唯一 ID 统一走 `web/src/utils/uid.ts` 的 `nextUid(prefix)`；包裹型输入原语必须 `defineOptions({ inheritAttrs: false })` 透传 `$attrs` 至原生控件。
-- **SFC 与按钮规范**：全 `<script setup lang="ts">`，块序 `<template> → <script> → <style>`，全站 `<button>` 显式声明 `type`（ESLint 强制）；重型抽屉/弹窗用 `defineAsyncComponent` 懒加载。全站业务弹窗统一基于 `components/ui/Modal.vue`（如 `NodeDeleteModal`、`NodeTokenModal`、`LogClearModal`、`UserShareModal`、`UserTrafficModal`、`TotpSetupModal`、`TotpDisableModal`、`RoutingPresetModal`、`RoutingReorderModal`）；入出站共用传输层与 TLS/REALITY 字段收敛至 `components/xray/`（`TransportConfigFields.vue`、`SecurityTlsRealityFields.vue`）。
-- **保守渐进增强**：`Modal.vue` / `Drawer.vue` 保留 `Teleport + Transition` 骨架与底部安全区 `pb-[max(0.875rem, env(safe-area-inset-bottom))]`（不强迁原生 `<dialog>`），补齐 `role="dialog"` / `aria-modal` / 焦点恢复；滚动条遵循 `@supports not (scrollbar-color: auto)` 回退；动效支持 `prefers-reduced-motion`。
-- **Neutral Design Tokens（`web/src/style.css`）**：全站暗色语义变量，**严禁毛玻璃 `backdrop-blur`/`glass-card`、彩色发光渐变与散落内联 Hex**；图标统一 `lucide-vue-next`，二维码 `qrcode.vue`，严禁引入重型图表/流程图库。
+- **SFC 与按钮规范**：全 `<script setup lang="ts">`，块序 `<template> → <script> → <style>`，全站 `<button>` 显式声明 `type`（ESLint 强制）；重型抽屉/弹窗用 `defineAsyncComponent` 懒加载。全站业务弹窗统一基于 `components/ui/Modal.vue`（含全局确认弹窗 `ConfirmDialog.vue` 及 `NodeDeleteModal`、`NodeTokenModal`、`LogClearModal`、`UserShareModal`、`UserTrafficModal`、`TotpSetupModal`、`TotpDisableModal`、`RoutingPresetModal`、`RoutingReorderModal`）；入出站共用传输层与 TLS/REALITY 字段收敛至 `components/xray/`（`TransportConfigFields.vue`、`SecurityTlsRealityFields.vue`）。
+- **保守渐进增强**：`Modal.vue` / `Drawer.vue` 保留 `Teleport + Transition` 骨架与底部安全区 `pb-[max(0.875rem, env(safe-area-inset-bottom))]`（不强迁原生 `<dialog>`），通过 `utils/overlayStack.ts` 统一管理嵌套遮罩的 `Esc` 栈顶隔离与 `body` 滚动锁，支持 `role="dialog"` / `aria-modal` / `[data-autofocus]` / 焦点恢复与 `pointerdown+pointerup` 遮罩防误触关闭；滚动条遵循 `@supports not (scrollbar-color: auto)` 回退；动效支持 `prefers-reduced-motion`。
+- **Neutral Design Tokens（`web/src/style.css`）**：全站暗色语义变量与 `color-scheme: dark`，纯本地系统无衬线/等宽字体栈（禁外链字体），**严禁毛玻璃 `backdrop-blur`/`glass-card`、彩色发光渐变与散落内联 Hex**；图标统一 `lucide-vue-next`，二维码 `qrcode.vue`，严禁引入重型图表/流程图库。
 
 ---
 

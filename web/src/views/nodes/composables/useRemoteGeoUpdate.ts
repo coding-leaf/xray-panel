@@ -3,6 +3,7 @@ import api from '../../../api'
 import type { NodeItem, RemoteGeoUpdateResult } from '../../../api/nodes'
 import { useNodeCommandPoll } from '../../../composables/useNodeCommandPoll'
 import { toast } from '../../../utils/toast'
+import { confirmDialog } from '../../../utils/confirm'
 
 export function useRemoteGeoUpdate(
   parsedNodeId: Ref<number | null>,
@@ -24,11 +25,13 @@ export function useRemoteGeoUpdate(
 
   const triggerRemoteGeoUpdate = async (node: NodeItem | null) => {
     if (!node || geoUpdating.value) return
-    if (
-      !confirm(
-        `确定向远端节点「${node.name}」按需下发 GeoData 更新吗？节点将校验文件体积并在重载失败时自动回滚。`
-      )
-    ) {
+    const confirmed = await confirmDialog({
+      title: '下发远端 GeoData 更新',
+      message: `确定向远端节点「${node.name}」按需下发 GeoData 更新吗？节点将校验文件体积并在重载失败时自动回滚。`,
+      confirmText: '确认下发',
+      variant: 'default',
+    })
+    if (!confirmed) {
       return
     }
     const reqSeq = geoPoll.nextSeq()

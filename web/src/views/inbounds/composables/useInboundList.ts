@@ -1,6 +1,7 @@
 import { ref, computed } from 'vue'
 import api from '../../../api'
 import { toast } from '../../../utils/toast'
+import { confirmDialog } from '../../../utils/confirm'
 import {
   getRealityStatus,
   checkRealityStatus,
@@ -516,7 +517,13 @@ export function useInboundList() {
   }
 
   const deleteInbound = async (id: number): Promise<boolean> => {
-    if (!confirm('确定删除该入站节点吗？')) return false
+    const confirmed = await confirmDialog({
+      title: '删除入站节点',
+      message: '确定删除该入站节点吗？',
+      confirmText: '确认删除',
+      variant: 'destructive',
+    })
+    if (!confirmed) return false
     try {
       await api.delete(`/inbounds/${id}`)
       toast.success('入站节点已删除')

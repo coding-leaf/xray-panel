@@ -9,6 +9,7 @@ import {
 } from '../../../api/nodes'
 import { useActiveNode } from '../../../composables/useActiveNode'
 import { toast } from '../../../utils/toast'
+import { confirmDialog } from '../../../utils/confirm'
 import { formatDateTime } from '../../../utils/format'
 
 export function getDesiredStateBadge(state: NodeDesiredState) {
@@ -260,11 +261,13 @@ export function useNodes() {
   }
 
   const rotateToken = async (node: NodeItem): Promise<RotateTokenResult | null> => {
-    if (
-      !confirm(
-        `确定为节点「${node.name}」轮换 Token 吗？旧 Token 将立即失效，需在对应服务器更新 Agent 服务配置。`
-      )
-    ) {
+    const confirmed = await confirmDialog({
+      title: '轮换节点 Token',
+      message: `确定为节点「${node.name}」轮换 Token 吗？旧 Token 将立即失效，需在对应服务器更新 Agent 服务配置。`,
+      confirmText: '确认轮换',
+      variant: 'destructive',
+    })
+    if (!confirmed) {
       return null
     }
     try {
@@ -280,11 +283,13 @@ export function useNodes() {
 
   const handleResetTraffic = async (node: NodeItem): Promise<boolean> => {
     if (resettingId.value === node.id) return false
-    if (
-      !confirm(
-        `确定重置节点「${node.name}」的本周期流量计数吗？若节点当前因配额触发自动摘流或熔断，重置后将自动恢复为 active。`
-      )
-    ) {
+    const confirmed = await confirmDialog({
+      title: '重置节点流量计数',
+      message: `确定重置节点「${node.name}」的本周期流量计数吗？若节点当前因配额触发自动摘流或熔断，重置后将自动恢复为 active。`,
+      confirmText: '确认重置',
+      variant: 'warning',
+    })
+    if (!confirmed) {
       return false
     }
     resettingId.value = node.id

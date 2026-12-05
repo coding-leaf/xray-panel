@@ -55,6 +55,7 @@ import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
 import { useRoute } from 'vue-router'
 import { Server } from 'lucide-vue-next'
 import { toast } from '../utils/toast'
+import { confirmDialog } from '../utils/confirm'
 import api from '../api'
 import { useActiveNode } from '../composables/useActiveNode'
 import type { OutboundItem, OutboundPayload } from './outbounds/types'
@@ -135,7 +136,13 @@ const saveOutbound = async (payload: OutboundPayload) => {
 }
 
 const deleteOutbound = async (tag: string) => {
-  if (!confirm(`确定删除出站节点 ${tag} 吗？`)) return
+  const confirmed = await confirmDialog({
+    title: '删除出站节点',
+    message: `确定删除出站节点 ${tag} 吗？`,
+    confirmText: '确认删除',
+    variant: 'destructive',
+  })
+  if (!confirmed) return
   try {
     await api.delete(`/outbounds/${encodeURIComponent(tag)}?nodeId=${effectiveNodeId.value}`)
     toast.success('出站节点已删除')

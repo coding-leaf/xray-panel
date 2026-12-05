@@ -4,6 +4,7 @@
 
 @layer base {
   :root {
+    color-scheme: dark;
     --background: 0 0% 4%; /* #0A0A0A */
     --foreground: 0 0% 98%; /* #FAFAFA */
     --card: 0 0% 7%; /* #121212 */
@@ -27,54 +28,13 @@
   }
 
   body {
-    background-color: #0a0a0a;
-    color: #fafafa;
+    background-color: hsl(var(--background));
+    color: hsl(var(--foreground));
     font-family:
-      -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Hiragino Sans GB',
+      'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-}
-
-/* Legacy Compatibility Layer - Aligned to Neutral Design System */
-.glass-panel {
-  background: #121212;
-  border: 1px solid #262626;
-}
-
-.glass-card {
-  background: #121212;
-  border: 1px solid #262626;
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
-}
-
-.glass-card:hover {
-  background: #171717;
-  border-color: #333333;
-}
-
-/* Legacy Button System */
-.btn-primary {
-  background: #fafafa;
-  color: #0a0a0a;
-  font-weight: 500;
-  border: 1px solid #e5e5e5;
-  transition: all 0.15s ease;
-}
-.btn-primary:hover:not(:disabled) {
-  background: #ececec;
-}
-
-.btn-secondary {
-  background: #1f1f1f;
-  border: 1px solid #262626;
-  color: #d4d4d4;
-  transition: all 0.15s ease;
-}
-.btn-secondary:hover:not(:disabled) {
-  background: #262626;
-  color: #fafafa;
 }
 
 /* Status Pulse Indicators */
@@ -111,17 +71,6 @@
   transform: translateY(-4px);
 }
 
-/* Modal Scale-Fade Animation */
-.modal-scale-enter-active,
-.modal-scale-leave-active {
-  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.modal-scale-enter-from,
-.modal-scale-leave-to {
-  opacity: 0;
-  transform: scale(0.98) translateY(4px);
-}
-
 /* Custom scrollbars */
 * {
   scrollbar-width: thin;
@@ -152,16 +101,12 @@
   }
 
   .fade-slide-enter-active,
-  .fade-slide-leave-active,
-  .modal-scale-enter-active,
-  .modal-scale-leave-active {
+  .fade-slide-leave-active {
     transition-duration: 0.01ms !important;
   }
 
   .fade-slide-enter-from,
-  .fade-slide-leave-to,
-  .modal-scale-enter-from,
-  .modal-scale-leave-to {
+  .fade-slide-leave-to {
     transform: none;
   }
 }

@@ -161,6 +161,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Gauge, Plus, Workflow, LayoutGrid } from 'lucide-vue-next'
 import api from '../api'
 import { toast } from '../utils/toast'
+import { confirmDialog } from '../utils/confirm'
 import { useActiveNode } from '../composables/useActiveNode'
 import { useOutboundRtt } from './nodes/composables/useOutboundRtt'
 import { useTopologyGraph } from './topology/composables/useTopologyGraph'
@@ -277,7 +278,13 @@ const editGateway = (inb: any) => {
 }
 
 const deleteGateway = async (id: number) => {
-  if (!confirm('确定删除该网关吗？')) return
+  const confirmed = await confirmDialog({
+    title: '删除接入网关',
+    message: '确定删除该网关吗？',
+    confirmText: '确认删除',
+    variant: 'destructive',
+  })
+  if (!confirmed) return
   try {
     await api.delete(`/inbounds/${id}`)
     toast.success('网关已删除')
@@ -303,7 +310,13 @@ const editOutbound = (ob: any) => {
 }
 
 const deleteOutbound = async (tag: string) => {
-  if (!confirm(`确定删除出站 ${tag} 吗？`)) return
+  const confirmed = await confirmDialog({
+    title: '删除落地出站',
+    message: `确定删除出站 ${tag} 吗？`,
+    confirmText: '确认删除',
+    variant: 'destructive',
+  })
+  if (!confirmed) return
   try {
     await api.delete(`/outbounds/${encodeURIComponent(tag)}?nodeId=${selectedNodeId.value}`)
     toast.success('出站已删除')
@@ -395,7 +408,13 @@ const deleteChannel = async (item: any) => {
     : isAggregated
       ? `确定删除聚合分流线路 "${name}" 吗？将从所有关联入口中同步移除。`
       : `确定删除分流线路 "${name}" 吗？`
-  if (!confirm(confirmMsg)) return
+  const confirmed = await confirmDialog({
+    title: '删除分流链路',
+    message: confirmMsg,
+    confirmText: '确认删除',
+    variant: 'destructive',
+  })
+  if (!confirmed) return
 
   try {
     if (isAggregated) {

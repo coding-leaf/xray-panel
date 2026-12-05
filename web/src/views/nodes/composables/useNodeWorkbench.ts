@@ -4,6 +4,7 @@ import api from '../../../api'
 import { getNodeSyncStatus, type NodeItem } from '../../../api/nodes'
 import { useMasterDashboard } from '../../../composables/useMasterDashboard'
 import { toast } from '../../../utils/toast'
+import { confirmDialog } from '../../../utils/confirm'
 import { WORKBENCH_VALID_TABS, type NodeTokenModalState, type WorkbenchTabKey } from '../types'
 import { getNodeQuotaStats, useNodes } from './useNodes'
 import { useRemoteGeoUpdate } from './useRemoteGeoUpdate'
@@ -115,10 +116,14 @@ export function useNodeWorkbench() {
     isMaster.value ? void fetchMasterDashboard(true) : void refreshNodesNow()
 
   const handleRestartMasterCore = async () => {
-    if (
-      restartingCore.value ||
-      !confirm('确认全量重启本机 Master Xray 核心进程吗？（重启耗时约 1 秒）')
-    ) {
+    if (restartingCore.value) return
+    const confirmed = await confirmDialog({
+      title: '重启本机 Master 核心',
+      message: '确认全量重启本机 Master Xray 核心进程吗？（重启耗时约 1 秒）',
+      confirmText: '确认重启',
+      variant: 'warning',
+    })
+    if (!confirmed) {
       return
     }
     restartingCore.value = true

@@ -21,10 +21,10 @@ planning ──(用户下轮确认 + tlx task start)──▶ building (含只�
 - 按 `plan.md` 实施；偏离原计划时同步更新 `plan.md`。
 - **修 Bug 规范**：先写复现失败测试并确认复现，再修代码；**禁止削弱或删除已有测试断言凑绿灯**（由 `tlx diff-tests` 审计）。
 - 阶段切换或对话变长时，更新 `plan.md` 底部 **Handoff 快照**，新会话用 `tlx task use <slug>` 接力。
-- 完成后调用 `tlx-verify`（优先独立只读子代理，**只读不改代码**）产出 `delivery.md`；存在 **Blocker** 时回流修复重验，**连续 2~3 轮未过或出现设计分歧立即上报人类**。
+- 编码完成后、进入验收前，先运行 `tlx spec check`：若存在标脏 Spec，直接按 `tlx-sync-spec` 随代码增量同步（纯重构/注释/测试调整执行 `tlx spec ack`），避免只读验收阶段再返工。
+- 随后调用 `tlx-verify`（优先独立只读子代理，**只读不改代码**）核验实现与 Spec 一致性并产出 `delivery.md`；存在 **Blocker** 时回流修复重验，**连续 2~3 轮未过或出现设计分歧立即上报人类**。
 
-### 3. Wrap（知识保鲜 + 归档）
-- `tlx spec check` 发现标脏 → `tlx-sync-spec`（支持提交前直接 `tlx spec ack`，随代码一笔提交）；
+### 3. Wrap（沉淀与归档）
 - 同类错误出现第二次或沉淀出复用套路 → `tlx-distill`；
 - 用户确认交付单并提交代码后，运行 `tlx task archive <slug>`（自动追加 1 行归档索引，不写长日记）。
 

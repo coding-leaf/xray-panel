@@ -4,6 +4,23 @@
 
 ---
 
+## v2.11.1 (2026-12) - 全栈网页加载与瞬切性能优化、全局暗色确认弹窗及节点感知入站运行态
+
+- **前端瞬切、路由预取、内存 SWR 缓存与高行数表格渲染提速 (`web/src/App.vue`, `web/src/router/prefetch.ts`, `web/src/api/index.ts`, `web/src/composables/useMasterDashboard.ts`, `web/src/views/`)**：
+  - 移除 `App.vue` 的 `mode="out-in"` 300ms 串行切页阻塞，对 6 个一级核心页与 `NodeWorkbenchView` 同节点 Tab（排除 `LogsView`）接入受控 `<keep-alive>`，并为全部缓存视图及 `useSvgBezier` 补齐 `onActivated`/`onDeactivated` 生命周期（切走暂停轮询与全局监听、切回瞬显并后台静默刷新，登出自动清空实例）；
+  - 新增 `web/src/router/prefetch.ts`，在侧边栏/移动端导航与工作台 Tab 悬停或聚焦时去重预取目标 chunk，首屏空闲后温和预热高频路由（自动避让省流量与慢速网络）；`index.html` 内联关键暗色背景、`main.ts` 立即挂载 `#app` 壳层消除首屏白闪；
+  - `api` 单例新增只读接口并发去重与短 TTL 内存缓存（深拷贝防污染，写操作/手动刷新/`401` 自动失效，实时速率/日志/状态/命令轮询接口永不缓存），`useMasterDashboard` 升级为模块级共享 `shallowRef` 快照；
+  - `InboundTable` 与 `OutboundTable` 升级为 `useDesktopMedia` 单分支 DOM 挂载、`shallowRef` 与 `Map`/`computed` 预解析展示行（消除双倍 DOM 与热路径重复 `JSON.parse` / `O(N×M)` 扫描），长列表屏外行/卡片接入 `content-visibility: auto`。
+- **后端 HTTP 传输与本机入站探测加速 (`internal/delivery/http/middleware/gzip.go`, `internal/delivery/http/router.go`, `internal/service/config_inbound.go`, `internal/service/config_service.go`)**：
+  - 新增纯标准库 `middleware.GzipAPI()`（`sync.Pool` + `gzip.BestSpeed`）挂载至 `/api` 路由组，对 `>= 512B` 可压缩文本/JSON 透明压缩并自动跳过二进制下载与 `gzip;q=0`；
+  - `serveStaticOrGzip` 增加按路由实例缓存的弱 `ETag` 与 `If-None-Match` → `304 Not Modified` 协商缓存，消除重复刷新 `index.html` 与静态资源的冗余传输；
+  - `ConfigService.ListInbounds` 对本机 TCP 端口探测按归一化地址去重并增加 2s TTL 并发安全缓存（入站增删改、配置保存/回滚与核心重启立即失效）。
+- **控制台交互细节与入站状态观测完善 (`web/src/components/ConfirmDialog.vue`, `web/src/utils/confirm.ts`, `web/src/utils/overlayStack.ts`, `web/src/views/inbounds/`)**：
+  - 全站原生 `confirm()` 统一替换为基于 `Modal.vue` 的暗色 `ConfirmDialog` 异步确认弹窗队列，补齐 `overlayStack` 嵌套遮罩栈与 `Modal`/`Drawer` 过渡体验及纯本地系统字体基线；
+  - 入站总览「端口状态」列升级为节点感知运行态（区分本机监听状态与远端节点在线/离线/同步/熔断/排水状态），便于跨节点精准排障。
+
+---
+
 ## v2.11.0 (2026-12) - SQLite 在线热备与定时容灾、全集群在线 IP 观测与 IPLimit 闭环及 Agent OTA/链路测速
 
 - **SQLite 在线热备、定时推送 Telegram 与只读恢复校验 (`internal/domain/backup.go`, `internal/adapter/repository/sqlite_backup.go`, `internal/adapter/telegram/notifier.go`, `internal/service/backup_service.go`, `internal/delivery/cron/backup_sync.go`, `internal/delivery/http/handler_backup.go`, `web/src/views/settings/`)**：

@@ -84,14 +84,26 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  ref,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, RefreshCw } from 'lucide-vue-next'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
+import api from '../api'
 import { getNodeSyncStatus, type CreateNodeResult, type NodeItem } from '../api/nodes'
 import { useDesktopMedia } from '../composables/useDesktopMedia'
 import { useMasterDashboard } from '../composables/useMasterDashboard'
+import { prefetchRoute } from '../router/prefetch'
+
+defineOptions({ name: 'NodesView' })
 import {
   getAutoStateReasonBadge,
   getDesiredStateBadge,
@@ -130,6 +142,7 @@ const {
 } = useNodes()
 
 const {
+  masterDashboard,
   masterLoading,
   masterInboundCount,
   masterUpBytes,
@@ -151,7 +164,11 @@ const nodeDisplayRows = computed(() =>
   }))
 )
 
-const handleRefreshAll = () => Promise.all([fetchNodes(false), fetchMasterDashboard()])
+const handleRefreshAll = () => {
+  api.invalidateCache('/admin/nodes')
+  api.invalidateCache('/dashboard')
+  return Promise.all([fetchNodes(false), fetchMasterDashboard({ force: true })])
+}
 const openWorkbench = (id: number, tab?: string) =>
   void router.push(tab ? { path: `/nodes/${id}`, query: { tab } } : `/nodes/${id}`)
 
@@ -196,10 +213,41 @@ const onNodeDeleted = async () => {
   await refreshNodesNow()
 }
 
-onMounted(() => {
-  void fetchNodes(false)
-  void fetchMasterDashboard()
+let isDeactivated = false
+let pollingActive = false
+
+const ensurePollingStarted = () => {
+  if (pollingActive) return
+  pollingActive = true
   startListPolling()
+}
+
+const ensurePollingStopped = () => {
+  if (!pollingActive) return
+  pollingActive = false
+  stopListPolling()
+}
+
+onMounted(() => {
+  void fetchNodes(nodes.value.length > 0)
+  void fetchMasterDashboard({ silent: Boolean(masterDashboard.value) })
+  ensurePollingStarted()
+  // Warm NodeWorkbenchView chunk so clicking any node opens instantaneously
+  prefetchRoute('/nodes/0')
 })
-onUnmounted(() => stopListPolling())
+
+onActivated(() => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  ensurePollingStarted()
+  void fetchNodes(true)
+  void fetchMasterDashboard({ silent: true })
+})
+
+onDeactivated(() => {
+  isDeactivated = true
+  ensurePollingStopped()
+})
+
+onUnmounted(() => ensurePollingStopped())
 </script>

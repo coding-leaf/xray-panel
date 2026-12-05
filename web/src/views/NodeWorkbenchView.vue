@@ -53,6 +53,8 @@
               ? 'border-foreground text-foreground bg-muted/25 rounded-t-md'
               : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-muted/15 rounded-t-md',
           ]"
+          @pointerenter="prefetchWorkbenchTab(tab.key)"
+          @focusin="prefetchWorkbenchTab(tab.key)"
           @click="switchTab(tab.key)"
         >
           <component :is="tab.icon" class="w-3.5 h-3.5 shrink-0" />
@@ -124,14 +126,20 @@
         />
       </div>
 
-      <component
-        :is="activeTabComponent"
+      <keep-alive
         v-else-if="activeTabComponent"
-        :key="`${activeTab}-${activeNodeIdNum}`"
-        :node-id="activeNodeIdNum"
-        :embedded="true"
-        @inbounds-changed="onInboundsChanged"
-      />
+        :key="activeNodeIdNum"
+        :exclude="['LogsView']"
+        :max="4"
+      >
+        <component
+          :is="activeTabComponent"
+          :key="`${activeTab}-${activeNodeIdNum}`"
+          :node-id="activeNodeIdNum"
+          :embedded="true"
+          @inbounds-changed="onInboundsChanged"
+        />
+      </keep-alive>
     </template>
 
     <NodeFormDrawer
@@ -165,6 +173,15 @@ import {
 import { useAgentUpgrade } from './nodes/composables/useAgentUpgrade'
 import { useNodeWorkbench } from './nodes/composables/useNodeWorkbench'
 import { useOutboundRtt } from './nodes/composables/useOutboundRtt'
+import {
+  loadConfigView,
+  loadDNSView,
+  loadInboundsView,
+  loadLogsView,
+  loadOutboundsView,
+  loadRoutingView,
+  prefetchWorkbenchTab,
+} from '../router/prefetch'
 import type { WorkbenchTabKey } from './nodes/types'
 import WorkbenchHeader from './nodes/components/WorkbenchHeader.vue'
 import WorkbenchMasterOverview from './nodes/components/WorkbenchMasterOverview.vue'
@@ -182,12 +199,12 @@ const workbenchTabs: Array<{ key: WorkbenchTabKey; label: string; icon: any }> =
 ]
 
 const TAB_COMPONENTS: Partial<Record<WorkbenchTabKey, ReturnType<typeof defineAsyncComponent>>> = {
-  inbounds: defineAsyncComponent(() => import('./InboundsView.vue')),
-  outbounds: defineAsyncComponent(() => import('./OutboundsView.vue')),
-  routing: defineAsyncComponent(() => import('./RoutingView.vue')),
-  dns: defineAsyncComponent(() => import('./DNSView.vue')),
-  config: defineAsyncComponent(() => import('./ConfigView.vue')),
-  logs: defineAsyncComponent(() => import('./LogsView.vue')),
+  inbounds: defineAsyncComponent(loadInboundsView as any),
+  outbounds: defineAsyncComponent(loadOutboundsView as any),
+  routing: defineAsyncComponent(loadRoutingView as any),
+  dns: defineAsyncComponent(loadDNSView as any),
+  config: defineAsyncComponent(loadConfigView as any),
+  logs: defineAsyncComponent(loadLogsView as any),
 }
 const NodeFormDrawer = defineAsyncComponent(() => import('./nodes/components/NodeFormDrawer.vue'))
 const NodeTokenModal = defineAsyncComponent(() => import('./nodes/components/NodeTokenModal.vue'))

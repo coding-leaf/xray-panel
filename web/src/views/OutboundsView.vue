@@ -51,7 +51,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
+import {
+  ref,
+  computed,
+  onMounted,
+  onActivated,
+  onDeactivated,
+  watch,
+  defineAsyncComponent,
+} from 'vue'
+
+defineOptions({ name: 'OutboundsView' })
 import { useRoute } from 'vue-router'
 import { Server } from 'lucide-vue-next'
 import { toast } from '../utils/toast'
@@ -170,9 +180,22 @@ const checkRouteQuery = () => {
   }
 }
 
+let isDeactivated = false
+
 onMounted(async () => {
   await fetchOutbounds()
   checkRouteQuery()
+})
+
+onActivated(async () => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  await fetchOutbounds()
+  checkRouteQuery()
+})
+
+onDeactivated(() => {
+  isDeactivated = true
 })
 
 watch(

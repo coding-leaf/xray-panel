@@ -147,7 +147,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onActivated, onDeactivated } from 'vue'
+
+defineOptions({ name: 'SettingsView' })
 import { useRoute, useRouter } from 'vue-router'
 import { Save, ShieldCheck, Sliders } from 'lucide-vue-next'
 import Badge from '../components/ui/Badge.vue'
@@ -202,10 +204,25 @@ const patchSetting = (key: string, value: unknown) => {
   settings.value[key] = value
 }
 
+let isDeactivated = false
+
 onMounted(() => {
   void fetchSettings()
   void adminSec.fetchAdminInfo()
   void fetchGeoStatus()
   void backup.fetchBackupStatus()
+})
+
+onActivated(() => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  void fetchSettings()
+  void adminSec.fetchAdminInfo()
+  void fetchGeoStatus()
+  void backup.fetchBackupStatus()
+})
+
+onDeactivated(() => {
+  isDeactivated = true
 })
 </script>

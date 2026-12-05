@@ -83,7 +83,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
+import {
+  ref,
+  computed,
+  onMounted,
+  onUnmounted,
+  onActivated,
+  onDeactivated,
+  defineAsyncComponent,
+} from 'vue'
+
+defineOptions({ name: 'UsersView' })
 import api from '../api'
 import { toast } from '../utils/toast'
 import type { UserItem, UserShareData } from './users/types'
@@ -217,32 +227,64 @@ const handleResetToken = async (userId: number) => {
 
 // Speeds Polling & Lifecycle
 let speedTimer: ReturnType<typeof setInterval> | null = null
+let isDeactivated = false
+let pollingActive = false
 
 const handleVisibilityChange = () => {
+  if (isDeactivated) return
   if (document.hidden) {
     if (speedTimer) {
       clearInterval(speedTimer)
       speedTimer = null
     }
   } else {
-    fetchSpeeds()
+    void fetchSpeeds()
     if (!speedTimer) {
       speedTimer = setInterval(fetchSpeeds, 3000)
     }
   }
 }
 
-onMounted(async () => {
-  await fetchAll()
+const startSpeedPolling = () => {
+  if (pollingActive) return
+  pollingActive = true
   document.addEventListener('visibilitychange', handleVisibilityChange)
-  speedTimer = setInterval(fetchSpeeds, 3000)
-})
+  if (!speedTimer && !document.hidden) {
+    speedTimer = setInterval(fetchSpeeds, 3000)
+  }
+}
 
-onUnmounted(() => {
+const stopSpeedPolling = () => {
+  if (!pollingActive) return
+  pollingActive = false
   if (speedTimer) {
     clearInterval(speedTimer)
     speedTimer = null
   }
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+}
+
+onMounted(async () => {
+  await fetchAll()
+  if (!isDeactivated) {
+    startSpeedPolling()
+  }
+})
+
+onActivated(() => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  void fetchAll()
+  startSpeedPolling()
+  void fetchSpeeds()
+})
+
+onDeactivated(() => {
+  isDeactivated = true
+  stopSpeedPolling()
+})
+
+onUnmounted(() => {
+  stopSpeedPolling()
 })
 </script>

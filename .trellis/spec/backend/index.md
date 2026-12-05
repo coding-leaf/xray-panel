@@ -32,7 +32,7 @@ ignore:
 | **Domain** | `internal/domain` | 纯领域模型、请求/创建 DTO（如 `CreateUserDTO`）与无副作用规则/端口契约（如 `RealityProber` 接口），100% 可单测；**严禁**引入网络 I/O 实现、数据库驱动或外部协议/Xray 具体配置解析（流解析收敛在 `internal/adapter/xray` 与 `internal/xrayrpc`） |
 | **Service** | `internal/service` | 跨领域用例编排、事务、锁控与动态生效；只依赖仓储/编译/探测接口（KISS：禁止为单实现结构拆碎片子接口或做运行时 `type assertion`） |
 | **Adapter** | `internal/adapter/{repository,xray,reality,telegram,monitor}` | 外部系统适配与错误隔离；所有 Xray 协议编译与 gRPC 账户构建统一经 `ProtocolAdapter` 派发，严禁散落协议 `switch` |
-| **Delivery** | `internal/delivery/{http,cron}` | HTTP Handler 负责校验与映射，禁写复杂业务；`/api/agent/*` 必须独立使用节点级 SHA-256 Bearer 中间件（仅注入 `node_id`），严禁与管理员 `JWTAuth` 混用；静态 SPA 由 `embedded.go` 嵌入并经 `router.go` 的 `serveStaticOrGzip` 透明提供 `.gz` 预压缩与非 gzip 解压回退 |
+| **Delivery** | `internal/delivery/{http,cron}` | HTTP Handler 负责校验与映射，禁写复杂业务；`/api/agent/*` 必须独立使用节点级 SHA-256 Bearer 中间件（仅注入 `node_id`），严禁与管理员 `JWTAuth` 混用；`/api` 统一挂载轻量 `middleware.GzipAPI()`（`>= 512B` 可压缩文本/JSON，自动跳过二进制附件下载）；静态 SPA 由 `embedded.go` 嵌入并经 `router.go` 的 `serveStaticOrGzip` 透明提供 `.gz` 预压缩、非 gzip 解压回退与按路由实例缓存的 `ETag` / `304 Not Modified` 协商缓存 |
 | **Agent** | `cmd/agent`, `internal/agent`, `internal/xrayrpc` | 独立低内存节点守护进程（`go build ./cmd/agent`），主动 HTTPS 短轮询 Master；`internal/xrayrpc` 隔离承载轻量 Xray gRPC/Proto 与动态协议适配器供 Agent 与 Master 共用；**依赖红线**：`go list -deps ./cmd/agent` **严禁**引入 `gin`、`gorm`、`glebarez/sqlite`、`telegram` 或 `web/dist` |
 | **共享与基础** | `internal/{protocol,sub,app,config,pkg}` | 多格式订阅协议注册、应用优雅停机、配置装载与纯工具库；`internal/pkg/clientip` 统一封装受信代理 CIDR、真实 IP 与安全 Origin 解析；`internal/pkg/geodata` 严禁引入任何非 stdlib 依赖以供 `cmd/agent` 复用 |
 

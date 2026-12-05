@@ -5,16 +5,27 @@ import {
   type RouteRecordRaw,
 } from 'vue-router'
 import { isMockMode } from '../mock/env'
+import {
+  loadDashboardView,
+  loadInboundsView,
+  loadLoginView,
+  loadNodesView,
+  loadNodeWorkbenchView,
+  loadPortalClaimView,
+  loadSettingsView,
+  loadTopologyView,
+  loadUsersView,
+} from './prefetch'
 
-const LoginView = () => import('../views/LoginView.vue')
-const PortalClaimView = () => import('../views/PortalClaimView.vue')
-const DashboardView = () => import('../views/DashboardView.vue')
-const NodesView = () => import('../views/NodesView.vue')
-const NodeWorkbenchView = () => import('../views/NodeWorkbenchView.vue')
-const InboundsView = () => import('../views/InboundsView.vue')
-const UsersView = () => import('../views/UsersView.vue')
-const TopologyView = () => import('../views/TopologyView.vue')
-const SettingsView = () => import('../views/SettingsView.vue')
+const LoginView = loadLoginView
+const PortalClaimView = loadPortalClaimView
+const DashboardView = loadDashboardView
+const NodesView = loadNodesView
+const NodeWorkbenchView = loadNodeWorkbenchView
+const InboundsView = loadInboundsView
+const UsersView = loadUsersView
+const TopologyView = loadTopologyView
+const SettingsView = loadSettingsView
 
 const redirectToWorkbenchTab = (tab: string) => (to: RouteLocationNormalized) => {
   const rawId = Array.isArray(to.query.nodeId) ? to.query.nodeId[0] : to.query.nodeId

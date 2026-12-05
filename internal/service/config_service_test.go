@@ -2427,6 +2427,56 @@ func TestConfigService_SaveRoutingConfigByNode_NormalizesThroughPipeline(t *test
 	}
 }
 
+func TestConfigService_ListInbounds_ProbeCacheAndInvalidation(t *testing.T) {
+	ctx := context.Background()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen on 127.0.0.1: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	sup := &mockStatusSupervisor{active: true}
+	repo := &mockInboundRepoWithList{
+		inbounds: []domain.Inbound{
+			{Tag: "cached-tcp", Listen: "127.0.0.1", Port: port, Protocol: "vless", Enabled: true},
+		},
+	}
+	svc := service.NewConfigService(&mockConfigStorage{}, sup, repo, nil, nil, nil)
+	svc.SetProbeCacheTTL(5 * time.Second)
+
+	first, err := svc.ListInbounds(ctx)
+	if err != nil {
+		t.Fatalf("first ListInbounds failed: %v", err)
+	}
+	if len(first) != 1 || !first[0].IsAlive {
+		t.Fatalf("expected listener alive on first probe, got %+v", first)
+	}
+
+	// Close the listener; within TTL, cached probe result should still report alive without re-dialing.
+	_ = ln.Close()
+	cached, err := svc.ListInbounds(ctx)
+	if err != nil {
+		t.Fatalf("cached ListInbounds failed: %v", err)
+	}
+	if len(cached) != 1 || !cached[0].IsAlive {
+		t.Fatalf("expected cached alive result within TTL, got %+v", cached)
+	}
+
+	// Explicit invalidation (e.g., via RestartService) must immediately observe closed port.
+	if err := svc.RestartService(ctx); err != nil {
+		t.Fatalf("RestartService failed: %v", err)
+	}
+	afterInvalidate, err := svc.ListInbounds(ctx)
+	if err != nil {
+		t.Fatalf("post-invalidation ListInbounds failed: %v", err)
+	}
+	if len(afterInvalidate) != 1 || afterInvalidate[0].IsAlive {
+		t.Fatalf("expected closed listener after invalidation, got %+v", afterInvalidate)
+	}
+}
+
+
 
 
 

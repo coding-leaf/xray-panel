@@ -64,10 +64,10 @@ watch:
 
 ## 3. 定时轮询、拓扑画布与高行数视图约束
 
-- **轮询清理与防乱序**：所有 `setInterval` 必须配 `inFlight`（`try/finally`）防重入守卫、`visibilitychange` 降噪，并在切节点、`onUnmounted` 时清理；异步拉取（工作台/日志/`useNodeCommandPoll` 命令轮询/`useMasterDashboard`）须带单调递增序号拦截过期响应。
+- **轮询清理、受控 `KeepAlive` 与防乱序**：所有 `setInterval` 必须配 `inFlight`（`try/finally`）防重入守卫、`visibilitychange` 降噪，并在切节点、`onUnmounted` 与 `onDeactivated` 时清理；一级核心 6 视图（`App.vue` `<keep-alive :max="6">`）与节点工作台 Tab（`NodeWorkbenchView.vue` `<keep-alive :exclude="['LogsView']" :max="4">`）必须声明 `defineOptions({ name })` 并通过 `onActivated`/`onDeactivated` 启停轮询与全局监听（如 `useSvgBezier`），退出登录时递增 `keepAliveResetKey` 清空实例；导航与工作台 Tab 复用 `web/src/router/prefetch.ts` 在悬停/聚焦/空闲时去重预取 chunk（尊重省流量模式）；异步拉取（工作台/日志/`useNodeCommandPoll` 命令轮询/`useMasterDashboard`）须带单调递增序号拦截过期响应。
 - **高行数视图、单分支 DOM 与响应式性能约束**：
-  - 双形态/高行数视图（`LogsView`、`AuditLogsPanel`、`NodesView`、`RoutingView`、`UserTable`）统一复用 `useDesktopMedia()`（`window.matchMedia`）实现桌面/移动端**单分支 DOM 挂载**，严禁双倍渲染千行 DOM；
-  - 大列表与聚合只读数据优先使用 **`shallowRef`**（`useUserList`、`useMasterLogs`、`useRemoteLogs`、`useRoutingRules`、`AuditLogsPanel`、`useMasterDashboard`）降低深层响应式代理开销；
-  - 关联查询必须通过 **`Map` 预解析**（如 `UserSubscriptionService.buildInboundMetaMap`、`OutboundRelayImportCard`、`useTopologyGraph`），严禁在 `v-for` 渲染热路径重复 `JSON.parse` 或线性查找；
+  - 双形态/高行数视图（`LogsView`、`AuditLogsPanel`、`NodesView`、`RoutingView`、`UserTable`、`InboundTable`、`OutboundTable`）统一复用 `useDesktopMedia()`（`window.matchMedia`）实现桌面/移动端**单分支 DOM 挂载**，严禁双倍渲染千行 DOM；长列表屏外行/卡片使用 `style.css` 的 `.cv-auto-row`/`.cv-auto-card`（`content-visibility: auto` + `contain-intrinsic-block-size`，仅作用于首屏以下项）；
+  - 大列表与聚合只读数据优先使用 **`shallowRef`**（`useUserList`、`useInboundList`、`useMasterLogs`、`useRemoteLogs`、`useRoutingRules`、`AuditLogsPanel`、`useMasterDashboard`）降低深层响应式代理开销；
+  - 关联查询必须通过 **`Map` 与 `computed` 预解析**（如 `UserSubscriptionService.buildInboundMetaMap`、`InboundTable`、`OutboundTable`、`OutboundRelayImportCard`、`useTopologyGraph`），严禁在 `v-for` 渲染热路径重复 `JSON.parse` 或线性查找；
   - `LogsView` 以 `route.query` 为单一驱动源，按入站过滤须精确匹配 `inbound_tag` 或 `[tag ->`/`[tag]` 边界（禁宽松子串误伤）。卡片内复选框/操作栏须 `@click.stop` 防误触检视抽屉。
 - **拓扑 SVG SMIL 兼容（`TopologyCanvas.vue`）**：原生三次贝塞尔 + `ResizeObserver`/`rAF` 重绘；`<animateMotion>` 须同时提供 `path` 与 `<mpath>`，外层 `<circle>` 绑定 `edge.id + pathD + isActive` 复合 `:key` 保障重算后动画重启。

@@ -165,7 +165,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
+import {
+  ref,
+  computed,
+  onMounted,
+  onActivated,
+  onDeactivated,
+  watch,
+  defineAsyncComponent,
+} from 'vue'
+
+defineOptions({ name: 'InboundsView' })
 import { useRoute, useRouter } from 'vue-router'
 import { Plus, AlertTriangle, ShieldCheck, Search } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
@@ -336,9 +346,22 @@ const checkRouteQuery = () => {
   }
 }
 
+let isDeactivated = false
+
 onMounted(async () => {
   await fetchAll()
   checkRouteQuery()
+})
+
+onActivated(async () => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  await fetchAll()
+  checkRouteQuery()
+})
+
+onDeactivated(() => {
+  isDeactivated = true
 })
 
 watch(

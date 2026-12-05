@@ -36,16 +36,28 @@ type ConfigCompiler interface {
 	) ([]byte, error)
 }
 
+const defaultInboundProbeCacheTTL = 2 * time.Second
+
+type inboundProbeCacheEntry struct {
+	latencyMs int64
+	isAlive   bool
+	expiresAt time.Time
+}
+
 type ConfigService struct {
-	mu           sync.RWMutex
-	configMgr    ConfigStorage
-	supervisor   ServiceSupervisor
-	inboundRepo  domain.InboundRepository
-	userRepo     domain.UserRepository
-	snapshotRepo domain.ConfigSnapshotRepository
-	compiler     ConfigCompiler
-	nodeRepo     domain.NodeRepository
-	nodeCacheInv NodeCacheInvalidator
+	mu            sync.RWMutex
+	configMgr     ConfigStorage
+	supervisor    ServiceSupervisor
+	inboundRepo   domain.InboundRepository
+	userRepo      domain.UserRepository
+	snapshotRepo  domain.ConfigSnapshotRepository
+	compiler      ConfigCompiler
+	nodeRepo      domain.NodeRepository
+	nodeCacheInv  NodeCacheInvalidator
+	probeCacheMu  sync.RWMutex
+	probeCacheTTL time.Duration
+	probeCache    map[string]inboundProbeCacheEntry
+	probeEpoch    uint64
 }
 
 func NewConfigService(
@@ -61,13 +73,31 @@ func NewConfigService(
 		c = compiler[0]
 	}
 	return &ConfigService{
-		configMgr:    configMgr,
-		supervisor:   supervisor,
-		inboundRepo:  inboundRepo,
-		userRepo:     userRepo,
-		snapshotRepo: snapshotRepo,
-		compiler:     c,
+		configMgr:     configMgr,
+		supervisor:    supervisor,
+		inboundRepo:   inboundRepo,
+		userRepo:      userRepo,
+		snapshotRepo:  snapshotRepo,
+		compiler:      c,
+		probeCacheTTL: defaultInboundProbeCacheTTL,
 	}
+}
+
+// SetProbeCacheTTL configures the TTL for local TCP inbound port probes (<=0 disables caching).
+func (s *ConfigService) SetProbeCacheTTL(ttl time.Duration) {
+	s.probeCacheMu.Lock()
+	s.probeCacheTTL = ttl
+	s.probeCache = nil
+	s.probeEpoch++
+	s.probeCacheMu.Unlock()
+}
+
+// InvalidateProbeCache clears cached local inbound port probe snapshots.
+func (s *ConfigService) InvalidateProbeCache() {
+	s.probeCacheMu.Lock()
+	s.probeCache = nil
+	s.probeEpoch++
+	s.probeCacheMu.Unlock()
 }
 
 // WithNodeCacheInvalidator 链式注入节点同步缓存失效器
@@ -190,8 +220,11 @@ func (s *ConfigService) compileAndWriteWithRawLocked(
 		}
 	}
 	if reload && s.supervisor != nil {
-		return s.supervisor.Reload(ctx)
+		err := s.supervisor.Reload(ctx)
+		s.InvalidateProbeCache()
+		return err
 	}
+	s.InvalidateProbeCache()
 	return nil
 }
 
@@ -282,13 +315,18 @@ func (s *ConfigService) recompileAndApplyLocked(ctx context.Context, remark stri
 	}
 
 	if s.supervisor != nil {
-		return s.supervisor.Reload(ctx)
+		err := s.supervisor.Reload(ctx)
+		s.InvalidateProbeCache()
+		return err
 	}
+	s.InvalidateProbeCache()
 	return nil
 }
 
 func (s *ConfigService) RestartService(ctx context.Context) error {
-	return s.supervisor.Restart(ctx)
+	err := s.supervisor.Restart(ctx)
+	s.InvalidateProbeCache()
+	return err
 }
 
 func (s *ConfigService) GenerateRealityKeyPair() (*protocol.RealityKeyPair, error) {

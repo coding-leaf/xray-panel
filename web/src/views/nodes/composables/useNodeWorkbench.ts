@@ -107,10 +107,16 @@ export function useNodeWorkbench() {
     }
   }
 
-  const handleHeaderRefresh = () =>
-    isMaster.value
-      ? Promise.all([fetchMasterDashboard(false), ensureNodesLoaded(true)])
+  const handleHeaderRefresh = () => {
+    api.invalidateCache('/admin/nodes')
+    api.invalidateCache('/dashboard')
+    return isMaster.value
+      ? Promise.all([
+          master.fetchMasterDashboard({ silent: false, force: true }),
+          ensureNodesLoaded(true),
+        ])
       : ensureNodesLoaded(false)
+  }
 
   const onInboundsChanged = () =>
     isMaster.value ? void fetchMasterDashboard(true) : void refreshNodesNow()

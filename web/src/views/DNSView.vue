@@ -250,7 +250,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onActivated, onDeactivated, watch } from 'vue'
+
+defineOptions({ name: 'DNSView' })
 import { Globe, Server, Layers, Check, Plus, ArrowUp, ArrowDown, Trash2 } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
@@ -400,7 +402,19 @@ watch(effectiveNodeId, () => {
   fetchDNS()
 })
 
+let isDeactivated = false
+
 onMounted(() => {
   fetchDNS()
+})
+
+onActivated(() => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  fetchDNS()
+})
+
+onDeactivated(() => {
+  isDeactivated = true
 })
 </script>

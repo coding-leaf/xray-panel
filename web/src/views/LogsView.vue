@@ -99,6 +99,8 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
+
+defineOptions({ name: 'LogsView' })
 import { useRoute, useRouter } from 'vue-router'
 import { useActiveNode } from '../composables/useActiveNode'
 import { useDesktopMedia } from '../composables/useDesktopMedia'

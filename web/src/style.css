@@ -57,18 +57,15 @@
   }
 }
 
-/* Page transitions */
-.fade-slide-enter-active,
-.fade-slide-leave-active {
-  transition: all 0.15s ease-out;
+/* Defer off-screen rendering for high-row lists & card streams */
+.cv-auto-card {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 12rem;
 }
-.fade-slide-enter-from {
-  opacity: 0;
-  transform: translateY(4px);
-}
-.fade-slide-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
+
+.cv-auto-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3.5rem;
 }
 
 /* Custom scrollbars */
@@ -98,16 +95,6 @@
   .pulse-green {
     animation: none;
     box-shadow: none;
-  }
-
-  .fade-slide-enter-active,
-  .fade-slide-leave-active {
-    transition-duration: 0.01ms !important;
-  }
-
-  .fade-slide-enter-from,
-  .fade-slide-leave-to {
-    transform: none;
   }
 }
 

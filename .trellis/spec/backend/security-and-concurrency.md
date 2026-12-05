@@ -36,7 +36,7 @@ ignore:
 ## 1. 并发、防惊群与优雅停机
 
 - **读写锁与 Saga 守卫**：`ConfigService` 的 `Read → Modify → Compile → Write` 由 `ConfigService.mu`（`sync.RWMutex`：只读路径持 `RLock`，写路径持 `Lock`，内部互调走 `*Locked` 防自死锁）保护，且 `CreateInbound`/`UpdateInbound`/`DeleteInbound` 遵循 Saga 补偿（`DeleteInbound` 级联清理受影响用户标签后再编译）；跨服务锁序固定为 **`ConfigService.mu → NodeService.mu`**，严禁反向持锁。
-- **防惊群 `RLock + singleflight + epoch` 范式**：`MonitorService.GetDashboardData`（2s TTL）、`SystemdSupervisor.GetStatus`（3s 节流缓存）、`NodeService.AuthenticateAgent`（30s `authCacheMu`）与 `NodeService.ListNodes` 冷缓存均在读锁快路径未命中后，于锁外通过 `singleflight` 合并回源（`context.WithoutCancel` 有界超时）并校验 `epoch` 防旧写覆新。
+- **防惊群 `RLock + singleflight + epoch` 范式**：`MonitorService.GetDashboardData`（2s TTL）、`SystemdSupervisor.GetStatus`（3s 节流缓存）、`ConfigService.ListInbounds` 本机 TCP 端口探测（按归一化地址去重 + `2s` `probeCacheMu`/`probeEpoch` 缓存，配置写入/重载/重启立即失效）、`NodeService.AuthenticateAgent`（30s `authCacheMu`）与 `NodeService.ListNodes` 冷缓存均在读锁快路径未命中后，于锁外合并回源并校验 `epoch` 防旧写覆新。
 - **无竞态句柄读取与优雅停机**：`GRPCClient` 必须在锁内原子拷贝客户端句柄后解锁调用；`Telegram.Start`、`SendMessage` 与 `SendDocument`（60s 上传超时、50MB 上限与 HTML 转义）均通过浅拷贝 `*bot` 替换 `Client`，避免与并发长轮询竞争；`BackupService` 以 `TryLock` 互斥防热备重入（冲突返回 `ErrBackupInProgress` → HTTP `409`）；`GeoDataService` 绑定根生命周期上下文（`WithLifecycleContext`）并在停机阶段执行有界 `Shutdown(ctx)` 等待 `workerWG` 收敛。修改并发逻辑后须过 `CGO_ENABLED=1 mise x -- go test -race ./...`。
 - **批量操作与纯远端用户跳过本机编译**：`UserService` 批量写操作在循环内仅同步 DB + gRPC，循环末尾统一执行 **1 次** `SaveConfigQuietly`；纯远端用户（`!needsMasterConfigSync`）写操作跳过 Master 本机 `config.json` 重编译。
 

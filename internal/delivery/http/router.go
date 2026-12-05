@@ -2,6 +2,8 @@ package http
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"io/fs"
 	"mime"
@@ -9,6 +11,7 @@ import (
 	stdpath "path"
 	"strconv"
 	"strings"
+	"sync"
 
 	"panel/internal/delivery/http/middleware"
 
@@ -110,6 +113,7 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 	r.GET("/sub", subLimiter, handlers.Sub.GetSubscription)
 
 	api := r.Group("/api")
+	api.Use(middleware.GzipAPI())
 	{
 		// 公开接口 (登录限制每分钟最多 5 次请求)
 		loginLimiter := middleware.NewRateLimiter("5-M")
@@ -259,9 +263,10 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 		}
 	}
 
-	// 嵌入静态前端资源 (SPA fallback，支持构建期预压缩 .gz 透明响应)
+	// 嵌入静态前端资源 (SPA fallback，支持构建期预压缩 .gz 透明响应与 ETag 304 协商缓存)
 	if staticFS != nil {
 		fileServer := http.FileServer(http.FS(staticFS))
+		var staticETags sync.Map
 		r.NoRoute(func(c *gin.Context) {
 			reqPath := c.Request.URL.Path
 			if strings.HasPrefix(reqPath, "/api") || strings.HasPrefix(reqPath, "/sub") {
@@ -278,11 +283,11 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 			}
 
 			trimmed := strings.TrimPrefix(cleanPath, "/")
-			if trimmed != "" && serveStaticOrGzip(c, staticFS, fileServer, trimmed, cleanPath, cacheControl) {
+			if trimmed != "" && serveStaticOrGzip(c, staticFS, fileServer, &staticETags, trimmed, cleanPath, cacheControl) {
 				return
 			}
 
-			if serveStaticOrGzip(c, staticFS, fileServer, "index.html", "/", "no-cache") {
+			if serveStaticOrGzip(c, staticFS, fileServer, &staticETags, "index.html", "/", "no-cache") {
 				return
 			}
 
@@ -297,6 +302,7 @@ func serveStaticOrGzip(
 	c *gin.Context,
 	staticFS fs.FS,
 	fileServer http.Handler,
+	etagCache *sync.Map,
 	fsPath string,
 	serveURLPath string,
 	cacheControl string,
@@ -307,6 +313,14 @@ func serveStaticOrGzip(
 		if statErr == nil && !info.IsDir() {
 			if cacheControl != "" {
 				c.Header("Cache-Control", cacheControl)
+			}
+			if etag := resolveStaticETag(staticFS, etagCache, fsPath); etag != "" {
+				c.Header("ETag", etag)
+				if (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) &&
+					ifNoneMatchMatches(c.GetHeader("If-None-Match"), etag) {
+					c.Status(http.StatusNotModified)
+					return true
+				}
 			}
 			if serveURLPath != "" && c.Request.URL.Path != serveURLPath {
 				c.Request.URL.Path = serveURLPath
@@ -332,12 +346,20 @@ func serveStaticOrGzip(
 	if cacheControl != "" {
 		c.Header("Cache-Control", cacheControl)
 	}
+	if etag := resolveStaticETag(staticFS, etagCache, gzPath); etag != "" {
+		c.Header("ETag", etag)
+		if (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) &&
+			ifNoneMatchMatches(c.GetHeader("If-None-Match"), etag) {
+			c.Status(http.StatusNotModified)
+			return true
+		}
+	}
 	contentType := detectStaticContentType(fsPath)
 	if contentType != "" {
 		c.Header("Content-Type", contentType)
 	}
 
-	if acceptsGzipEncoding(c.GetHeader("Accept-Encoding")) {
+	if middleware.AcceptsGzipEncoding(c.GetHeader("Accept-Encoding")) {
 		c.Header("Content-Encoding", "gzip")
 		if info.Size() >= 0 {
 			c.Header("Content-Length", strconv.FormatInt(info.Size(), 10))
@@ -363,6 +385,52 @@ func serveStaticOrGzip(
 	return true
 }
 
+func resolveStaticETag(staticFS fs.FS, cache *sync.Map, path string) string {
+	if cache != nil {
+		if v, ok := cache.Load(path); ok {
+			if s, ok := v.(string); ok {
+				return s
+			}
+		}
+	}
+	f, err := staticFS.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	sum := h.Sum(nil)
+	etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+	if cache != nil {
+		cache.Store(path, etag)
+	}
+	return etag
+}
+
+func ifNoneMatchMatches(headerVal, etag string) bool {
+	trimmed := strings.TrimSpace(headerVal)
+	if trimmed == "" || etag == "" {
+		return false
+	}
+	if trimmed == "*" {
+		return true
+	}
+	normTarget := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, part := range strings.Split(trimmed, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" {
+			return true
+		}
+		if strings.TrimPrefix(cand, "W/") == normTarget {
+			return true
+		}
+	}
+	return false
+}
+
 func detectStaticContentType(fsPath string) string {
 	ext := strings.ToLower(stdpath.Ext(fsPath))
 	switch ext {
@@ -378,30 +446,4 @@ func detectStaticContentType(fsPath string) string {
 		return "application/json; charset=utf-8"
 	}
 	return mime.TypeByExtension(ext)
-}
-
-func acceptsGzipEncoding(headerVal string) bool {
-	if strings.TrimSpace(headerVal) == "" {
-		return false
-	}
-	for _, part := range strings.Split(headerVal, ",") {
-		segments := strings.Split(strings.TrimSpace(part), ";")
-		encoding := strings.ToLower(strings.TrimSpace(segments[0]))
-		if encoding != "gzip" {
-			continue
-		}
-		rejected := false
-		for _, param := range segments[1:] {
-			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
-			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
-				if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
-					rejected = true
-				}
-			}
-		}
-		if !rejected {
-			return true
-		}
-	}
-	return false
 }

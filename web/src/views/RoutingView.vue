@@ -100,7 +100,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, watch } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onDeactivated, onMounted, watch } from 'vue'
+
+defineOptions({ name: 'RoutingView' })
 import { Check, Plus } from 'lucide-vue-next'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
@@ -180,5 +182,17 @@ watch(effectiveNodeId, () => {
   void fetchAllDependencies()
 })
 
+let isDeactivated = false
+
 onMounted(() => void fetchAllDependencies())
+
+onActivated(() => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  void fetchAllDependencies()
+})
+
+onDeactivated(() => {
+  isDeactivated = true
+})
 </script>

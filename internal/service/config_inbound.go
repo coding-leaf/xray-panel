@@ -37,7 +37,12 @@ func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, err
 		coreRunning = s.isCoreRunning(ctx)
 	}
 
-	probeIndices := make([]int, 0, len(list))
+	probeTargets := make(map[string][]int)
+	uniqueAddrs := make([]string, 0, len(list))
+	now := time.Now()
+	s.probeCacheMu.RLock()
+	probeTTL := s.probeCacheTTL
+	startEpoch := s.probeEpoch
 	for i := range list {
 		ib := &list[i]
 		if ib.SubExposed == nil {
@@ -60,14 +65,32 @@ func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, err
 			ib.IsAlive = coreRunning
 			continue
 		}
-		probeIndices = append(probeIndices, i)
+		addr := normalizeProbeAddr(ib.Listen, ib.Port)
+		if probeTTL > 0 && s.probeCache != nil {
+			if cached, ok := s.probeCache[addr]; ok && now.Before(cached.expiresAt) {
+				ib.LatencyMs = cached.latencyMs
+				ib.IsAlive = cached.isAlive
+				continue
+			}
+		}
+		if _, exists := probeTargets[addr]; !exists {
+			uniqueAddrs = append(uniqueAddrs, addr)
+		}
+		probeTargets[addr] = append(probeTargets[addr], i)
 	}
+	s.probeCacheMu.RUnlock()
 
-	if len(probeIndices) > 0 {
+	if len(uniqueAddrs) > 0 {
+		type probeResult struct {
+			addr      string
+			latencyMs int64
+			isAlive   bool
+		}
+		results := make([]probeResult, len(uniqueAddrs))
 		const maxProbeWorkers = 16
 		workers := maxProbeWorkers
-		if len(probeIndices) < workers {
-			workers = len(probeIndices)
+		if len(uniqueAddrs) < workers {
+			workers = len(uniqueAddrs)
 		}
 		var next atomic.Int64
 		var wg sync.WaitGroup
@@ -77,18 +100,47 @@ func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, err
 				defer wg.Done()
 				for {
 					pos := int(next.Add(1) - 1)
-					if pos >= len(probeIndices) {
+					if pos >= len(uniqueAddrs) {
 						return
 					}
 					if ctx.Err() != nil {
 						return
 					}
-					idx := probeIndices[pos]
-					list[idx].LatencyMs, list[idx].IsAlive = probeInboundPort(ctx, list[idx].Listen, list[idx].Port)
+					addr := uniqueAddrs[pos]
+					latencyMs, isAlive := probeInboundAddr(ctx, addr)
+					results[pos] = probeResult{
+						addr:      addr,
+						latencyMs: latencyMs,
+						isAlive:   isAlive,
+					}
 				}
 			}()
 		}
 		wg.Wait()
+
+		expiresAt := time.Now().Add(probeTTL)
+		for _, r := range results {
+			for _, idx := range probeTargets[r.addr] {
+				list[idx].LatencyMs = r.latencyMs
+				list[idx].IsAlive = r.isAlive
+			}
+		}
+		if probeTTL > 0 && ctx.Err() == nil {
+			s.probeCacheMu.Lock()
+			if s.probeEpoch == startEpoch {
+				if s.probeCache == nil {
+					s.probeCache = make(map[string]inboundProbeCacheEntry, len(results))
+				}
+				for _, r := range results {
+					s.probeCache[r.addr] = inboundProbeCacheEntry{
+						latencyMs: r.latencyMs,
+						isAlive:   r.isAlive,
+						expiresAt: expiresAt,
+					}
+				}
+			}
+			s.probeCacheMu.Unlock()
+		}
 	}
 
 	return list, nil
@@ -174,10 +226,7 @@ func isPureUDPNetwork(network string) bool {
 	return hasUDP
 }
 
-func probeInboundPort(ctx context.Context, listen string, port int) (int64, bool) {
-	if port <= 0 {
-		return 0, false
-	}
+func normalizeProbeAddr(listen string, port int) string {
 	host := strings.TrimSpace(listen)
 	switch host {
 	case "", "0.0.0.0":
@@ -185,7 +234,10 @@ func probeInboundPort(ctx context.Context, listen string, port int) (int64, bool
 	case "::", "[::]":
 		host = "::1"
 	}
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func probeInboundAddr(ctx context.Context, addr string) (int64, bool) {
 	start := time.Now()
 	dialer := net.Dialer{Timeout: 200 * time.Millisecond}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)

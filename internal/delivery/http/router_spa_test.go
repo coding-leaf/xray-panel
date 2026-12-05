@@ -262,4 +262,45 @@ func TestRouter_StaticGzipPrecompressed(t *testing.T) {
 			t.Fatalf("expected raw svg, got %q", w.Body.String())
 		}
 	})
+
+	t.Run("returns ETag and 304 Not Modified on matching If-None-Match", func(t *testing.T) {
+		for _, target := range []string{"/topology", "/favicon.svg"} {
+			req1 := httptest.NewRequest(http.MethodGet, target, nil)
+			req1.Header.Set("Accept-Encoding", "gzip")
+			w1 := httptest.NewRecorder()
+			router.ServeHTTP(w1, req1)
+
+			if w1.Code != http.StatusOK {
+				t.Fatalf("%s first request: expected 200, got %d", target, w1.Code)
+			}
+			etag := w1.Header().Get("ETag")
+			if etag == "" {
+				t.Fatalf("%s first request: expected non-empty ETag", target)
+			}
+
+			req2 := httptest.NewRequest(http.MethodGet, target, nil)
+			req2.Header.Set("Accept-Encoding", "gzip")
+			req2.Header.Set("If-None-Match", etag)
+			w2 := httptest.NewRecorder()
+			router.ServeHTTP(w2, req2)
+
+			if w2.Code != http.StatusNotModified {
+				t.Fatalf("%s conditional request: expected 304, got %d", target, w2.Code)
+			}
+			if w2.Body.Len() != 0 {
+				t.Fatalf("%s conditional request: expected empty body, got %d bytes", target, w2.Body.Len())
+			}
+			assertSecurityHeadersPresent(t, w2)
+
+			req3 := httptest.NewRequest(http.MethodGet, target, nil)
+			req3.Header.Set("Accept-Encoding", "gzip")
+			req3.Header.Set("If-None-Match", `W/"stale-etag"`)
+			w3 := httptest.NewRecorder()
+			router.ServeHTTP(w3, req3)
+
+			if w3.Code != http.StatusOK {
+				t.Fatalf("%s mismatched ETag: expected 200, got %d", target, w3.Code)
+			}
+		}
+	})
 }

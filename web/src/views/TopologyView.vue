@@ -156,7 +156,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onActivated, onDeactivated } from 'vue'
+
+defineOptions({ name: 'TopologyView' })
 import { useRoute, useRouter } from 'vue-router'
 import { Gauge, Plus, Workflow, LayoutGrid } from 'lucide-vue-next'
 import api from '../api'
@@ -515,11 +517,24 @@ watch(selectedNodeId, (nextId) => {
   void loadCachedRtt(nextId)
 })
 
+let isDeactivated = false
+
 onMounted(() => {
   if (nodesList.value.length === 0) {
     void loadNodes()
   }
   void fetchAll()
   void loadCachedRtt(selectedNodeId.value)
+})
+
+onActivated(() => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  void fetchAll()
+  void loadCachedRtt(selectedNodeId.value)
+})
+
+onDeactivated(() => {
+  isDeactivated = true
 })
 </script>

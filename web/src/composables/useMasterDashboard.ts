@@ -9,7 +9,21 @@ export interface UseMasterDashboardOptions {
 
 export interface FetchMasterDashboardOptions {
   silent?: boolean
+  force?: boolean
   onError?: (err: unknown) => void
+}
+
+// Shared module-level snapshot so switching Dashboard <-> Nodes <-> Workbench renders immediately
+const sharedMasterDashboard = shallowRef<any>(null)
+const sharedMasterLoaded = ref(false)
+let sharedReqSeq = 0
+let inflightDashboard: Promise<{ data: any; err: unknown; failed: boolean }> | null = null
+
+export function clearMasterDashboardCache() {
+  sharedReqSeq += 1
+  sharedMasterDashboard.value = null
+  sharedMasterLoaded.value = false
+  inflightDashboard = null
 }
 
 export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
@@ -17,15 +31,11 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
   const stoppedLabel = options.stoppedLabel ?? '核心已停止'
   const loadingLabel = options.loadingLabel ?? '检测中'
 
-  const masterDashboard = shallowRef<any>(null)
   const masterLoading = ref(false)
-  const masterLoaded = ref(false)
-
-  let reqSeq = 0
   let unmounted = false
 
   const masterInbounds = computed<any[]>(() => {
-    const list = masterDashboard.value?.inbounds
+    const list = sharedMasterDashboard.value?.inbounds
     if (!Array.isArray(list)) return []
     return list.filter((inb: any) => Number(inb?.nodeId || 0) === 0 && inb?.tag !== 'api')
   })
@@ -41,14 +51,14 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
   )
 
   const masterRunning = computed(() => {
-    if (masterDashboard.value?.metrics?.xrayRunning !== undefined) {
-      return Boolean(masterDashboard.value.metrics.xrayRunning)
+    if (sharedMasterDashboard.value?.metrics?.xrayRunning !== undefined) {
+      return Boolean(sharedMasterDashboard.value.metrics.xrayRunning)
     }
-    return Boolean(masterDashboard.value?.service?.active)
+    return Boolean(sharedMasterDashboard.value?.service?.active)
   })
 
   const masterStatusBadge = computed(() => {
-    if (!masterLoaded.value) {
+    if (!sharedMasterLoaded.value) {
       return { label: loadingLabel, variant: 'secondary' as const }
     }
     return masterRunning.value
@@ -56,46 +66,79 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
       : { label: stoppedLabel, variant: 'destructive' as const }
   })
 
-  const masterSubState = computed(() => masterDashboard.value?.service?.subState || 'running')
-  const masterXrayVersion = computed(() => masterDashboard.value?.metrics?.xrayVersion || '-')
+  const masterSubState = computed(() => sharedMasterDashboard.value?.service?.subState || 'running')
+  const masterXrayVersion = computed(() => sharedMasterDashboard.value?.metrics?.xrayVersion || '-')
   const masterCpuPercent = computed(() =>
-    Number(masterDashboard.value?.metrics?.cpuUsagePercent || 0)
+    Number(sharedMasterDashboard.value?.metrics?.cpuUsagePercent || 0)
   )
   const masterMemPercent = computed(() =>
-    Number(masterDashboard.value?.metrics?.memoryUsagePercent || 0)
+    Number(sharedMasterDashboard.value?.metrics?.memoryUsagePercent || 0)
   )
   const masterMemUsedBytes = computed(() =>
-    Number(masterDashboard.value?.metrics?.memoryUsedBytes || 0)
+    Number(sharedMasterDashboard.value?.metrics?.memoryUsedBytes || 0)
   )
   const masterMemTotalBytes = computed(() =>
-    Number(masterDashboard.value?.metrics?.memoryTotalBytes || 0)
+    Number(sharedMasterDashboard.value?.metrics?.memoryTotalBytes || 0)
   )
   const masterDiskPercent = computed(() =>
-    Number(masterDashboard.value?.metrics?.diskUsagePercent || 0)
+    Number(sharedMasterDashboard.value?.metrics?.diskUsagePercent || 0)
   )
   const masterUptimeSeconds = computed(() =>
-    Number(masterDashboard.value?.metrics?.uptimeSeconds || 0)
+    Number(sharedMasterDashboard.value?.metrics?.uptimeSeconds || 0)
   )
 
   const fetchMasterDashboard = async (fetchOptions: FetchMasterDashboardOptions = {}) => {
     const silent = Boolean(fetchOptions.silent)
-    const seq = ++reqSeq
+    const force = Boolean(fetchOptions.force)
+
+    if (!force && inflightDashboard) {
+      if (!silent) masterLoading.value = true
+      try {
+        const res = await inflightDashboard
+        if (!unmounted && res.failed) {
+          fetchOptions.onError?.(res.err)
+        }
+        return res.data
+      } finally {
+        if (!unmounted && !silent) masterLoading.value = false
+      }
+    }
+
+    const seq = ++sharedReqSeq
     if (!silent) {
       masterLoading.value = true
     }
+
+    const req = api
+      .get('/dashboard', force ? { force: true } : undefined)
+      .then((res) => {
+        if (seq === sharedReqSeq) {
+          sharedMasterDashboard.value = res
+          sharedMasterLoaded.value = true
+        }
+        return { data: res, err: null as unknown, failed: false }
+      })
+      .catch((err) => {
+        if (seq === sharedReqSeq) {
+          sharedMasterLoaded.value = true
+        }
+        return { data: null, err, failed: true }
+      })
+      .finally(() => {
+        if (seq === sharedReqSeq) {
+          inflightDashboard = null
+        }
+      })
+
+    inflightDashboard = req
     try {
-      const res = await api.get('/dashboard')
-      if (unmounted || seq !== reqSeq) return res
-      masterDashboard.value = res
-      masterLoaded.value = true
-      return res
-    } catch (err) {
-      if (unmounted || seq !== reqSeq) return null
-      masterLoaded.value = true
-      fetchOptions.onError?.(err)
-      return null
+      const res = await req
+      if (!unmounted && res.failed) {
+        fetchOptions.onError?.(res.err)
+      }
+      return res.data
     } finally {
-      if (!unmounted && seq === reqSeq && !silent) {
+      if (!unmounted && !silent) {
         masterLoading.value = false
       }
     }
@@ -104,14 +147,13 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
   if (getCurrentInstance()) {
     onUnmounted(() => {
       unmounted = true
-      reqSeq += 1
     })
   }
 
   return {
-    masterDashboard,
+    masterDashboard: sharedMasterDashboard,
     masterLoading,
-    masterLoaded,
+    masterLoaded: sharedMasterLoaded,
     masterInbounds,
     masterInboundCount,
     masterUpBytes,

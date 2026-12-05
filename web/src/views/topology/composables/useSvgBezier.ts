@@ -1,4 +1,13 @@
-import { ref, watch, onMounted, onUnmounted, nextTick, type Ref } from 'vue'
+import {
+  ref,
+  watch,
+  onMounted,
+  onUnmounted,
+  onActivated,
+  onDeactivated,
+  nextTick,
+  type Ref,
+} from 'vue'
 import type { TopologyEdge, HoverHighlightState, ComputedBezierEdge } from '../types'
 
 export function useSvgBezier(
@@ -146,23 +155,22 @@ export function useSvgBezier(
     { deep: true }
   )
 
-  onMounted(() => {
-    nextTick(() => {
-      scheduleUpdate()
+  let listenersBound = false
 
-      if (containerRef.value && typeof ResizeObserver !== 'undefined') {
-        resizeObserver = new ResizeObserver(() => {
-          scheduleUpdate()
-        })
-        resizeObserver.observe(containerRef.value)
-      }
+  const bindListeners = () => {
+    if (listenersBound) return
+    listenersBound = true
+    if (containerRef.value && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        scheduleUpdate()
+      })
+      resizeObserver.observe(containerRef.value)
+    }
+    window.addEventListener('resize', scheduleUpdate, { passive: true })
+    window.addEventListener('scroll', scheduleUpdate, { passive: true, capture: true })
+  }
 
-      window.addEventListener('resize', scheduleUpdate, { passive: true })
-      window.addEventListener('scroll', scheduleUpdate, { passive: true, capture: true })
-    })
-  })
-
-  onUnmounted(() => {
+  const unbindListeners = () => {
     if (rafId !== null) {
       cancelAnimationFrame(rafId)
       rafId = null
@@ -171,8 +179,33 @@ export function useSvgBezier(
       resizeObserver.disconnect()
       resizeObserver = null
     }
-    window.removeEventListener('resize', scheduleUpdate)
-    window.removeEventListener('scroll', scheduleUpdate, true)
+    if (listenersBound) {
+      window.removeEventListener('resize', scheduleUpdate)
+      window.removeEventListener('scroll', scheduleUpdate, true)
+      listenersBound = false
+    }
+  }
+
+  onMounted(() => {
+    nextTick(() => {
+      scheduleUpdate()
+      bindListeners()
+    })
+  })
+
+  onActivated(() => {
+    nextTick(() => {
+      bindListeners()
+      scheduleUpdate()
+    })
+  })
+
+  onDeactivated(() => {
+    unbindListeners()
+  })
+
+  onUnmounted(() => {
+    unbindListeners()
   })
 
   return {

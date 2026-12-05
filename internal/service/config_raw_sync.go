@@ -44,9 +44,11 @@ func (s *ConfigService) saveAndApplyRawConfigLocked(ctx context.Context, rawJSON
 	}
 	if s.supervisor != nil {
 		if err := s.supervisor.Reload(ctx); err != nil {
+			s.InvalidateProbeCache()
 			return err
 		}
 	}
+	s.InvalidateProbeCache()
 	s.invalidateAllNodeCaches()
 	return nil
 }

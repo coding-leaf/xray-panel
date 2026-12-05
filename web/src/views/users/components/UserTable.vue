@@ -226,10 +226,13 @@
         </TableHeader>
         <TableBody>
           <TableRow
-            v-for="row in userDisplayRows"
+            v-for="(row, idx) in userDisplayRows"
             :key="row.user.id"
             @click="emit('inspect', row.user)"
-            :class="{ 'bg-muted/30': currentInspectorUserId === row.user.id }"
+            :class="[
+              { 'bg-muted/30': currentInspectorUserId === row.user.id },
+              idx >= 12 ? 'cv-auto-row' : '',
+            ]"
           >
             <!-- Checkbox -->
             <TableCell class="text-center" @click.stop>
@@ -447,7 +450,7 @@
     <!-- Mobile Card Stream View (< md) -->
     <div v-else class="space-y-2.5">
       <div
-        v-for="row in userDisplayRows"
+        v-for="(row, idx) in userDisplayRows"
         :key="row.user.id"
         @click="emit('inspect', row.user)"
         class="rounded-lg border bg-neutral-950 p-3 space-y-2.5 transition-all cursor-pointer"
@@ -457,6 +460,7 @@
             : currentInspectorUserId === row.user.id
               ? 'border-border bg-muted/20'
               : 'border-border hover:border-border/80',
+          idx >= 6 ? 'cv-auto-card' : '',
         ]"
       >
         <!-- Card Top Bar: Checkbox + Email + Status & Speed -->

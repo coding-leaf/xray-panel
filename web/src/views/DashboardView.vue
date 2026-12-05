@@ -500,7 +500,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+
+defineOptions({ name: 'DashboardView' })
 import {
   Cpu,
   Activity,
@@ -545,6 +547,8 @@ let timer: ReturnType<typeof setInterval> | null = null
 let dashboardPollInFlight = false
 let lastRealityFetchAt = 0
 let isUnmounted = false
+let isDeactivated = false
+let pollingActive = false
 
 const onlineNodesCount = computed(() => {
   const masterOnline = dashboard.value?.metrics?.xrayRunning ? 1 : 0
@@ -587,12 +591,18 @@ const fetchRealityAlerts = async () => {
   }
 }
 
-const fetchData = async (options?: { includeReality?: boolean; showLoading?: boolean }) => {
+const fetchData = async (options?: {
+  includeReality?: boolean
+  showLoading?: boolean
+  force?: boolean
+}) => {
   const includeReality = options?.includeReality ?? true
   const showLoading = options?.showLoading ?? true
+  const force = Boolean(options?.force)
   await Promise.all([
     fetchMasterDashboard({
       silent: !showLoading,
+      force,
       onError: (err) => {
         if (!isUnmounted) {
           console.error(err)
@@ -604,7 +614,13 @@ const fetchData = async (options?: { includeReality?: boolean; showLoading?: boo
 }
 
 const refreshAll = async () => {
-  await Promise.all([fetchData({ includeReality: true, showLoading: true }), refreshNodesNow()])
+  api.invalidateCache('/dashboard')
+  api.invalidateCache('/inbounds/reality-status')
+  api.invalidateCache('/admin/nodes')
+  await Promise.all([
+    fetchData({ includeReality: true, showLoading: true, force: true }),
+    refreshNodesNow(),
+  ])
 }
 
 const pollDashboard = async (forceReality = false) => {
@@ -652,6 +668,7 @@ const formatUptime = (seconds: number) => {
 }
 
 const handleVisibilityChange = () => {
+  if (isDeactivated || isUnmounted) return
   if (document.hidden) {
     if (timer) {
       clearInterval(timer)
@@ -667,23 +684,49 @@ const handleVisibilityChange = () => {
   }
 }
 
-onMounted(() => {
-  void loadNodes()
+const startDashboardPolling = () => {
+  if (pollingActive) return
+  pollingActive = true
   startListPolling()
-  void fetchData({ includeReality: true, showLoading: true })
-  timer = setInterval(() => {
-    void pollDashboard(false)
-  }, 4000)
+  if (!timer && !document.hidden) {
+    timer = setInterval(() => {
+      void pollDashboard(false)
+    }, 4000)
+  }
   document.addEventListener('visibilitychange', handleVisibilityChange)
-})
+}
 
-onUnmounted(() => {
-  isUnmounted = true
+const stopDashboardPolling = () => {
+  if (!pollingActive) return
+  pollingActive = false
   stopListPolling()
   if (timer) {
     clearInterval(timer)
     timer = null
   }
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+}
+
+onMounted(() => {
+  void loadNodes()
+  startDashboardPolling()
+  void fetchData({ includeReality: true, showLoading: !dashboard.value })
+})
+
+onActivated(() => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  startDashboardPolling()
+  void pollDashboard(false)
+})
+
+onDeactivated(() => {
+  isDeactivated = true
+  stopDashboardPolling()
+})
+
+onUnmounted(() => {
+  isUnmounted = true
+  stopDashboardPolling()
 })
 </script>

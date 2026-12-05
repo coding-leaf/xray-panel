@@ -1,4 +1,4 @@
-import { ref, computed } from 'vue'
+import { ref, shallowRef, computed } from 'vue'
 import api from '../../../api'
 import { toast } from '../../../utils/toast'
 import { confirmDialog } from '../../../utils/confirm'
@@ -367,8 +367,8 @@ export function getAssignedUserEmails(inb: any, usersList: any[] = []): string[]
 export function useInboundList() {
   const { nodesList, loadNodes } = useActiveNode()
 
-  const inbounds = ref<InboundItem[]>([])
-  const usersList = ref<any[]>([])
+  const inbounds = shallowRef<InboundItem[]>([])
+  const usersList = shallowRef<any[]>([])
   const availableOutbounds = ref<string[]>(['direct', 'block'])
   const checkingReality = ref(false)
   const realitySummary = ref<RealitySummaryStatus | null>(null)

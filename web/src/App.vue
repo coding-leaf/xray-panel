@@ -46,6 +46,8 @@
               v-for="item in section.items"
               :key="item.path"
               :to="item.path"
+              @pointerenter="prefetchRoute(item.path)"
+              @focusin="prefetchRoute(item.path)"
               class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors"
               :class="[
                 isNavItemActive(item.path)
@@ -155,6 +157,8 @@
                 v-for="item in section.items"
                 :key="item.path"
                 :to="item.path"
+                @pointerenter="prefetchRoute(item.path)"
+                @focusin="prefetchRoute(item.path)"
                 @click="isMobileDrawerOpen = false"
                 class="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition-colors"
                 :class="[
@@ -324,6 +328,8 @@
           v-for="item in mobileNavItems"
           :key="item.path"
           :to="item.path"
+          @pointerenter="prefetchRoute(item.path)"
+          @focusin="prefetchRoute(item.path)"
           class="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors px-3 py-1 rounded-md"
           :class="
             isNavItemActive(item.path)
@@ -336,12 +342,12 @@
         </router-link>
       </nav>
 
-      <!-- Main Router Content View Area -->
+      <!-- Main Router Content View Area (zero-delay switch + controlled KeepAlive for primary views) -->
       <main class="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-7 pb-20 md:pb-8 min-w-0">
-        <router-view v-slot="{ Component }">
-          <transition name="fade-slide" mode="out-in">
-            <component :is="Component" :key="$route.path" />
-          </transition>
+        <router-view v-slot="{ Component, route: viewRoute }">
+          <keep-alive :key="keepAliveResetKey" :include="KEEP_ALIVE_VIEWS" :max="6">
+            <component :is="Component" :key="viewRoute.path" />
+          </keep-alive>
         </router-view>
       </main>
     </div>
@@ -370,7 +376,19 @@ import { toast } from './utils/toast'
 import { confirmDialog } from './utils/confirm'
 import api from './api'
 import { useActiveNode } from './composables/useActiveNode'
+import { clearMasterDashboardCache } from './composables/useMasterDashboard'
 import { isMockMode } from './mock/env'
+import { prefetchRoute, scheduleIdleRoutePrefetch } from './router/prefetch'
+
+const KEEP_ALIVE_VIEWS = [
+  'DashboardView',
+  'NodesView',
+  'InboundsView',
+  'UsersView',
+  'TopologyView',
+  'SettingsView',
+]
+const keepAliveResetKey = ref(0)
 
 const route = useRoute()
 const router = useRouter()
@@ -515,7 +533,7 @@ const currentViewName = computed(() => {
   return cur ? cur.name : '控制面板'
 })
 
-const fallbackVersion = (import.meta as any).env?.VITE_APP_VERSION || 'v2.11.0'
+const fallbackVersion = (import.meta as any).env?.VITE_APP_VERSION || 'v2.11.1'
 const panelVersion = computed(() => coreStatus.value.panelVersion || fallbackVersion)
 
 const coreStatus = ref<{
@@ -563,6 +581,7 @@ const pollCoreStatus = async (fromTimer = false) => {
 
 const triggerGlobalRefresh = () => {
   refreshing.value = true
+  api.invalidateCache()
   void pollCoreStatus()
   if (isAuthenticated.value) {
     refreshNodesNow()
@@ -614,6 +633,7 @@ watch(isBlankLayout, (blank, wasBlank) => {
       loadNodes()
     }
     void pollCoreStatus()
+    scheduleIdleRoutePrefetch(route.path)
   }
 })
 
@@ -630,6 +650,7 @@ onMounted(() => {
   syncAuthFromStorage()
   if (!isBlankLayout.value && hasToken.value) {
     loadNodes()
+    scheduleIdleRoutePrefetch(route.path)
   }
   void pollCoreStatus()
   statusTimer = setInterval(() => {
@@ -653,6 +674,9 @@ onUnmounted(() => {
 })
 
 const logout = () => {
+  api.invalidateCache()
+  clearMasterDashboardCache()
+  keepAliveResetKey.value += 1
   localStorage.removeItem('token')
   localStorage.removeItem('username')
   hasToken.value = false

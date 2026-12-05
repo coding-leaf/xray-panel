@@ -194,7 +194,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onActivated, onDeactivated } from 'vue'
+
+defineOptions({ name: 'ConfigView' })
 import { CheckCircle2, AlertCircle, Save, History, Lock, RefreshCw, Copy } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import { toast } from '../utils/toast'
@@ -349,7 +351,19 @@ watch(effectiveNodeId, () => {
   fetchRawConfig()
 })
 
+let isDeactivated = false
+
 onMounted(() => {
   fetchRawConfig()
+})
+
+onActivated(() => {
+  if (!isDeactivated) return
+  isDeactivated = false
+  fetchRawConfig()
+})
+
+onDeactivated(() => {
+  isDeactivated = true
 })
 </script>

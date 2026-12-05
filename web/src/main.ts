@@ -5,7 +5,5 @@ import './style.css'
 
 const app = createApp(App)
 app.use(router)
-
-router.isReady().then(() => {
-  app.mount('#app')
-})
+// Mount app shell immediately so dark layout/sidebar paints before lazy route chunks finish loading
+app.mount('#app')

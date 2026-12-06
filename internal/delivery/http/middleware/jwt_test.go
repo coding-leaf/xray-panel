@@ -2,6 +2,7 @@ package middleware_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +78,13 @@ func TestJWTAuth_TokenVersionValidation(t *testing.T) {
 		r.ServeHTTP(wOld, reqOld)
 		if wOld.Code != http.StatusUnauthorized {
 			t.Fatalf("expected 401 for revoked token, got %d: %s", wOld.Code, wOld.Body.String())
+		}
+		var errBody map[string]string
+		if err := json.Unmarshal(wOld.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("unmarshal 401 response failed: %v", err)
+		}
+		if errBody["code"] != "UNAUTHORIZED" {
+			t.Fatalf("expected code UNAUTHORIZED, got %q", errBody["code"])
 		}
 		if seenVersion != 0 {
 			t.Fatalf("expected validator to receive version 0, got %d", seenVersion)

@@ -2101,3 +2101,208 @@ func TestRunner_AgentUpgrade_ReportBeforeRestartAndProbeRTT(t *testing.T) {
 		t.Fatalf("unexpected RTT result: %+v", gotRTT)
 	}
 }
+
+type panickingTrafficCollector struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *panickingTrafficCollector) CollectTrafficStats(_ context.Context) (*TrafficBatch, error) {
+	p.mu.Lock()
+	p.calls++
+	n := p.calls
+	p.mu.Unlock()
+	if n == 1 {
+		panic("simulated sync tick panic")
+	}
+	return nil, nil
+}
+
+func TestRunner_RunSurvivesSyncTickPanic(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		syncCount int
+		gotSyncCh = make(chan struct{}, 1)
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		syncCount++
+		count := syncCount
+		mu.Unlock()
+		if count >= 2 {
+			select {
+			case gotSyncCh <- struct{}{}:
+			default:
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(SyncResponse{
+			OK:              true,
+			DesiredState:    DesiredStateActive,
+			ConfigUnchanged: true,
+			UsersUnchanged:  true,
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	client, _ := NewClient(srv.URL, "test-token", srv.Client())
+	spool, _ := NewSpool(filepath.Join(dir, "spool"))
+	cfgMgr, _ := NewConfigManager(ConfigManagerConfig{
+		ConfigPath:    filepath.Join(dir, "config.json"),
+		ProbeTimeout:  100 * time.Millisecond,
+		ProbeInterval: 10 * time.Millisecond,
+	}, &fakeCommandRunner{}, &fakeHealthProber{})
+	userSync, _ := NewUserSyncer(&fakeUserController{})
+	traffic := &panickingTrafficCollector{}
+
+	runner, err := NewRunner(
+		RunnerConfig{AgentVersion: "v2.11.1", Interval: 20 * time.Millisecond},
+		client,
+		spool,
+		cfgMgr,
+		userSync,
+		traffic,
+		NewMetricsCollector(),
+	)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- runner.Run(ctx)
+	}()
+
+	select {
+	case <-gotSyncCh:
+		cancel()
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for runner to survive initial tick panic and complete subsequent sync ticks")
+	}
+
+	if err := <-doneCh; err != nil {
+		t.Fatalf("expected Run to exit cleanly on context cancel, got %v", err)
+	}
+
+	traffic.mu.Lock()
+	calls := traffic.calls
+	traffic.mu.Unlock()
+	if calls < 3 {
+		t.Fatalf("expected at least 3 traffic collection attempts (1 panic + 2 healthy ticks), got %d", calls)
+	}
+}
+
+type panickingLogCollector struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *panickingLogCollector) Collect(_ context.Context, _ string, _ int) ([]string, error) {
+	p.mu.Lock()
+	p.calls++
+	n := p.calls
+	p.mu.Unlock()
+	if n == 1 {
+		panic("boom in log_tail")
+	}
+	return []string{"recovered-log-line"}, nil
+}
+
+func TestRunner_AsyncCommandPanicReportsFailureAndUnblocksGuard(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		nextCommands []Command
+		reported     []CommandResult
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/agent/commands/") && strings.HasSuffix(r.URL.Path, "/result") {
+			var res CommandResult
+			if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			reported = append(reported, res)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		mu.Lock()
+		cmds := nextCommands
+		nextCommands = nil
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(SyncResponse{
+			OK:              true,
+			DesiredState:    DesiredStateActive,
+			ConfigUnchanged: true,
+			UsersUnchanged:  true,
+			Commands:        cmds,
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	client, _ := NewClient(srv.URL, "test-token", srv.Client())
+	spool, _ := NewSpool(filepath.Join(dir, "spool"))
+	cfgMgr, _ := NewConfigManager(ConfigManagerConfig{
+		ConfigPath:    filepath.Join(dir, "config.json"),
+		ProbeTimeout:  100 * time.Millisecond,
+		ProbeInterval: 10 * time.Millisecond,
+	}, &fakeCommandRunner{}, &fakeHealthProber{})
+	userSync, _ := NewUserSyncer(&fakeUserController{})
+
+	runner, err := NewRunner(
+		RunnerConfig{AgentVersion: "v2.11.1", Interval: 30 * time.Second},
+		client,
+		spool,
+		cfgMgr,
+		userSync,
+		nil,
+		NewMetricsCollector(),
+	)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	runner.WithLogCollector(&panickingLogCollector{})
+
+	// First command panics -> must recover and report failed result back to Master.
+	mu.Lock()
+	nextCommands = []Command{
+		{ID: "cmd-panic-1", Type: CommandTypeLogTail, Service: "xray", Lines: 20},
+	}
+	mu.Unlock()
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce 1: %v", err)
+	}
+	runner.WaitCommands()
+
+	// Second command of same type/service must NOT be blocked by stale inFlightByType guard.
+	mu.Lock()
+	nextCommands = []Command{
+		{ID: "cmd-recover-2", Type: CommandTypeLogTail, Service: "xray", Lines: 20},
+	}
+	mu.Unlock()
+	if err := runner.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce 2: %v", err)
+	}
+	runner.WaitCommands()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reported) != 2 {
+		t.Fatalf("expected 2 reported command results, got %d: %+v", len(reported), reported)
+	}
+	if reported[0].ID != "cmd-panic-1" || reported[0].Status != CommandStatusFailed || !strings.Contains(reported[0].Error, "boom in log_tail") {
+		t.Fatalf("expected first command to report panic failure, got %+v", reported[0])
+	}
+	if reported[1].ID != "cmd-recover-2" || reported[1].Status != CommandStatusSucceeded || len(reported[1].Lines) != 1 || reported[1].Lines[0] != "recovered-log-line" {
+		t.Fatalf("expected second command to succeed after panic cleanup, got %+v", reported[1])
+	}
+}

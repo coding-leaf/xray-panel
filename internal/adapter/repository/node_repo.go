@@ -15,29 +15,19 @@ import (
 )
 
 type GORMNodeRepository struct {
-	db     *gorm.DB
-	readDB *gorm.DB
+	readWriteDB
 }
 
 var _ domain.NodeRepository = (*GORMNodeRepository)(nil)
 
 func NewNodeRepository(db *gorm.DB) *GORMNodeRepository {
-	return &GORMNodeRepository{db: db, readDB: db}
+	return &GORMNodeRepository{readWriteDB: newReadWriteDB(db)}
 }
 
 // WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
 func (r *GORMNodeRepository) WithReadDB(readDB *gorm.DB) *GORMNodeRepository {
-	if readDB != nil {
-		r.readDB = readDB
-	}
+	r.setReadDB(readDB)
 	return r
-}
-
-func (r *GORMNodeRepository) reader() *gorm.DB {
-	if r.readDB != nil {
-		return r.readDB
-	}
-	return r.db
 }
 
 func nodeTrafficDailyOnConflictClause(updates map[string]interface{}) clause.OnConflict {
@@ -142,22 +132,26 @@ func (r *GORMNodeRepository) UpdateHeartbeat(ctx context.Context, nodeID uint, r
 	})
 }
 
+func deleteNodeAndTrafficTables(tx *gorm.DB, id uint) error {
+	if err := tx.Where("node_id = ?", id).Delete(&domain.NodeTrafficBatch{}).Error; err != nil {
+		return fmt.Errorf("delete node traffic batches: %w", err)
+	}
+	if err := tx.Where("node_id = ?", id).Delete(&domain.NodeTrafficDaily{}).Error; err != nil {
+		return fmt.Errorf("delete node traffic dailies: %w", err)
+	}
+	res := tx.Delete(&domain.Node{}, id)
+	if res.Error != nil {
+		return fmt.Errorf("delete node: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func (r *GORMNodeRepository) Delete(ctx context.Context, id uint) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("node_id = ?", id).Delete(&domain.NodeTrafficBatch{}).Error; err != nil {
-			return fmt.Errorf("delete node traffic batches: %w", err)
-		}
-		if err := tx.Where("node_id = ?", id).Delete(&domain.NodeTrafficDaily{}).Error; err != nil {
-			return fmt.Errorf("delete node traffic dailies: %w", err)
-		}
-		res := tx.Delete(&domain.Node{}, id)
-		if res.Error != nil {
-			return fmt.Errorf("delete node: %w", res.Error)
-		}
-		if res.RowsAffected == 0 {
-			return domain.ErrNotFound
-		}
-		return nil
+		return deleteNodeAndTrafficTables(tx, id)
 	})
 }
 
@@ -227,20 +221,7 @@ func (r *GORMNodeRepository) DeleteCascade(ctx context.Context, id uint) ([]stri
 			}
 		}
 
-		if err := tx.Where("node_id = ?", id).Delete(&domain.NodeTrafficBatch{}).Error; err != nil {
-			return fmt.Errorf("delete node traffic batches: %w", err)
-		}
-		if err := tx.Where("node_id = ?", id).Delete(&domain.NodeTrafficDaily{}).Error; err != nil {
-			return fmt.Errorf("delete node traffic dailies: %w", err)
-		}
-		res := tx.Delete(&domain.Node{}, id)
-		if res.Error != nil {
-			return fmt.Errorf("delete node: %w", res.Error)
-		}
-		if res.RowsAffected == 0 {
-			return domain.ErrNotFound
-		}
-		return nil
+		return deleteNodeAndTrafficTables(tx, id)
 	})
 	if err != nil {
 		return nil, err
@@ -249,27 +230,11 @@ func (r *GORMNodeRepository) DeleteCascade(ctx context.Context, id uint) ([]stri
 }
 
 func (r *GORMNodeRepository) GetByID(ctx context.Context, id uint) (*domain.Node, error) {
-	var node domain.Node
-	err := r.reader().WithContext(ctx).First(&node, id).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &node, nil
+	return firstOrNotFound[domain.Node](r.reader().WithContext(ctx).Where("id = ?", id))
 }
 
 func (r *GORMNodeRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*domain.Node, error) {
-	var node domain.Node
-	err := r.reader().WithContext(ctx).Where("token_hash = ?", tokenHash).First(&node).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &node, nil
+	return firstOrNotFound[domain.Node](r.reader().WithContext(ctx).Where("token_hash = ?", tokenHash))
 }
 
 func (r *GORMNodeRepository) ListAll(ctx context.Context) ([]domain.Node, error) {

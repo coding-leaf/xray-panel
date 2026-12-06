@@ -470,6 +470,7 @@ import Badge from '../../../components/ui/Badge.vue'
 import Button from '../../../components/ui/Button.vue'
 import { copyText } from '../../../utils/clipboard'
 import { formatBytes } from '../../../utils/format'
+import { parseJsonObject } from '../../../utils/xrayStream'
 import type { RealitySummaryStatus } from '../../../api/reality'
 import type { NodeItem } from '../../../api/nodes'
 import type { InboundItem } from '../types'
@@ -518,14 +519,7 @@ const inboundRealityStatus = computed(() => {
   return getInboundRealityOverallStatus(props.inbound.tag, props.realitySummary || null)
 })
 
-const parsedSettings = computed(() => {
-  if (!props.inbound?.settingsJson) return {}
-  try {
-    return JSON.parse(props.inbound.settingsJson)
-  } catch {
-    return {}
-  }
-})
+const parsedSettings = computed(() => parseJsonObject(props.inbound?.settingsJson))
 
 const parsedSniffing = computed(() => {
   return getSniffingConfig(props.inbound)

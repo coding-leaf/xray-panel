@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"panel/internal/domain"
+	"panel/internal/xrayrpc"
 )
 
 func (c *XrayCompiler) compileInbound(inb *domain.Inbound, users []domain.User) (*XrayInbound, error) {
@@ -88,15 +89,19 @@ func mergeStaticClients(inboundProto string, base []XrayClient, staticClients []
 
 func (c *XrayCompiler) compileInboundWithStatic(inb *domain.Inbound, users []domain.User, staticClients []domain.StaticInboundClient) (*XrayInbound, error) {
 	var streamSettings *XrayStreamSettings
-	if inb.StreamSettings != "" {
-		_ = json.Unmarshal([]byte(inb.StreamSettings), &streamSettings)
+	if raw := strings.TrimSpace(inb.StreamSettings); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &streamSettings); err != nil {
+			return nil, fmt.Errorf("%w: inbound %s has invalid streamSettings json: %w", domain.ErrInvalidInput, inb.Tag, err)
+		}
 	}
 
 	var sniffing *XraySniffingConfig
-	if inb.SniffingJSON != "" {
-		_ = json.Unmarshal([]byte(inb.SniffingJSON), &sniffing)
+	if raw := strings.TrimSpace(inb.SniffingJSON); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &sniffing); err != nil {
+			return nil, fmt.Errorf("%w: inbound %s has invalid sniffing json: %w", domain.ErrInvalidInput, inb.Tag, err)
+		}
 	}
-	accessor := NewInboundStreamAccessorFromInbound(inb)
+	accessor := xrayrpc.NewStreamAccessorFromInbound(inb)
 
 	// 服务端 Inbound REALITY 字段规范化清洗与严格校验 (杜绝 Xray 内核 non-empty serverName 报错及假兜底)
 	if streamSettings != nil {
@@ -169,8 +174,10 @@ func (c *XrayCompiler) compileInboundWithStatic(inb *domain.Inbound, users []dom
 
 	// 组装 Settings
 	var settingsMap map[string]interface{}
-	if inb.SettingsJSON != "" {
-		_ = json.Unmarshal([]byte(inb.SettingsJSON), &settingsMap)
+	if raw := strings.TrimSpace(inb.SettingsJSON); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &settingsMap); err != nil {
+			return nil, fmt.Errorf("%w: inbound %s has invalid settings json: %w", domain.ErrInvalidInput, inb.Tag, err)
+		}
 	}
 	if settingsMap == nil {
 		settingsMap = make(map[string]interface{})

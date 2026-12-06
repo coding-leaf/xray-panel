@@ -261,10 +261,6 @@ export const listNodes = async (): Promise<NodeItem[]> => {
   return Array.isArray(res) ? res : []
 }
 
-export const getNode = async (id: number): Promise<NodeItem> => {
-  return api.get<NodeItem>(`/admin/nodes/${id}`)
-}
-
 export const createNode = async (payload: CreateNodePayload): Promise<CreateNodeResult> => {
   return api.post<CreateNodeResult>('/admin/nodes', payload)
 }
@@ -332,5 +328,6 @@ export const triggerNodeOutboundProbe = async (
 ): Promise<NodeOutboundRTTResponse> => {
   return api.post<NodeOutboundRTTResponse>(`/admin/nodes/${nodeId}/probe-rtt`, undefined, {
     timeout: 20000,
+    invalidateCache: false,
   })
 }

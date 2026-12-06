@@ -28,20 +28,20 @@ func JWTAuth(secret string, validators ...TokenVersionValidator) gin.HandlerFunc
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authorization header required"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authorization header required", "code": "UNAUTHORIZED"})
 			return
 		}
 
 		parts := strings.SplitN(authHeader, " ", 2)
 		if len(parts) != 2 || parts[0] != "Bearer" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token format"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token format", "code": "UNAUTHORIZED"})
 			return
 		}
 
 		tokenString := parts[1]
 		claims, err := paneljwt.ParseToken(tokenString, secret)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token is invalid or expired"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token is invalid or expired", "code": "UNAUTHORIZED"})
 			return
 		}
 
@@ -50,7 +50,7 @@ func JWTAuth(secret string, validators ...TokenVersionValidator) gin.HandlerFunc
 				continue
 			}
 			if err := validate(c.Request.Context(), claims.Username, claims.TokenVersion); err != nil {
-				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token has been revoked or is invalid"})
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token has been revoked or is invalid", "code": "UNAUTHORIZED"})
 				return
 			}
 		}

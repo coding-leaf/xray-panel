@@ -51,28 +51,23 @@
 </template>
 
 <script setup lang="ts">
-import {
-  ref,
-  computed,
-  onMounted,
-  onActivated,
-  onDeactivated,
-  watch,
-  defineAsyncComponent,
-} from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 
 defineOptions({ name: 'OutboundsView' })
 import { useRoute } from 'vue-router'
 import { Server } from 'lucide-vue-next'
+import { createAsyncComponent } from '../utils/asyncComponent'
+import { getErrorMessage } from '../utils/error'
 import { toast } from '../utils/toast'
-import { confirmDialog } from '../utils/confirm'
-import api from '../api'
+import { deleteOutbound as deleteOutboundApi, getOutbounds, saveOutbounds } from '../api'
 import { useActiveNode } from '../composables/useActiveNode'
+import { runConfirmedAction } from '../composables/useConfirmedAction'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
 import type { OutboundItem, OutboundPayload } from './outbounds/types'
 import OutboundTable from './outbounds/components/OutboundTable.vue'
 import OutboundDetailDrawer from './outbounds/components/OutboundDetailDrawer.vue'
 
-const OutboundFormDrawer = defineAsyncComponent(
+const OutboundFormDrawer = createAsyncComponent(
   () => import('./outbounds/components/OutboundFormDrawer.vue')
 )
 
@@ -103,7 +98,7 @@ const fetchOutbounds = async () => {
   const seq = ++fetchSeq
   const nodeId = effectiveNodeId.value
   try {
-    const res = await api.get(`/outbounds?nodeId=${nodeId}`)
+    const res = await getOutbounds(nodeId)
     if (seq !== fetchSeq) return
     outbounds.value = Array.isArray(res) ? res : []
     if (selectedOutbound.value) {
@@ -111,7 +106,9 @@ const fetchOutbounds = async () => {
       if (updated) selectedOutbound.value = updated
     }
   } catch (err) {
+    if (seq !== fetchSeq) return
     console.error(err)
+    toast.error('加载出站列表失败：' + getErrorMessage(err))
   }
 }
 
@@ -134,37 +131,34 @@ const openEditDrawer = (ob: OutboundItem) => {
 const saveOutbound = async (payload: OutboundPayload) => {
   saving.value = true
   try {
-    await api.post(`/outbounds?nodeId=${effectiveNodeId.value}`, payload)
+    await saveOutbounds(payload, effectiveNodeId.value)
     showFormDrawer.value = false
     toast.success(isEffectiveRemoteNode.value ? '远端节点出站配置已保存' : '出站配置已保存')
     await fetchOutbounds()
-  } catch (err: any) {
-    toast.error('保存失败：' + err)
+  } catch (err) {
+    toast.error('保存失败：' + getErrorMessage(err))
   } finally {
     saving.value = false
   }
 }
 
-const deleteOutbound = async (tag: string) => {
-  const confirmed = await confirmDialog({
+const deleteOutbound = (tag: string) =>
+  runConfirmedAction({
     title: '删除出站节点',
     message: `确定删除出站节点 ${tag} 吗？`,
     confirmText: '确认删除',
     variant: 'destructive',
+    action: () => deleteOutboundApi(tag, effectiveNodeId.value),
+    successMessage: '出站节点已删除',
+    errorPrefix: '删除失败',
+    onSuccess: async () => {
+      if (selectedOutbound.value?.tag === tag) {
+        showInspectorDrawer.value = false
+        selectedOutbound.value = null
+      }
+      await fetchOutbounds()
+    },
   })
-  if (!confirmed) return
-  try {
-    await api.delete(`/outbounds/${encodeURIComponent(tag)}?nodeId=${effectiveNodeId.value}`)
-    toast.success('出站节点已删除')
-    if (selectedOutbound.value?.tag === tag) {
-      showInspectorDrawer.value = false
-      selectedOutbound.value = null
-    }
-    await fetchOutbounds()
-  } catch (err: any) {
-    toast.error('删除失败：' + err)
-  }
-}
 
 const checkRouteQuery = () => {
   const editQuery = route.query.edit as string
@@ -180,22 +174,14 @@ const checkRouteQuery = () => {
   }
 }
 
-let isDeactivated = false
-
 onMounted(async () => {
   await fetchOutbounds()
   checkRouteQuery()
 })
 
-onActivated(async () => {
-  if (!isDeactivated) return
-  isDeactivated = false
+useKeepAliveRefresh(async () => {
   await fetchOutbounds()
   checkRouteQuery()
-})
-
-onDeactivated(() => {
-  isDeactivated = true
 })
 
 watch(

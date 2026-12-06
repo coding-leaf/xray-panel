@@ -3,6 +3,7 @@ package xray
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"panel/internal/domain"
@@ -132,7 +133,15 @@ func compileRoutingConfig(routing *domain.RoutingConfig) *XrayRoutingConfig {
 			if !hasMatchCondition {
 				continue
 			}
-			keyBytes, _ := json.Marshal(rule)
+			keyBytes, err := json.Marshal(rule)
+			if err != nil {
+				slog.Warn("Failed to marshal routing rule for deduplication, keeping rule",
+					slog.String("outbound_tag", rule.OutboundTag),
+					slog.String("error", err.Error()),
+				)
+				layeredRules = append(layeredRules, rule)
+				continue
+			}
 			key := string(keyBytes)
 			if seen[key] {
 				continue
@@ -152,7 +161,9 @@ func (c *XrayCompiler) compileOutbound(ob *domain.Outbound) (*XrayOutbound, erro
 	var streamSettings *XrayStreamSettings
 	streamStr := strings.TrimSpace(ob.StreamSettings)
 	if streamStr != "" && streamStr != "null" && streamStr != "{}" {
-		_ = json.Unmarshal([]byte(streamStr), &streamSettings)
+		if err := json.Unmarshal([]byte(streamStr), &streamSettings); err != nil {
+			return nil, fmt.Errorf("%w: outbound %s has invalid streamSettings json: %w", domain.ErrInvalidInput, ob.Tag, err)
+		}
 	}
 
 	// 客户端 Outbound REALITY 字段规范化清洗 (杜绝 Xray 内核 non-empty serverNames 报错)
@@ -199,13 +210,15 @@ func (c *XrayCompiler) compileOutbound(ob *domain.Outbound) (*XrayOutbound, erro
 	muxStr := strings.TrimSpace(ob.Mux)
 	if muxStr != "" && muxStr != "null" && muxStr != "{}" {
 		if !json.Valid([]byte(muxStr)) {
-			return nil, fmt.Errorf("outbound %s has invalid mux json: %s", ob.Tag, muxStr)
+			return nil, fmt.Errorf("%w: outbound %s has invalid mux json: %s", domain.ErrInvalidInput, ob.Tag, muxStr)
 		}
 
 		var mc struct {
 			Enabled bool `json:"enabled"`
 		}
-		_ = json.Unmarshal([]byte(muxStr), &mc)
+		if err := json.Unmarshal([]byte(muxStr), &mc); err != nil {
+			return nil, fmt.Errorf("%w: outbound %s has invalid mux json: %w", domain.ErrInvalidInput, ob.Tag, err)
+		}
 
 		hasVision := false
 		if strings.EqualFold(ob.Protocol, "vless") && strings.Contains(strings.ToLower(settingsStr), "xtls-rprx-vision") {

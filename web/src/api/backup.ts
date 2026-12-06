@@ -95,5 +95,6 @@ export const verifyDatabaseBackup = async (file: File): Promise<BackupVerifyResu
   formData.append('file', file)
   return api.post<BackupVerifyResult>('/backup/verify', formData, {
     timeout: 65000,
+    invalidateCache: false,
   })
 }

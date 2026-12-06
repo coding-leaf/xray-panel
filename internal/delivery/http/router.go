@@ -270,7 +270,7 @@ func SetupRouter(handlers *Handlers, jwtSecret string, staticFS fs.FS) *gin.Engi
 		r.NoRoute(func(c *gin.Context) {
 			reqPath := c.Request.URL.Path
 			if strings.HasPrefix(reqPath, "/api") || strings.HasPrefix(reqPath, "/sub") {
-				c.JSON(http.StatusNotFound, gin.H{"error": "route not found"})
+				writeJSONError(c, http.StatusNotFound, ErrCodeNotFound, "route not found")
 				return
 			}
 

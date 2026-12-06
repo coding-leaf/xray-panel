@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -26,6 +27,7 @@ import (
 	deliveryHTTP "panel/internal/delivery/http"
 	"panel/internal/domain"
 	"panel/internal/pkg/logger"
+	"panel/internal/pkg/safego"
 	"panel/internal/service"
 )
 
@@ -104,15 +106,28 @@ func main() {
 			}
 		}
 	}
-	tgToken, _ := settingRepo.Get(bgCtx, "tg_bot_token")
-	tgChatIDStr, _ := settingRepo.Get(bgCtx, "tg_admin_chat_id")
+	tgToken, err := settingRepo.Get(bgCtx, "tg_bot_token")
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		slog.Warn("Failed to load Telegram bot token setting", slog.String("error", err.Error()))
+	}
+	tgChatIDStr, err := settingRepo.Get(bgCtx, "tg_admin_chat_id")
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		slog.Warn("Failed to load Telegram admin chat ID setting", slog.String("error", err.Error()))
+	}
 	var tgChatID int64
 	if tgChatIDStr != "" {
-		tgChatID, _ = strconv.ParseInt(tgChatIDStr, 10, 64)
+		parsedID, err := strconv.ParseInt(tgChatIDStr, 10, 64)
+		if err != nil {
+			slog.Warn("Failed to parse Telegram admin chat ID setting", slog.String("error", err.Error()))
+		} else {
+			tgChatID = parsedID
+		}
 	}
 
 	botAdapter := telegram.NewBotAdapter(tgToken, tgChatID)
-	_ = botAdapter.Init()
+	if err := botAdapter.Init(); err != nil {
+		slog.Warn("Failed to initialize Telegram bot adapter", slog.String("error", err.Error()))
+	}
 
 	// 4. 初始化业务用例深模块 Services
 	grpcPort := 8080
@@ -256,7 +271,9 @@ func main() {
 		svc := s
 		g.Go(func() error {
 			slog.Info("Starting service", slog.String("name", svc.name))
-			if err := svc.service.Start(gCtx); err != nil {
+			if err := safego.RunErr(svc.name, func() error {
+				return svc.service.Start(gCtx)
+			}); err != nil {
 				slog.Error("Service exited with error", slog.String("name", svc.name), slog.String("error", err.Error()))
 				return fmt.Errorf("%s: %w", svc.name, err)
 			}

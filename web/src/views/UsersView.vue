@@ -83,18 +83,14 @@
 </template>
 
 <script setup lang="ts">
-import {
-  ref,
-  computed,
-  onMounted,
-  onUnmounted,
-  onActivated,
-  onDeactivated,
-  defineAsyncComponent,
-} from 'vue'
+import { ref, computed, onMounted } from 'vue'
 
 defineOptions({ name: 'UsersView' })
-import api from '../api'
+import { getUserShareLink } from '../api'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
+import { useVisibilityPoll } from '../composables/useVisibilityPoll'
+import { createAsyncComponent } from '../utils/asyncComponent'
+import { getErrorMessage } from '../utils/error'
 import { toast } from '../utils/toast'
 import type { UserItem, UserShareData } from './users/types'
 import { useUserList } from './users/composables/useUserList'
@@ -104,9 +100,9 @@ import UserTable from './users/components/UserTable.vue'
 import UserDetailDrawer from './users/components/UserDetailDrawer.vue'
 
 // Asynchronous lazy-loaded heavy components
-const UserFormDrawer = defineAsyncComponent(() => import('./users/components/UserFormDrawer.vue'))
-const UserShareModal = defineAsyncComponent(() => import('./users/components/UserShareModal.vue'))
-const UserTrafficModal = defineAsyncComponent(
+const UserFormDrawer = createAsyncComponent(() => import('./users/components/UserFormDrawer.vue'))
+const UserShareModal = createAsyncComponent(() => import('./users/components/UserShareModal.vue'))
+const UserTrafficModal = createAsyncComponent(
   () => import('./users/components/UserTrafficModal.vue')
 )
 
@@ -197,11 +193,11 @@ const openEditModal = (user: UserItem) => {
 
 const openShareModal = async (user: UserItem) => {
   try {
-    const res: any = await api.get(`/users/${user.id}/share`)
+    const res = await getUserShareLink(user.id)
     currentShareData.value = { ...res, user }
     showShareModal.value = true
-  } catch (err: any) {
-    toast.error('获取订阅链接失败：' + (err.message || err))
+  } catch (err) {
+    toast.error('获取订阅链接失败：' + getErrorMessage(err))
   }
 }
 
@@ -226,65 +222,17 @@ const handleResetToken = async (userId: number) => {
 }
 
 // Speeds Polling & Lifecycle
-let speedTimer: ReturnType<typeof setInterval> | null = null
-let isDeactivated = false
-let pollingActive = false
-
-const handleVisibilityChange = () => {
-  if (isDeactivated) return
-  if (document.hidden) {
-    if (speedTimer) {
-      clearInterval(speedTimer)
-      speedTimer = null
-    }
-  } else {
-    void fetchSpeeds()
-    if (!speedTimer) {
-      speedTimer = setInterval(fetchSpeeds, 3000)
-    }
-  }
-}
-
-const startSpeedPolling = () => {
-  if (pollingActive) return
-  pollingActive = true
-  document.addEventListener('visibilitychange', handleVisibilityChange)
-  if (!speedTimer && !document.hidden) {
-    speedTimer = setInterval(fetchSpeeds, 3000)
-  }
-}
-
-const stopSpeedPolling = () => {
-  if (!pollingActive) return
-  pollingActive = false
-  if (speedTimer) {
-    clearInterval(speedTimer)
-    speedTimer = null
-  }
-  document.removeEventListener('visibilitychange', handleVisibilityChange)
-}
+const speedsPoll = useVisibilityPoll(fetchSpeeds, {
+  intervalMs: 3000,
+  runOnVisible: true,
+})
 
 onMounted(async () => {
   await fetchAll()
-  if (!isDeactivated) {
-    startSpeedPolling()
-  }
+  speedsPoll.start()
 })
 
-onActivated(() => {
-  if (!isDeactivated) return
-  isDeactivated = false
+useKeepAliveRefresh(() => {
   void fetchAll()
-  startSpeedPolling()
-  void fetchSpeeds()
-})
-
-onDeactivated(() => {
-  isDeactivated = true
-  stopSpeedPolling()
-})
-
-onUnmounted(() => {
-  stopSpeedPolling()
 })
 </script>

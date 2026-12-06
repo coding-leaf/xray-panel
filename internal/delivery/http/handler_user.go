@@ -1,7 +1,6 @@
 package http
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -47,15 +46,14 @@ func (h *UserHandler) List(c *gin.Context) {
 }
 
 func (h *UserHandler) Create(c *gin.Context) {
-	var req service.CreateUserDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	req, ok := bindJSON[service.CreateUserDTO](c)
+	if !ok {
 		return
 	}
 
 	user, err := h.userSvc.CreateUser(c.Request.Context(), req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDomainError(c, err, "failed to create user")
 		return
 	}
 
@@ -65,34 +63,19 @@ func (h *UserHandler) Create(c *gin.Context) {
 }
 
 func (h *UserHandler) Update(c *gin.Context) {
-	var dto domain.UpdateUserDTO
-	if err := c.ShouldBindJSON(&dto); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	dto, ok := bindJSON[domain.UpdateUserDTO](c)
+	if !ok {
 		return
 	}
 
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+	id, ok := parsePositiveUintID(c, "id", "user id")
+	if !ok {
 		return
 	}
 
-	user, err := h.userSvc.UpdateUser(c.Request.Context(), uint(id), dto)
+	user, err := h.userSvc.UpdateUser(c.Request.Context(), id, dto)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrAlreadyExists) {
-			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to update user", err)
+		writeDomainError(c, err, "failed to update user")
 		return
 	}
 
@@ -102,66 +85,48 @@ func (h *UserHandler) Update(c *gin.Context) {
 }
 
 func (h *UserHandler) Delete(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+	id, ok := parsePositiveUintID(c, "id", "user id")
+	if !ok {
 		return
 	}
 
-	if err := h.userSvc.DeleteUser(c.Request.Context(), uint(id)); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-			return
-		}
-		writeInternalError(c, "failed to delete user", err)
+	if err := h.userSvc.DeleteUser(c.Request.Context(), id); err != nil {
+		writeDomainError(c, err, "failed to delete user")
 		return
 	}
 
-	h.auditSvc.RecordFromGin(c, domain.ActionUserDelete, idStr, fmt.Sprintf("删除用户 ID: %d", id), "SUCCESS")
+	h.auditSvc.RecordFromGin(c, domain.ActionUserDelete, strconv.FormatUint(uint64(id), 10), fmt.Sprintf("删除用户 ID: %d", id), "SUCCESS")
 
 	c.JSON(http.StatusOK, gin.H{"message": "user deleted"})
 }
 
 func (h *UserHandler) ResetTraffic(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+	id, ok := parsePositiveUintID(c, "id", "user id")
+	if !ok {
 		return
 	}
 
-	if err := h.userSvc.ResetTraffic(c.Request.Context(), uint(id)); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-			return
-		}
-		writeInternalError(c, "failed to reset user traffic", err)
+	if err := h.userSvc.ResetTraffic(c.Request.Context(), id); err != nil {
+		writeDomainError(c, err, "failed to reset user traffic")
 		return
 	}
 
-	h.auditSvc.RecordFromGin(c, domain.ActionUserResetTraffic, idStr, fmt.Sprintf("重置用户 ID %d 的流量", id), "SUCCESS")
+	h.auditSvc.RecordFromGin(c, domain.ActionUserResetTraffic, strconv.FormatUint(uint64(id), 10), fmt.Sprintf("重置用户 ID %d 的流量", id), "SUCCESS")
 
 	c.JSON(http.StatusOK, gin.H{"message": "traffic reset successfully"})
 }
 
 func (h *UserHandler) GetShareLink(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+	id, ok := parsePositiveUintID(c, "id", "user id")
+	if !ok {
 		return
 	}
 
 	baseURL := middleware.ResolveRequestOrigin(c)
 
-	shareInfo, err := h.subSvc.GetUserShareInfo(c.Request.Context(), uint(id), baseURL)
+	shareInfo, err := h.subSvc.GetUserShareInfo(c.Request.Context(), id, baseURL)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-			return
-		}
-		writeInternalError(c, "failed to generate share link", err)
+		writeDomainError(c, err, "failed to generate share link")
 		return
 	}
 
@@ -169,10 +134,8 @@ func (h *UserHandler) GetShareLink(c *gin.Context) {
 }
 
 func (h *UserHandler) GetTrafficHistory(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+	id, ok := parsePositiveUintID(c, "id", "user id")
+	if !ok {
 		return
 	}
 
@@ -182,13 +145,9 @@ func (h *UserHandler) GetTrafficHistory(c *gin.Context) {
 		days = 30
 	}
 
-	history, err := h.userSvc.GetTrafficHistory(c.Request.Context(), uint(id), days)
+	history, err := h.userSvc.GetTrafficHistory(c.Request.Context(), id, days)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-			return
-		}
-		writeInternalError(c, "failed to get traffic history", err)
+		writeDomainError(c, err, "failed to get traffic history")
 		return
 	}
 
@@ -196,20 +155,14 @@ func (h *UserHandler) GetTrafficHistory(c *gin.Context) {
 }
 
 func (h *UserHandler) ResetToken(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+	id, ok := parsePositiveUintID(c, "id", "user id")
+	if !ok {
 		return
 	}
 
-	user, err := h.userSvc.ResetSubToken(c.Request.Context(), uint(id))
+	user, err := h.userSvc.ResetSubToken(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-			return
-		}
-		writeInternalError(c, "failed to reset subscription token", err)
+		writeDomainError(c, err, "failed to reset subscription token")
 		return
 	}
 
@@ -228,14 +181,13 @@ type BatchRenewRequest struct {
 }
 
 func (h *UserHandler) BatchRenew(c *gin.Context) {
-	var req BatchRenewRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	req, ok := bindJSON[BatchRenewRequest](c)
+	if !ok {
 		return
 	}
 
 	if err := h.userSvc.BatchRenew(c.Request.Context(), req.IDs, req.Days); err != nil {
-		writeInternalError(c, "batch renew failed", err)
+		writeDomainError(c, err, "batch renew failed")
 		return
 	}
 
@@ -249,14 +201,13 @@ type BatchIDsRequest struct {
 }
 
 func (h *UserHandler) BatchResetTraffic(c *gin.Context) {
-	var req BatchIDsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	req, ok := bindJSON[BatchIDsRequest](c)
+	if !ok {
 		return
 	}
 
 	if err := h.userSvc.BatchResetTraffic(c.Request.Context(), req.IDs); err != nil {
-		writeInternalError(c, "batch reset traffic failed", err)
+		writeDomainError(c, err, "batch reset traffic failed")
 		return
 	}
 
@@ -271,14 +222,13 @@ type BatchStatusRequest struct {
 }
 
 func (h *UserHandler) BatchStatus(c *gin.Context) {
-	var req BatchStatusRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	req, ok := bindJSON[BatchStatusRequest](c)
+	if !ok {
 		return
 	}
 
 	if err := h.userSvc.BatchSetStatus(c.Request.Context(), req.IDs, req.Enabled); err != nil {
-		writeInternalError(c, "batch update user status failed", err)
+		writeDomainError(c, err, "batch update user status failed")
 		return
 	}
 
@@ -293,14 +243,13 @@ func (h *UserHandler) BatchStatus(c *gin.Context) {
 }
 
 func (h *UserHandler) BatchDelete(c *gin.Context) {
-	var req BatchIDsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	req, ok := bindJSON[BatchIDsRequest](c)
+	if !ok {
 		return
 	}
 
 	if err := h.userSvc.BatchDelete(c.Request.Context(), req.IDs); err != nil {
-		writeInternalError(c, "batch delete failed", err)
+		writeDomainError(c, err, "batch delete failed")
 		return
 	}
 
@@ -311,20 +260,14 @@ func (h *UserHandler) BatchDelete(c *gin.Context) {
 
 // Unsuspend 手动解除用户 IP 超限临时限流，立即恢复访问并失效远端缓存
 func (h *UserHandler) Unsuspend(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+	id, ok := parsePositiveUintID(c, "id", "user id")
+	if !ok {
 		return
 	}
 
-	user, err := h.userSvc.UnsuspendUser(c.Request.Context(), uint(id))
+	user, err := h.userSvc.UnsuspendUser(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-			return
-		}
-		writeInternalError(c, "failed to unsuspend user", err)
+		writeDomainError(c, err, "failed to unsuspend user")
 		return
 	}
 

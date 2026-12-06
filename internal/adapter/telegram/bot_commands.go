@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,7 +41,9 @@ func (h *BotHandler) handleMessage(ctx context.Context, msg *tgbotapi.Message) {
 	// 2. 权限校验
 	if msg.Chat.ID != adminChatID {
 		reply := tgbotapi.NewMessage(msg.Chat.ID, "⛔ 无权使用此机器人。")
-		_, _ = bot.Send(reply)
+		if _, err := bot.Send(reply); err != nil {
+			slog.Warn("Failed to send unauthorized telegram reply", slog.Int64("chat_id", msg.Chat.ID), slog.String("error", err.Error()))
+		}
 		return
 	}
 
@@ -96,8 +99,15 @@ func (h *BotHandler) handleMessage(ctx context.Context, msg *tgbotapi.Message) {
 		var svcStatus domain.ServiceStatus
 		var xrayVer string
 		if h.xrayManager != nil {
-			svcStatus, _ = h.xrayManager.GetServiceStatus(ctx)
-			xrayVer, _ = h.xrayManager.GetVersion(ctx)
+			var err error
+			svcStatus, err = h.xrayManager.GetServiceStatus(ctx)
+			if err != nil {
+				slog.Warn("Failed to query Xray service status for telegram /status", slog.String("error", err.Error()))
+			}
+			xrayVer, err = h.xrayManager.GetVersion(ctx)
+			if err != nil {
+				slog.Warn("Failed to query Xray version for telegram /status", slog.String("error", err.Error()))
+			}
 		}
 
 		text, keyboard := RenderStatusCard(metrics, svcStatus, xrayVer, time.Now())
@@ -246,8 +256,11 @@ func (h *BotHandler) handleMessage(ctx context.Context, msg *tgbotapi.Message) {
 			return
 		case <-time.After(1 * time.Second):
 		}
-		status, _ := h.xrayManager.GetServiceStatus(ctx)
-		if status.Active {
+		status, err := h.xrayManager.GetServiceStatus(ctx)
+		if err != nil {
+			slog.Warn("Failed to query Xray service status after telegram /restart", slog.String("error", err.Error()))
+			h.reply(msg.Chat.ID, "⚠️ Xray 重启后状态检查失败: "+html.EscapeString(err.Error()))
+		} else if status.Active {
 			h.reply(msg.Chat.ID, "✅ Xray 服务已成功平滑重启并恢复运行！")
 		} else {
 			h.reply(msg.Chat.ID, "⚠️ Xray 重启后状态异常: "+status.SubState)

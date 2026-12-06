@@ -8,6 +8,7 @@ import (
 
 	"panel/internal/app"
 	"panel/internal/domain"
+	"panel/internal/pkg/safego"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -113,11 +114,11 @@ func (h *BotHandler) dispatchUpdate(ctx context.Context, sem chan struct{}, wg *
 	}
 
 	wg.Add(1)
-	go func() {
+	safego.Go("telegram-dispatch-update", func() {
 		defer wg.Done()
 		defer func() { <-sem }()
 		fn()
-	}()
+	})
 	return true
 }
 
@@ -235,7 +236,9 @@ func (h *BotHandler) Start(ctx context.Context) error {
 
 // StartPolling provides backward compatibility for asynchronous callers.
 func (h *BotHandler) StartPolling(ctx context.Context) {
-	go func() {
-		_ = h.Start(ctx)
-	}()
+	safego.Go("telegram-bot-polling", func() {
+		if err := h.Start(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("Telegram bot polling exited with error", slog.String("error", err.Error()))
+		}
+	})
 }

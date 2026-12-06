@@ -11,6 +11,7 @@ import (
 
 	"panel/internal/domain"
 	"panel/internal/pkg/logger"
+	"panel/internal/pkg/safego"
 )
 
 // RealityMonitorService handles periodic and on-demand health inspections for Reality disguise domains.
@@ -122,7 +123,7 @@ func (s *RealityMonitorService) CheckAll(ctx context.Context) (domain.RealitySum
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for w := 0; w < workers; w++ {
-		go func() {
+		safego.Go("reality-probe-worker", func() {
 			defer wg.Done()
 			for {
 				idx := int(nextIdx.Add(1) - 1)
@@ -208,7 +209,7 @@ func (s *RealityMonitorService) CheckAll(ctx context.Context) (domain.RealitySum
 
 				results[idx] = item
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

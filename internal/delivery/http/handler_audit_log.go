@@ -48,5 +48,5 @@ func (h *AuditLogHandler) ClearAuditLogs(c *gin.Context) {
 	// 记录清空审计日志本身的操作
 	h.auditSvc.RecordFromGin(c, domain.ActionAuditClear, "all", "管理员清空历史操作审查日志", "SUCCESS")
 
-	c.JSON(http.StatusOK, gin.H{"success": true})
+	c.JSON(http.StatusOK, gin.H{"message": "audit logs cleared"})
 }

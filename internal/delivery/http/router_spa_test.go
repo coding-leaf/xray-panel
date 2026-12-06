@@ -3,6 +3,7 @@ package http_test
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,10 @@ func TestRouter_StaticFilesAndSPAFallback(t *testing.T) {
 
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 for unknown api endpoint, got %d", w.Code)
+		}
+		var errResp map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil || errResp["code"] != deliveryHTTP.ErrCodeNotFound {
+			t.Fatalf("expected code NOT_FOUND, got body=%s", w.Body.String())
 		}
 	})
 }

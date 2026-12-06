@@ -7,6 +7,7 @@ import (
 
 	"panel/internal/app"
 	"panel/internal/domain"
+	"panel/internal/pkg/safego"
 )
 
 var _ app.Service = (*RealitySyncJob)(nil)
@@ -41,14 +42,14 @@ func (j *RealitySyncJob) Start(ctx context.Context) error {
 
 	// 1. 启动时立即异步执行一次探测，避免面板启动初期缓存空白
 	if j.inspector != nil {
-		go func() {
+		safego.Go("reality-sync-initial", func() {
 			initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			slog.Info("Reality sync job: running initial inspection")
 			if _, err := j.inspector.CheckAll(initCtx); err != nil && ctx.Err() == nil {
 				slog.Warn("Reality sync job initial inspection completed with error", slog.String("error", err.Error()))
 			}
-		}()
+		})
 	}
 
 	// 2. 周期调度循环
@@ -63,6 +64,10 @@ func (j *RealitySyncJob) Start(ctx context.Context) error {
 		case <-ticker.C:
 			slog.Info("Reality sync job: executing scheduled inspection")
 			func() {
+				defer safego.Recover("reality-sync-tick", nil)
+				if j.inspector == nil {
+					return
+				}
 				checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()
 				if _, err := j.inspector.CheckAll(checkCtx); err != nil && ctx.Err() == nil {

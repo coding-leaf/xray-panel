@@ -148,12 +148,11 @@
           <label class="block text-muted-foreground font-medium mb-1">
             客户端默认 uTLS 指纹 (Fingerprint)
           </label>
-          <select
-            :value="settings.sub_default_fingerprint"
-            @change="
-              $emit('patch', 'sub_default_fingerprint', ($event.target as HTMLSelectElement).value)
-            "
-            class="w-full bg-neutral-950 border border-border rounded-md px-2.5 py-1.5 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring cursor-pointer"
+          <Select
+            :model-value="settings.sub_default_fingerprint"
+            size="sm"
+            class="font-mono cursor-pointer"
+            @update:model-value="$emit('patch', 'sub_default_fingerprint', String($event))"
           >
             <option value="chrome">chrome (推荐)</option>
             <option value="firefox">firefox</option>
@@ -162,7 +161,7 @@
             <option value="ios">ios</option>
             <option value="android">android</option>
             <option value="edge">edge</option>
-          </select>
+          </Select>
           <p class="text-[10px] text-muted-foreground mt-1">
             TLS / REALITY 客户端握手伪装指纹缺省值
           </p>
@@ -235,15 +234,16 @@
 
           <div>
             <label class="block text-muted-foreground font-medium mb-1">运行模式 (mode)</label>
-            <select
-              :value="settings.sub_clash_mode"
-              @change="$emit('patch', 'sub_clash_mode', ($event.target as HTMLSelectElement).value)"
-              class="w-full bg-neutral-950 border border-border rounded-md px-2.5 py-1.5 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring cursor-pointer"
+            <Select
+              :model-value="settings.sub_clash_mode"
+              size="sm"
+              class="font-mono cursor-pointer"
+              @update:model-value="$emit('patch', 'sub_clash_mode', String($event))"
             >
               <option value="rule">rule (规则路由分流 - 推荐)</option>
               <option value="global">global (全局代理)</option>
               <option value="direct">direct (全部直连)</option>
-            </select>
+            </Select>
             <p class="text-[10px] text-muted-foreground mt-1">Clash 启动时的默认分流模式</p>
           </div>
 
@@ -271,6 +271,7 @@
 <script setup lang="ts">
 import { Globe, Sliders } from 'lucide-vue-next'
 import Badge from '../../../components/ui/Badge.vue'
+import Select from '../../../components/ui/Select.vue'
 import SubNameTemplateEditor from './SubNameTemplateEditor.vue'
 
 defineProps<{

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -16,9 +15,8 @@ const spoolFileName = "pending_batch.json"
 
 // Spool persists an unacknowledged TrafficBatch on disk for idempotent retry across restarts or network failures.
 type Spool struct {
-	mu   sync.Mutex
-	dir  string
-	path string
+	mu sync.Mutex
+	atomicJSONFile[TrafficBatch]
 }
 
 // NewSpool creates a Spool storing pending_batch.json inside dir.
@@ -27,8 +25,7 @@ func NewSpool(dir string) (*Spool, error) {
 		return nil, errors.New("spool dir is required")
 	}
 	return &Spool{
-		dir:  dir,
-		path: filepath.Join(dir, spoolFileName),
+		atomicJSONFile: newAtomicJSONFile[TrafficBatch](dir, spoolFileName, "spool"),
 	}, nil
 }
 
@@ -48,27 +45,21 @@ func (s *Spool) Load() (*TrafficBatch, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	data, err := os.ReadFile(s.path)
+	batch, found, quarantined, err := s.loadJSON(func(b *TrafficBatch) error {
+		if b.BatchID == "" {
+			return errors.New("empty batchId")
+		}
+		return nil
+	})
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read spool file: %w", err)
-	}
-
-	var batch TrafficBatch
-	if err := json.Unmarshal(data, &batch); err != nil || batch.BatchID == "" {
-		corruptPath := s.path + ".corrupt"
-		_ = os.Remove(corruptPath)
-		if renameErr := os.Rename(s.path, corruptPath); renameErr != nil {
-			_ = os.Remove(s.path)
-		}
-		if err != nil {
+		if quarantined {
 			return nil, fmt.Errorf("corrupted spool file quarantined: %w", err)
 		}
-		return nil, errors.New("corrupted spool file quarantined: empty batchId")
+		return nil, err
 	}
-
+	if !found {
+		return nil, nil
+	}
 	return &batch, nil
 }
 
@@ -78,44 +69,9 @@ func (s *Spool) Save(batch *TrafficBatch) error {
 		return errors.New("cannot spool nil or empty batchId")
 	}
 
-	data, err := json.Marshal(batch)
-	if err != nil {
-		return fmt.Errorf("marshal spool batch: %w", err)
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return fmt.Errorf("create spool dir: %w", err)
-	}
-
-	tmpPath := s.path + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("open spool tmp file: %w", err)
-	}
-
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write spool tmp file: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("sync spool tmp file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close spool tmp file: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename spool file: %w", err)
-	}
-	return nil
+	return s.saveJSON(batch)
 }
 
 // Ack removes the pending batch file once Master has acknowledged batchID.
@@ -137,8 +93,5 @@ func (s *Spool) Ack(batchID string) error {
 		}
 	}
 
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove spool file: %w", err)
-	}
-	return nil
+	return s.remove()
 }

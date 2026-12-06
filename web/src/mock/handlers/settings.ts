@@ -1,4 +1,11 @@
-import { delay, mockNodeCommands, parseMockNodeId, saveMockState } from '../state/storage'
+import {
+  delay,
+  getQueryParams,
+  mockInvalidInput,
+  mockNodeCommands,
+  parseMockNodeId,
+  saveAndDelay,
+} from '../state/storage'
 import type { MockRequestContext } from '../state/types'
 
 const READONLY_SETTINGS_KEYS = new Set([
@@ -16,13 +23,20 @@ const MOCK_DB_PATH = '/var/lib/xray-panel/panel.db'
 const MOCK_DB_SIZE_BYTES = 184320
 const MOCK_MAX_VERIFY_BYTES = 10 * 1024 * 1024
 
-function isTruthyFlag(val: unknown): boolean {
-  return val === true || val === 'true' || val === '1'
-}
+const isTruthyFlag = (val: unknown): boolean => val === true || val === 'true' || val === '1'
 
-function parseIntervalHours(raw: unknown): number {
-  const num = Number(raw)
-  return Number.isInteger(num) && num >= 1 && num <= 720 ? num : 24
+const isTelegramConfigured = (rawSettings?: Record<string, any>): boolean =>
+  Boolean(
+    String(rawSettings?.tg_bot_token || '').trim() &&
+    String(rawSettings?.tg_admin_chat_id || '').trim()
+  )
+
+const parseIntInRange = (val: unknown, min: number, max: number, errorMsg: string): number => {
+  const parsed = Number(String(val).trim())
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    mockInvalidInput(errorMsg)
+  }
+  return parsed
 }
 
 function buildMockRestoreCommand(dbPath: string): string {
@@ -60,72 +74,59 @@ export function handleSettingsMock({
   }
 
   if (cleanUrl.endsWith('/settings') && method === 'POST') {
-    const prevSettings = state.settings || {}
-    const nextSettings: Record<string, any> = { ...prevSettings }
+    const nextSettings: Record<string, any> = { ...(state.settings || {}) }
     if (data && typeof data === 'object') {
       for (const [key, val] of Object.entries(data)) {
         if (READONLY_SETTINGS_KEYS.has(key) || val === undefined || val === null) continue
         if (key === 'tg_bot_token') {
-          if (val === '********') continue
-          nextSettings.tg_bot_token = String(val).trim()
-          continue
-        }
-        if (key === 'backup_tg_enabled') {
-          nextSettings.backup_tg_enabled = isTruthyFlag(val) ? 'true' : 'false'
-          continue
-        }
-        if (key === 'backup_tg_interval_hours') {
-          const parsed = Number(String(val).trim())
-          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 720) {
-            return Promise.reject('定时备份周期须为 1~720 之间的整数小时')
-          }
-          nextSettings.backup_tg_interval_hours = String(parsed)
-          continue
-        }
-        if (key === 'ip_limit_auto_suspend') {
-          nextSettings.ip_limit_auto_suspend = isTruthyFlag(val) ? 'true' : 'false'
-          continue
-        }
-        if (key === 'ip_limit_suspend_minutes' || key === 'ip_limit_alert_cooldown_minutes') {
-          const parsed = Number(String(val).trim())
-          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1440) {
-            return Promise.reject(
+          if (val !== '********') nextSettings.tg_bot_token = String(val).trim()
+        } else if (key === 'backup_tg_enabled' || key === 'ip_limit_auto_suspend') {
+          nextSettings[key] = isTruthyFlag(val) ? 'true' : 'false'
+        } else if (key === 'backup_tg_interval_hours') {
+          nextSettings[key] = String(
+            parseIntInRange(val, 1, 720, '定时备份周期须为 1~720 之间的整数小时')
+          )
+        } else if (
+          key === 'ip_limit_suspend_minutes' ||
+          key === 'ip_limit_alert_cooldown_minutes'
+        ) {
+          nextSettings[key] = String(
+            parseIntInRange(
+              val,
+              1,
+              1440,
               key === 'ip_limit_suspend_minutes'
                 ? '临时限流冷却时长须为 1~1440 之间的整数分钟'
                 : '超限告警冷却时长须为 1~1440 之间的整数分钟'
             )
-          }
-          nextSettings[key] = String(parsed)
-          continue
+          )
+        } else {
+          nextSettings[key] = val
         }
-        nextSettings[key] = val
       }
     }
     state.settings = nextSettings
-    saveMockState(state)
-    return delay({ success: true })
+    return saveAndDelay(state, { message: 'settings saved' })
   }
 
   if (cleanUrl.endsWith('/settings/test-telegram') && method === 'POST') {
-    if (!state.settings?.tg_bot_token || !state.settings?.tg_admin_chat_id) {
-      return Promise.reject('请先配置 Bot Token 与管理员 Chat ID')
+    if (!isTelegramConfigured(state.settings)) {
+      mockInvalidInput('请先配置 Bot Token 与管理员 Chat ID')
     }
-    return delay({ success: true, message: 'Telegram 测试消息已发送至管理员客户端' })
+    return delay({ message: 'Telegram 测试消息已发送至管理员客户端' })
   }
 
   if (cleanUrl.endsWith('/backup/status') && method === 'GET') {
     const rawSettings = state.settings || {}
-    const telegramConfigured = Boolean(
-      String(rawSettings.tg_bot_token || '').trim() &&
-      String(rawSettings.tg_admin_chat_id || '').trim()
-    )
+    const parsedHours = Number(rawSettings.backup_tg_interval_hours)
     return delay({
       dbPath: MOCK_DB_PATH,
       dbSizeBytes: MOCK_DB_SIZE_BYTES,
       isMemory: false,
-      telegramConfigured,
+      telegramConfigured: isTelegramConfigured(rawSettings),
       scheduleEnabled: isTruthyFlag(rawSettings.backup_tg_enabled),
-      intervalHours: parseIntervalHours(rawSettings.backup_tg_interval_hours),
+      intervalHours:
+        Number.isInteger(parsedHours) && parsedHours >= 1 && parsedHours <= 720 ? parsedHours : 24,
       lastSentAt: String(rawSettings.backup_last_sent_at || ''),
       lastError: String(rawSettings.backup_last_error || ''),
       lastSizeBytes: Number(rawSettings.backup_last_size) || 0,
@@ -134,11 +135,9 @@ export function handleSettingsMock({
   }
 
   if (cleanUrl.endsWith('/backup/download') && method === 'GET') {
-    const urlObj = new URL(url, 'http://localhost')
-    const format = (urlObj.searchParams.get('format') || 'gz').toLowerCase() === 'db' ? 'db' : 'gz'
+    const format = (getQueryParams(url).get('format') || 'gz').toLowerCase() === 'db' ? 'db' : 'gz'
     if (format === 'db') {
-      const header = 'SQLite format 3\0'
-      const body = `${header}xray-panel demo snapshot generated at ${new Date().toISOString()}`
+      const body = `SQLite format 3\0xray-panel demo snapshot generated at ${new Date().toISOString()}`
       return delay(new Blob([body], { type: 'application/octet-stream' }))
     }
     const gzipStub = new Uint8Array([
@@ -150,11 +149,8 @@ export function handleSettingsMock({
 
   if (cleanUrl.endsWith('/backup/telegram') && method === 'POST') {
     const rawSettings = state.settings || {}
-    if (
-      !String(rawSettings.tg_bot_token || '').trim() ||
-      !String(rawSettings.tg_admin_chat_id || '').trim()
-    ) {
-      return Promise.reject('Telegram Bot Token 或管理员 Chat ID 未配置')
+    if (!isTelegramConfigured(rawSettings)) {
+      mockInvalidInput('Telegram Bot Token 或管理员 Chat ID 未配置')
     }
     const now = new Date()
     const stamp = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
@@ -167,8 +163,7 @@ export function handleSettingsMock({
       backup_last_error: '',
       backup_last_size: String(sizeBytes),
     }
-    saveMockState(state)
-    return delay({
+    return saveAndDelay(state, {
       message: '数据库热备已推送至 Telegram 管理员会话',
       fileName,
       sizeBytes,
@@ -180,14 +175,14 @@ export function handleSettingsMock({
     const file =
       typeof FormData !== 'undefined' && data instanceof FormData ? data.get('file') : null
     if (!(file instanceof File) || file.size <= 0) {
-      return Promise.reject('请上传有效的 SQLite 备份文件')
+      mockInvalidInput('请上传有效的 SQLite 备份文件')
     }
     if (file.size > MOCK_MAX_VERIFY_BYTES) {
-      return Promise.reject('备份文件超过 10 MB 上传限制')
+      mockInvalidInput('备份文件超过 10 MB 上传限制')
     }
     const lowerName = file.name.toLowerCase()
     if (!lowerName.endsWith('.db') && !lowerName.endsWith('.gz')) {
-      return Promise.reject('文件格式无效：仅支持 .db 或 .db.gz 备份文件')
+      mockInvalidInput('文件格式无效：仅支持 .db 或 .db.gz 备份文件')
     }
     const compressed = lowerName.endsWith('.gz')
     return delay({
@@ -240,14 +235,9 @@ export function handleSettingsMock({
         createdAt: new Date().toISOString(),
         pollCount: 0,
       })
-      return delay({
-        nodeId,
-        pending: true,
-        commandId,
-        status: 'queued',
-      })
+      return delay({ nodeId, pending: true, commandId, status: 'queued' })
     }
-    return delay({ success: true, message: 'GeoData 规则库更新任务已在后台启动' })
+    return delay({ message: 'GeoData 规则库更新任务已在后台启动' })
   }
 
   if (cleanUrl.endsWith('/geodata/progress') && method === 'GET') {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,7 +17,11 @@ const gzipMinCompressBytes = 512
 
 var gzipWriterPool = sync.Pool{
 	New: func() any {
-		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		w, err := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		if err != nil {
+			slog.Warn("Failed to create pooled gzip writer", slog.String("error", err.Error()))
+			return nil
+		}
 		return w
 	},
 }
@@ -163,7 +168,9 @@ func (w *gzipAPIResponseWriter) Flush() {
 		w.decide(false)
 	}
 	if w.useGzip && w.gz != nil {
-		_ = w.gz.Flush()
+		if err := w.gz.Flush(); err != nil {
+			slog.Warn("Failed to flush gzip response writer", slog.String("error", err.Error()))
+		}
 	}
 	w.ResponseWriter.Flush()
 }
@@ -204,24 +211,31 @@ func (w *gzipAPIResponseWriter) decide(allowGzip bool) {
 			ct = strings.ToLower(http.DetectContentType(w.buf.Bytes()))
 		}
 		if isCompressibleContentType(ct) {
-			w.useGzip = true
-			h.Del("Content-Length")
-			h.Set("Content-Encoding", "gzip")
-			addVaryHeader(h, "Accept-Encoding")
-			w.ResponseWriter.WriteHeader(w.statusCode)
-
 			gz, _ := gzipWriterPool.Get().(*gzip.Writer)
 			if gz == nil {
-				gz, _ = gzip.NewWriterLevel(w.ResponseWriter, gzip.BestSpeed)
+				var err error
+				gz, err = gzip.NewWriterLevel(w.ResponseWriter, gzip.BestSpeed)
+				if err != nil {
+					slog.Warn("Failed to create gzip writer, falling back to uncompressed response", slog.String("error", err.Error()))
+				}
 			} else {
 				gz.Reset(w.ResponseWriter)
 			}
-			w.gz = gz
-			if w.buf.Len() > 0 {
-				_, _ = w.gz.Write(w.buf.Bytes())
-				w.buf.Reset()
+			if gz != nil {
+				w.useGzip = true
+				h.Del("Content-Length")
+				h.Set("Content-Encoding", "gzip")
+				addVaryHeader(h, "Accept-Encoding")
+				w.ResponseWriter.WriteHeader(w.statusCode)
+				w.gz = gz
+				if w.buf.Len() > 0 {
+					if _, err := w.gz.Write(w.buf.Bytes()); err != nil {
+						slog.Warn("Failed to write buffered response to gzip writer", slog.String("error", err.Error()))
+					}
+					w.buf.Reset()
+				}
+				return
 			}
-			return
 		}
 	}
 
@@ -230,7 +244,9 @@ func (w *gzipAPIResponseWriter) decide(allowGzip bool) {
 		w.ResponseWriter.WriteHeader(w.statusCode)
 	}
 	if w.buf.Len() > 0 {
-		_, _ = w.ResponseWriter.Write(w.buf.Bytes())
+		if _, err := w.ResponseWriter.Write(w.buf.Bytes()); err != nil {
+			slog.Warn("Failed to write buffered passthrough response", slog.String("error", err.Error()))
+		}
 		w.buf.Reset()
 	}
 }
@@ -240,7 +256,9 @@ func (w *gzipAPIResponseWriter) finish() {
 		w.decide(w.buf.Len() >= gzipMinCompressBytes)
 	}
 	if w.useGzip && w.gz != nil {
-		_ = w.gz.Close()
+		if err := w.gz.Close(); err != nil {
+			slog.Warn("Failed to close gzip response writer", slog.String("error", err.Error()))
+		}
 		w.gz.Reset(io.Discard)
 		gzipWriterPool.Put(w.gz)
 		w.gz = nil

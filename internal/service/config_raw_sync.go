@@ -60,7 +60,7 @@ func (s *ConfigService) validateRawConfigInboundOwnershipLocked(ctx context.Cont
 	cleaned := jsonc.StripJSONC(rawJSON)
 	var root map[string]interface{}
 	if err := json.Unmarshal(cleaned, &root); err != nil {
-		return fmt.Errorf("parse raw config json failed: %w", err)
+		return fmt.Errorf("%w: parse raw config json failed: %w", domain.ErrInvalidConfig, err)
 	}
 	inboundsRaw, ok := root["inbounds"].([]interface{})
 	if !ok {
@@ -109,7 +109,7 @@ func (s *ConfigService) syncFromRawJSONLocked(ctx context.Context, rawJSON []byt
 
 	var root map[string]interface{}
 	if err := json.Unmarshal(cleaned, &root); err != nil {
-		return fmt.Errorf("parse raw config json failed: %w", err)
+		return fmt.Errorf("%w: parse raw config json failed: %w", domain.ErrInvalidConfig, err)
 	}
 
 	inboundsRaw, ok := root["inbounds"].([]interface{})

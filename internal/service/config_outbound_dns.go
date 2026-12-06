@@ -84,7 +84,7 @@ func normalizeDNSConfig(cfg domain.DNSConfig) *domain.DNSConfig {
 	return &cfg
 }
 
-func (s *ConfigService) readParsedSectionsLocked(ctx context.Context, inbounds []domain.Inbound, hasInbounds bool) (*parsedRawSections, error) {
+func (s *ConfigService) readRawConfigJSONCLocked(dst any) ([]byte, error) {
 	if s.configMgr == nil {
 		return nil, domain.ErrNotFound
 	}
@@ -92,14 +92,20 @@ func (s *ConfigService) readParsedSectionsLocked(ctx context.Context, inbounds [
 	if err != nil {
 		return nil, err
 	}
-	cleaned := jsonc.StripJSONC(raw)
+	if err := json.Unmarshal(jsonc.StripJSONC(raw), dst); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
 
+func (s *ConfigService) readParsedSectionsLocked(ctx context.Context, inbounds []domain.Inbound, hasInbounds bool) (*parsedRawSections, error) {
 	var root struct {
 		Outbounds []rawOutboundItem    `json:"outbounds"`
 		Routing   domain.RoutingConfig `json:"routing"`
 		DNS       domain.DNSConfig     `json:"dns"`
 	}
-	if err := json.Unmarshal(cleaned, &root); err != nil {
+	raw, err := s.readRawConfigJSONCLocked(&root)
+	if err != nil {
 		return nil, err
 	}
 
@@ -133,24 +139,13 @@ func (s *ConfigService) ListOutboundsByNode(ctx context.Context, nodeID uint) ([
 	return parseNodeOutbounds(node.OutboundsJSON, true)
 }
 
-func (s *ConfigService) listOutboundsLocked(ctx context.Context) ([]domain.Outbound, error) {
-	if s.configMgr == nil {
-		return nil, domain.ErrNotFound
-	}
-	raw, err := s.configMgr.ReadRawConfig()
-	if err != nil {
-		return nil, err
-	}
-	cleaned := jsonc.StripJSONC(raw)
-
+func (s *ConfigService) listOutboundsLocked(_ context.Context) ([]domain.Outbound, error) {
 	var root struct {
 		Outbounds []rawOutboundItem `json:"outbounds"`
 	}
-
-	if err := json.Unmarshal(cleaned, &root); err != nil {
+	if _, err := s.readRawConfigJSONCLocked(&root); err != nil {
 		return nil, err
 	}
-
 	return parseOutboundsList(root.Outbounds), nil
 }
 
@@ -179,6 +174,39 @@ func upsertOutboundItem(existingList []domain.Outbound, outbound domain.Outbound
 	return updatedList
 }
 
+func (s *ConfigService) mutateOutboundsByNode(
+	ctx context.Context,
+	nodeID uint,
+	localRemark string,
+	abortAction string,
+	mutate func([]domain.Outbound) []domain.Outbound,
+) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if nodeID == 0 {
+		existingList, err := s.listOutboundsLocked(ctx)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return fmt.Errorf("read outbounds failed, abort %s to protect config: %w", abortAction, err)
+		}
+		if err := s.saveOutboundsListAndRecompileLocked(ctx, mutate(existingList), localRemark); err != nil {
+			return err
+		}
+		s.invalidateAllNodeCaches()
+		return nil
+	}
+
+	node, nodeInbounds, _, routing, dns, users, err := s.loadRemoteNodeStateLocked(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	existingList, err := parseNodeOutbounds(node.OutboundsJSON, true)
+	if err != nil {
+		return fmt.Errorf("parse node %d outbounds failed: %w", nodeID, err)
+	}
+	return s.saveRemoteOutboundsLocked(ctx, nodeID, node, nodeInbounds, mutate(existingList), routing, dns, users)
+}
+
 func (s *ConfigService) SaveOutbound(ctx context.Context, outbound domain.Outbound) error {
 	return s.SaveOutboundByNode(ctx, 0, outbound)
 }
@@ -187,34 +215,9 @@ func (s *ConfigService) SaveOutboundByNode(ctx context.Context, nodeID uint, out
 	if strings.TrimSpace(outbound.Tag) == "" {
 		return fmt.Errorf("%w: outbound tag is required", domain.ErrInvalidInput)
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if nodeID == 0 {
-		existingList, err := s.listOutboundsLocked(ctx)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return fmt.Errorf("read outbounds failed, abort saving to protect config: %w", err)
-		}
-
-		updatedList := upsertOutboundItem(existingList, outbound)
-		if err := s.saveOutboundsListAndRecompileLocked(ctx, updatedList, fmt.Sprintf("保存出站节点 %s", outbound.Tag)); err != nil {
-			return err
-		}
-		s.invalidateAllNodeCaches()
-		return nil
-	}
-
-	node, nodeInbounds, _, routing, dns, users, err := s.loadRemoteNodeStateLocked(ctx, nodeID)
-	if err != nil {
-		return err
-	}
-	existingList, err := parseNodeOutbounds(node.OutboundsJSON, true)
-	if err != nil {
-		return fmt.Errorf("parse node %d outbounds failed: %w", nodeID, err)
-	}
-	updatedList := upsertOutboundItem(existingList, outbound)
-	return s.saveRemoteOutboundsLocked(ctx, nodeID, node, nodeInbounds, updatedList, routing, dns, users)
+	return s.mutateOutboundsByNode(ctx, nodeID, fmt.Sprintf("保存出站节点 %s", outbound.Tag), "saving", func(existing []domain.Outbound) []domain.Outbound {
+		return upsertOutboundItem(existing, outbound)
+	})
 }
 
 func (s *ConfigService) DeleteOutbound(ctx context.Context, tag string) error {
@@ -222,43 +225,15 @@ func (s *ConfigService) DeleteOutbound(ctx context.Context, tag string) error {
 }
 
 func (s *ConfigService) DeleteOutboundByNode(ctx context.Context, nodeID uint, tag string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if nodeID == 0 {
-		existingList, err := s.listOutboundsLocked(ctx)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return fmt.Errorf("read outbounds failed, abort deleting to protect config: %w", err)
-		}
-		var updatedList []domain.Outbound
-		for _, ob := range existingList {
+	return s.mutateOutboundsByNode(ctx, nodeID, fmt.Sprintf("删除出站节点 %s", tag), "deleting", func(existing []domain.Outbound) []domain.Outbound {
+		updatedList := make([]domain.Outbound, 0, len(existing))
+		for _, ob := range existing {
 			if ob.Tag != tag {
 				updatedList = append(updatedList, ob)
 			}
 		}
-
-		if err := s.saveOutboundsListAndRecompileLocked(ctx, updatedList, fmt.Sprintf("删除出站节点 %s", tag)); err != nil {
-			return err
-		}
-		s.invalidateAllNodeCaches()
-		return nil
-	}
-
-	node, nodeInbounds, _, routing, dns, users, err := s.loadRemoteNodeStateLocked(ctx, nodeID)
-	if err != nil {
-		return err
-	}
-	existingList, err := parseNodeOutbounds(node.OutboundsJSON, true)
-	if err != nil {
-		return fmt.Errorf("parse node %d outbounds failed: %w", nodeID, err)
-	}
-	updatedList := make([]domain.Outbound, 0, len(existingList))
-	for _, ob := range existingList {
-		if ob.Tag != tag {
-			updatedList = append(updatedList, ob)
-		}
-	}
-	return s.saveRemoteOutboundsLocked(ctx, nodeID, node, nodeInbounds, updatedList, routing, dns, users)
+		return updatedList
+	})
 }
 
 func (s *ConfigService) saveRemoteOutboundsLocked(
@@ -323,24 +298,13 @@ func (s *ConfigService) GetDNSConfigByNode(ctx context.Context, nodeID uint) (*d
 	return normalizeDNSConfig(*rawDNS), nil
 }
 
-func (s *ConfigService) getDNSConfigLocked(ctx context.Context) (*domain.DNSConfig, error) {
-	if s.configMgr == nil {
-		return nil, domain.ErrNotFound
-	}
-	raw, err := s.configMgr.ReadRawConfig()
-	if err != nil {
-		return nil, err
-	}
-	cleaned := jsonc.StripJSONC(raw)
-
+func (s *ConfigService) getDNSConfigLocked(_ context.Context) (*domain.DNSConfig, error) {
 	var root struct {
 		DNS domain.DNSConfig `json:"dns"`
 	}
-
-	if err := json.Unmarshal(cleaned, &root); err != nil {
+	if _, err := s.readRawConfigJSONCLocked(&root); err != nil {
 		return nil, err
 	}
-
 	return normalizeDNSConfig(root.DNS), nil
 }
 

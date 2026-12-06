@@ -1,5 +1,6 @@
 import { RELAY_SUPPORTED_PROTOCOLS } from '../../constants/xray'
 import { generateSecurePassword, generateSecureUuid } from '../../utils/crypto'
+import { parseInboundStream, parseJsonObject } from '../../utils/xrayStream'
 import { createDefaultOutboundForm } from './schema'
 import type { RelayImportNodeMeta, RelayImportResult, RelayInboundCandidate } from './types'
 
@@ -54,19 +55,8 @@ export function buildOutboundFormFromInbound(
 
   form.proxyPort = inb.externalPort && inb.externalPort > 0 ? inb.externalPort : inb.port || 443
 
-  let settings: Record<string, any>
-  try {
-    settings = JSON.parse(inb.settingsJson || '{}')
-  } catch {
-    settings = {}
-  }
-
-  let stream: Record<string, any>
-  try {
-    stream = JSON.parse(inb.streamSettings || inb.streamSettingsJson || '{}')
-  } catch {
-    stream = {}
-  }
+  const settings = parseJsonObject(inb.settingsJson)
+  const stream = parseInboundStream(inb)
 
   // 凭据填充
   if (form.protocol === 'vless' || form.protocol === 'vmess') {

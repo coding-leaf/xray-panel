@@ -30,6 +30,20 @@ func (h *AuthHandler) ValidateTokenVersion(ctx context.Context, username string,
 	return h.authSvc.ValidateTokenVersion(ctx, username, tokenVersion)
 }
 
+func getAuthenticatedUsername(c *gin.Context) (string, bool) {
+	raw, exists := c.Get("username")
+	if !exists {
+		writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "unauthorized")
+		return "", false
+	}
+	username, ok := raw.(string)
+	if !ok || username == "" {
+		writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "unauthorized")
+		return "", false
+	}
+	return username, true
+}
+
 type LoginRequest struct {
 	Username string `json:"username" binding:"required"`
 	Password string `json:"password" binding:"required"`
@@ -37,19 +51,22 @@ type LoginRequest struct {
 }
 
 func (h *AuthHandler) Login(c *gin.Context) {
-	var req LoginRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	req, ok := bindJSON[LoginRequest](c)
+	if !ok {
 		return
 	}
 
 	res, err := h.authSvc.Login(c.Request.Context(), req.Username, req.Password, req.Passcode, middleware.GetRealClientIP(c))
 	if err != nil {
 		if errors.Is(err, service.ErrRequire2FA) || errors.Is(err, service.ErrInvalid2FACode) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid 2fa passcode", "require2fa": true})
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error":      "invalid 2fa passcode",
+				"code":       ErrCodeUnauthorized,
+				"require2fa": true,
+			})
 			return
 		}
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid username or password"})
+		writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "invalid username or password")
 		return
 	}
 
@@ -66,28 +83,30 @@ type ChangePasswordRequest struct {
 }
 
 func (h *AuthHandler) ChangePassword(c *gin.Context) {
-	var req ChangePasswordRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	username, ok := getAuthenticatedUsername(c)
+	if !ok {
+		return
+	}
+	req, ok := bindJSON[ChangePasswordRequest](c)
+	if !ok {
 		return
 	}
 
-	username, _ := c.Get("username")
-	newToken, err := h.authSvc.ChangePassword(c.Request.Context(), username.(string), req.OldPassword, req.NewPassword, middleware.GetRealClientIP(c))
+	newToken, err := h.authSvc.ChangePassword(c.Request.Context(), username, req.OldPassword, req.NewPassword, middleware.GetRealClientIP(c))
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
+			writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "user not found")
 			return
 		}
 		if errors.Is(err, service.ErrIncorrectOldPassword) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "incorrect old password"})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "incorrect old password")
 			return
 		}
 		if errors.Is(err, service.ErrInvalidPasswordLength) || errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 			return
 		}
-		writeInternalError(c, "update password failed", err)
+		writeDomainError(c, err, "update password failed")
 		return
 	}
 
@@ -98,10 +117,17 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 }
 
 func (h *AuthHandler) GetAdminInfo(c *gin.Context) {
-	username, _ := c.Get("username")
-	admin, err := h.authSvc.GetAdminInfo(c.Request.Context(), username.(string))
+	username, ok := getAuthenticatedUsername(c)
+	if !ok {
+		return
+	}
+	admin, err := h.authSvc.GetAdminInfo(c.Request.Context(), username)
 	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
+		if errors.Is(err, service.ErrUserNotFound) || errors.Is(err, domain.ErrNotFound) {
+			writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "user not found")
+			return
+		}
+		writeInternalError(c, "failed to get admin info", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -111,18 +137,21 @@ func (h *AuthHandler) GetAdminInfo(c *gin.Context) {
 }
 
 func (h *AuthHandler) Setup2FA(c *gin.Context) {
-	username, _ := c.Get("username")
-	secret, url, err := h.authSvc.Setup2FA(c.Request.Context(), username.(string))
+	username, ok := getAuthenticatedUsername(c)
+	if !ok {
+		return
+	}
+	secret, url, err := h.authSvc.Setup2FA(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
+			writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "user not found")
 			return
 		}
 		if errors.Is(err, service.Err2FAAlreadyEnabled) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 			return
 		}
-		writeInternalError(c, "failed to generate 2fa key", err)
+		writeDomainError(c, err, "failed to generate 2fa key")
 		return
 	}
 
@@ -138,27 +167,29 @@ type Enable2FARequest struct {
 }
 
 func (h *AuthHandler) Enable2FA(c *gin.Context) {
-	var req Enable2FARequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	username, ok := getAuthenticatedUsername(c)
+	if !ok {
+		return
+	}
+	req, ok := bindJSON[Enable2FARequest](c)
+	if !ok {
 		return
 	}
 
-	username, _ := c.Get("username")
-	newToken, err := h.authSvc.Enable2FA(c.Request.Context(), username.(string), req.Secret, req.Passcode, middleware.GetRealClientIP(c))
+	newToken, err := h.authSvc.Enable2FA(c.Request.Context(), username, req.Secret, req.Passcode, middleware.GetRealClientIP(c))
 	if err != nil {
 		if errors.Is(err, service.ErrInvalid2FACode) ||
 			errors.Is(err, service.Err2FAAlreadyEnabled) ||
 			errors.Is(err, service.Err2FASetupExpired) ||
 			errors.Is(err, service.ErrInvalid2FASecret) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 			return
 		}
 		if errors.Is(err, service.ErrUserNotFound) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
+			writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "user not found")
 			return
 		}
-		writeInternalError(c, "failed to enable 2fa", err)
+		writeDomainError(c, err, "failed to enable 2fa")
 		return
 	}
 
@@ -175,32 +206,34 @@ type Disable2FARequest struct {
 }
 
 func (h *AuthHandler) Disable2FA(c *gin.Context) {
-	var req Disable2FARequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	username, ok := getAuthenticatedUsername(c)
+	if !ok {
+		return
+	}
+	req, ok := bindJSON[Disable2FARequest](c)
+	if !ok {
 		return
 	}
 
-	username, _ := c.Get("username")
-	newToken, err := h.authSvc.Disable2FA(c.Request.Context(), username.(string), req.Password, req.Passcode, middleware.GetRealClientIP(c))
+	newToken, err := h.authSvc.Disable2FA(c.Request.Context(), username, req.Password, req.Passcode, middleware.GetRealClientIP(c))
 	if err != nil {
 		if errors.Is(err, service.ErrUserNotFound) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
+			writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "user not found")
 			return
 		}
 		if errors.Is(err, service.ErrIncorrectPassword) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "incorrect password"})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "incorrect password")
 			return
 		}
 		if errors.Is(err, service.Err2FANotEnabled) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "2fa is not enabled"})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "2fa is not enabled")
 			return
 		}
 		if errors.Is(err, service.ErrInvalid2FACode) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid 2fa passcode"})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "invalid 2fa passcode")
 			return
 		}
-		writeInternalError(c, "failed to disable 2fa", err)
+		writeDomainError(c, err, "failed to disable 2fa")
 		return
 	}
 

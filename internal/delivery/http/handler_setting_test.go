@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"panel/internal/domain"
@@ -107,6 +109,48 @@ func TestSettingHandler_JWTSecretProtection(t *testing.T) {
 		subDomain, _ := repo.Get(context.Background(), "sub_domain")
 		if subDomain != "new.example.com" {
 			t.Fatalf("expected sub_domain to be updated, got: %s", subDomain)
+		}
+	})
+}
+
+type stubSettingBot struct {
+	sendErr error
+}
+
+func (s *stubSettingBot) UpdateConfig(token string, adminChatID int64) error { return nil }
+func (s *stubSettingBot) SendMessage(ctx context.Context, text string) error { return s.sendErr }
+
+func TestSettingHandler_TestTelegram_ErrorMapping(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("missing bot config returns 400 INVALID_INPUT", func(t *testing.T) {
+		repo := newMockSettingRepo()
+		handler := NewSettingHandler(service.NewSettingService(repo, nil, nil, &stubSettingBot{}))
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/settings/test-telegram", nil)
+		handler.TestTelegram(c)
+
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"code":"INVALID_INPUT"`) {
+			t.Fatalf("expected 400 INVALID_INPUT when tg config missing, got %d (%s)", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("upstream network error returns sanitized 500 INTERNAL_ERROR", func(t *testing.T) {
+		repo := newMockSettingRepo()
+		_ = repo.Set(context.Background(), "tg_bot_token", "123456:TOKEN")
+		_ = repo.Set(context.Background(), "tg_admin_chat_id", "999")
+		secretErr := errors.New("dial tcp 149.154.167.220:443: secret-upstream-detail")
+		handler := NewSettingHandler(service.NewSettingService(repo, nil, nil, &stubSettingBot{sendErr: secretErr}))
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/settings/test-telegram", nil)
+		handler.TestTelegram(c)
+
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), `"code":"INTERNAL_ERROR"`) || strings.Contains(w.Body.String(), "secret-upstream-detail") {
+			t.Fatalf("expected sanitized 500 INTERNAL_ERROR, got %d (%s)", w.Code, w.Body.String())
 		}
 	})
 }

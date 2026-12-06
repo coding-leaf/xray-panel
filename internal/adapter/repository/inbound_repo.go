@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"panel/internal/domain"
@@ -10,8 +9,7 @@ import (
 )
 
 type GORMInboundRepository struct {
-	db     *gorm.DB
-	readDB *gorm.DB
+	readWriteDB
 }
 
 var (
@@ -20,22 +18,13 @@ var (
 )
 
 func NewInboundRepository(db *gorm.DB) *GORMInboundRepository {
-	return &GORMInboundRepository{db: db, readDB: db}
+	return &GORMInboundRepository{readWriteDB: newReadWriteDB(db)}
 }
 
 // WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
 func (r *GORMInboundRepository) WithReadDB(readDB *gorm.DB) *GORMInboundRepository {
-	if readDB != nil {
-		r.readDB = readDB
-	}
+	r.setReadDB(readDB)
 	return r
-}
-
-func (r *GORMInboundRepository) reader() *gorm.DB {
-	if r.readDB != nil {
-		return r.readDB
-	}
-	return r.db
 }
 
 func (r *GORMInboundRepository) Create(ctx context.Context, inbound *domain.Inbound) error {
@@ -55,21 +44,11 @@ func (r *GORMInboundRepository) Delete(ctx context.Context, id uint) error {
 }
 
 func (r *GORMInboundRepository) GetByID(ctx context.Context, id uint) (*domain.Inbound, error) {
-	var inbound domain.Inbound
-	err := r.reader().WithContext(ctx).First(&inbound, id).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	return &inbound, err
+	return firstOrNotFound[domain.Inbound](r.reader().WithContext(ctx).Where("id = ?", id))
 }
 
 func (r *GORMInboundRepository) GetByTag(ctx context.Context, tag string) (*domain.Inbound, error) {
-	var inbound domain.Inbound
-	err := r.reader().WithContext(ctx).Where("tag = ?", tag).First(&inbound).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	return &inbound, err
+	return firstOrNotFound[domain.Inbound](r.reader().WithContext(ctx).Where("tag = ?", tag))
 }
 
 func (r *GORMInboundRepository) ListAll(ctx context.Context) ([]domain.Inbound, error) {

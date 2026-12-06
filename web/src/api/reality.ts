@@ -29,18 +29,23 @@ export interface RealitySummaryStatus {
   checkedAt?: string
 }
 
-export const getRealityStatus = async (): Promise<RealitySummaryStatus> => {
-  const res: any = await api.get('/inbounds/reality-status')
-  if (res && res.data && typeof res.data === 'object' && res.data.totalChecked !== undefined) {
-    return res.data
+const normalizeRealityStatus = (res: any): RealitySummaryStatus => {
+  if (res?.data && typeof res.data === 'object' && res.data.totalChecked !== undefined) {
+    return res.data as RealitySummaryStatus
   }
-  return res
+  return res as RealitySummaryStatus
 }
 
-export const checkRealityStatus = async (): Promise<RealitySummaryStatus> => {
-  const res: any = await api.post('/inbounds/reality-status/check')
-  if (res && res.data && typeof res.data === 'object' && res.data.totalChecked !== undefined) {
-    return res.data
-  }
-  return res
+export const getRealityStatus = async (): Promise<RealitySummaryStatus> => {
+  const res = await api.get<RealitySummaryStatus>('/inbounds/reality-status')
+  return normalizeRealityStatus(res)
 }
+
+export const triggerRealityCheck = async (): Promise<RealitySummaryStatus> => {
+  const res = await api.post<RealitySummaryStatus>('/inbounds/reality-status/check', undefined, {
+    invalidateCache: false,
+  })
+  return normalizeRealityStatus(res)
+}
+
+export const checkRealityStatus = triggerRealityCheck

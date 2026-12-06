@@ -68,6 +68,11 @@ func DefaultProtocolRegistry() *ProtocolRegistry {
 	return defaultProtocolRegistry
 }
 
+// BuildAccountMessage constructs a gRPC TypedMessage account payload using the default registry.
+func BuildAccountMessage(inbound *domain.Inbound, u *domain.User) (*proto.TypedMessage, error) {
+	return DefaultProtocolRegistry().BuildAccountMessage(inbound, u)
+}
+
 // Register adds or replaces a ProtocolAdapter in the registry.
 func (r *ProtocolRegistry) Register(adapter ProtocolAdapter) {
 	if adapter == nil {
@@ -229,7 +234,9 @@ func (a *TrojanAdapter) CompileClients(inbound *domain.Inbound, users []domain.U
 
 	var settingsMap map[string]interface{}
 	if s := strings.TrimSpace(inbound.SettingsJSON); s != "" && s != "null" && s != "{}" {
-		_ = json.Unmarshal([]byte(s), &settingsMap)
+		if err := json.Unmarshal([]byte(s), &settingsMap); err != nil {
+			return nil, fmt.Errorf("%w: trojan inbound %s has invalid settings json: %w", domain.ErrInvalidInput, inbound.Tag, err)
+		}
 	}
 	if pwd, ok := settingsMap["password"].(string); ok && strings.TrimSpace(pwd) != "" {
 		fixedPwd := strings.TrimSpace(pwd)

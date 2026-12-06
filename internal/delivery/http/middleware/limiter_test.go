@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +39,10 @@ func TestRateLimiter(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusTooManyRequests {
 		t.Fatalf("request 4 expected status 429, got %d", w.Code)
+	}
+	var errBody map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &errBody); err != nil || errBody["code"] != "RATE_LIMITED" {
+		t.Fatalf("expected code RATE_LIMITED, got body=%s", w.Body.String())
 	}
 
 	// Another IP should still succeed
@@ -77,6 +82,10 @@ func TestGlobalRateLimiter(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusTooManyRequests {
 		t.Fatalf("request 3 expected status 429, got %d", w.Code)
+	}
+	var globalErrBody map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &globalErrBody); err != nil || globalErrBody["code"] != "RATE_LIMITED" {
+		t.Fatalf("expected code RATE_LIMITED, got body=%s", w.Body.String())
 	}
 }
 

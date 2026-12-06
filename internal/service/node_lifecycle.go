@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"panel/internal/domain"
+	"panel/internal/pkg/safego"
 )
 
 func (s *NodeService) ListNodes(ctx context.Context) ([]domain.Node, error) {
@@ -91,27 +92,33 @@ func (s *NodeService) ListNodes(ctx context.Context) ([]domain.Node, error) {
 			for _, idx := range missed {
 				idx := idx
 				g.Go(func() error {
-					node := &nodes[idx]
-					h, err := s.getOrBuildStructuralHashWithInputs(
-						ctx,
-						node,
-						inboundsByNode[node.ID],
-						relaySources,
-						preloadStructEpoch,
-						preloadNodeEpochs[node.ID],
-					)
-					if err != nil {
-						slog.Warn("Failed to resolve expected config hash for node",
-							slog.Uint64("node_id", uint64(node.ID)),
-							slog.String("error", err.Error()),
+					return safego.RunErr("node-structural-hash", func() error {
+						node := &nodes[idx]
+						h, err := s.getOrBuildStructuralHashWithInputs(
+							ctx,
+							node,
+							inboundsByNode[node.ID],
+							relaySources,
+							preloadStructEpoch,
+							preloadNodeEpochs[node.ID],
 						)
+						if err != nil {
+							slog.Warn("Failed to resolve expected config hash for node",
+								slog.Uint64("node_id", uint64(node.ID)),
+								slog.String("error", err.Error()),
+							)
+							return nil
+						}
+						hashes[idx] = h
 						return nil
-					}
-					hashes[idx] = h
-					return nil
+					})
 				})
 			}
-			_ = g.Wait()
+			if err := g.Wait(); err != nil {
+				slog.Warn("Failed to resolve expected config hashes for nodes",
+					slog.String("error", err.Error()),
+				)
+			}
 		}
 	}
 

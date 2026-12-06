@@ -5,6 +5,9 @@ import {
   type RouteRecordRaw,
 } from 'vue-router'
 import { isMockMode } from '../mock/env'
+import { isChunkLoadError } from '../utils/asyncComponent'
+import { getErrorMessage } from '../utils/error'
+import { toast } from '../utils/toast'
 import {
   loadDashboardView,
   loadInboundsView,
@@ -95,6 +98,46 @@ router.afterEach((to) => {
   } else {
     document.title = 'System Management Console'
   }
+})
+
+const CHUNK_RELOAD_WINDOW_MS = 15_000
+
+router.onError((err, to) => {
+  const targetPath = to?.fullPath || window.location.pathname
+
+  if (isChunkLoadError(err)) {
+    console.error('[Router Chunk Error]', { targetPath, error: err })
+    const storageKey = `xray-panel:chunk-reload:${targetPath}`
+    const now = Date.now()
+    let lastAttempt = 0
+    try {
+      lastAttempt = Number(sessionStorage.getItem(storageKey) || '0')
+    } catch {
+      // Ignore storage access failures in restricted environments
+    }
+
+    if (!Number.isFinite(lastAttempt) || now - lastAttempt > CHUNK_RELOAD_WINDOW_MS) {
+      try {
+        sessionStorage.setItem(storageKey, String(now))
+      } catch {
+        // Ignore storage write failures
+      }
+      const targetHref = to ? router.resolve(to).href : ''
+      const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`
+      if (targetHref && targetHref !== currentHref) {
+        window.location.assign(targetHref)
+      } else {
+        window.location.reload()
+      }
+      return
+    }
+
+    toast.error('页面资源已更新，请刷新浏览器后重试')
+    return
+  }
+
+  console.error('[Router Error]', { targetPath, error: err })
+  toast.error(`页面跳转失败：${getErrorMessage(err, '请稍后重试')}`)
 })
 
 export default router

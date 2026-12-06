@@ -147,7 +147,7 @@ import {
 import type { OutboundProbeResult } from '../../../api/nodes'
 import Badge from '../../../components/ui/Badge.vue'
 import Button from '../../../components/ui/Button.vue'
-import { formatBytes } from '../../../utils/format'
+import { formatBytes, formatUptime } from '../../../utils/format'
 import NodeOutboundRttCard from './NodeOutboundRttCard.vue'
 
 defineProps<{
@@ -179,13 +179,4 @@ defineEmits<{
   (e: 'openSettings'): void
   (e: 'probeRtt'): void
 }>()
-
-const formatUptime = (seconds: number): string => {
-  if (!seconds || seconds <= 0) return '-'
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor((seconds % 86400) / 3600)
-  const mins = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days}天 ${hours}小时 ${mins}分`
-  return `${hours}小时 ${mins}分`
-}
 </script>

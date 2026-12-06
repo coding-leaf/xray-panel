@@ -1,5 +1,6 @@
 import { onUnmounted, ref } from 'vue'
-import api from '../../../api'
+import { getGeoDataProgress, getGeoDataStatus, triggerGeoDataUpdate } from '../../../api'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { confirmDialog } from '../../../utils/confirm'
 
@@ -16,6 +17,7 @@ export function useMasterGeoData() {
   let progressTimer: ReturnType<typeof setInterval> | null = null
   let resetPercentTimer: ReturnType<typeof setTimeout> | null = null
   let progressInFlight = false
+  let consecutivePollErrors = 0
   let isUnmounted = false
 
   const stopGeoTimers = () => {
@@ -28,16 +30,20 @@ export function useMasterGeoData() {
       resetPercentTimer = null
     }
     progressInFlight = false
+    consecutivePollErrors = 0
   }
 
   const fetchGeoStatus = async () => {
     try {
-      const res: any = await api.get('/geodata/status')
+      const res = await getGeoDataStatus()
       if (!isUnmounted) {
         geodataStatus.value = res
       }
     } catch (err) {
       console.error(err)
+      if (!isUnmounted) {
+        toast.error('获取规则库状态失败：' + getErrorMessage(err))
+      }
     }
   }
 
@@ -45,8 +51,9 @@ export function useMasterGeoData() {
     if (isUnmounted || progressInFlight) return
     progressInFlight = true
     try {
-      const res: any = await api.get('/geodata/progress')
+      const res = await getGeoDataProgress()
       if (isUnmounted) return
+      consecutivePollErrors = 0
       if (res) {
         geoProgress.value = res
         if (!res.isUpdating) {
@@ -71,8 +78,24 @@ export function useMasterGeoData() {
           }
         }
       }
-    } catch (e) {
-      console.error('poll progress failed', e)
+    } catch (err) {
+      console.error('poll progress failed', err)
+      consecutivePollErrors += 1
+      if (consecutivePollErrors >= 3) {
+        if (progressTimer) {
+          clearInterval(progressTimer)
+          progressTimer = null
+        }
+        if (!isUnmounted) {
+          updatingGeo.value = false
+          geoProgress.value = {
+            ...geoProgress.value,
+            isUpdating: false,
+            message: '获取更新进度失败',
+          }
+          toast.error('获取规则库更新进度失败：' + getErrorMessage(err))
+        }
+      }
     } finally {
       progressInFlight = false
     }
@@ -93,13 +116,13 @@ export function useMasterGeoData() {
     updatingGeo.value = true
     geoProgress.value = { isUpdating: true, percentage: 5, message: '正在启动后台下载引擎...' }
     try {
-      await api.post('/geodata/update')
+      await triggerGeoDataUpdate()
       if (isUnmounted) return
       progressTimer = setInterval(pollGeoProgress, 500)
-    } catch (err: any) {
+    } catch (err) {
       if (!isUnmounted) {
         updatingGeo.value = false
-        toast.error('触发更新失败：' + err)
+        toast.error('触发更新失败：' + getErrorMessage(err))
       }
     }
   }

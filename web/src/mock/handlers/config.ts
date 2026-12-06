@@ -1,5 +1,22 @@
-import { delay, getMockNodeDNS, parseMockNodeId, saveMockState } from '../state/storage'
+import { safeJsonParse } from '../../utils/json'
+import {
+  delay,
+  findMockNodeOrThrow,
+  getMockNodeDNS,
+  matchRouteId,
+  mockInvalidInput,
+  nextMockId,
+  parseMockNodeId,
+  saveAndDelay,
+} from '../state/storage'
 import type { MockRequestContext } from '../state/types'
+
+function applyConfigSections(state: MockRequestContext['state'], parsed: Record<string, any>) {
+  if (parsed.inbounds) state.inbounds = parsed.inbounds
+  if (parsed.outbounds) state.outbounds = parsed.outbounds
+  if (parsed.routing) state.routing = parsed.routing
+  if (parsed.dns) state.dns = parsed.dns
+}
 
 export function handleConfigMock({
   url,
@@ -10,27 +27,19 @@ export function handleConfigMock({
 }: MockRequestContext): Promise<any> | null {
   if (cleanUrl.endsWith('/dns') && method === 'GET') {
     const nodeId = parseMockNodeId(url)
-    if (nodeId > 0) {
-      const node = (state.nodes || []).find((n: any) => Number(n?.id) === nodeId)
-      if (!node) return Promise.reject('节点不存在')
-      return delay(getMockNodeDNS(node))
-    }
-    return delay(state.dns)
+    return delay(nodeId > 0 ? getMockNodeDNS(findMockNodeOrThrow(state, nodeId)) : state.dns)
   }
 
   if (cleanUrl.endsWith('/dns') && (method === 'POST' || method === 'PUT')) {
     const nodeId = parseMockNodeId(url)
     if (nodeId > 0) {
-      const node = (state.nodes || []).find((n: any) => Number(n?.id) === nodeId)
-      if (!node) return Promise.reject('节点不存在')
+      const node = findMockNodeOrThrow(state, nodeId)
       node.dnsJson = JSON.stringify(data || {})
       node.updatedAt = new Date().toISOString()
-      saveMockState(state)
-      return delay({ success: true })
+    } else {
+      state.dns = data
     }
-    state.dns = data
-    saveMockState(state)
-    return delay({ success: true })
+    return saveAndDelay(state, { message: 'dns saved' })
   }
 
   if (cleanUrl.endsWith('/config/raw') && method === 'GET') {
@@ -73,23 +82,15 @@ export function handleConfigMock({
     return delay(state.snapshots || [])
   }
 
-  const rollbackMatch = cleanUrl.match(/\/config\/snapshots\/(\d+)\/rollback$/)
-  if (rollbackMatch && method === 'POST') {
-    const id = parseInt(rollbackMatch[1], 10)
-    const snap = (state.snapshots || []).find((s: any) => s.id === id)
-    if (snap && snap.content) {
-      try {
-        const parsed = JSON.parse(snap.content)
-        if (parsed.inbounds) state.inbounds = parsed.inbounds
-        if (parsed.outbounds) state.outbounds = parsed.outbounds
-        if (parsed.routing) state.routing = parsed.routing
-        if (parsed.dns) state.dns = parsed.dns
-        saveMockState(state)
-      } catch {
-        /* ignore */
-      }
+  const rollbackId = matchRouteId(cleanUrl, /\/config\/snapshots\/(\d+)\/rollback$/)
+  if (rollbackId !== null && method === 'POST') {
+    const snap = (state.snapshots || []).find((s: any) => s.id === rollbackId)
+    const parsed = safeJsonParse<Record<string, any> | null>(snap?.content, null)
+    if (parsed) {
+      applyConfigSections(state, parsed)
+      return saveAndDelay(state, { message: 'snapshot rolled back' })
     }
-    return delay({ success: true })
+    return delay({ message: 'snapshot rolled back' })
   }
 
   if (cleanUrl.endsWith('/config/validate') && method === 'POST') {
@@ -100,31 +101,26 @@ export function handleConfigMock({
         message: 'Official Xray-core 26.x syntax pre-check 100% passed.',
       })
     } catch (e: any) {
-      return delay({ valid: false, message: 'JSON 语法错误：' + (e?.message || 'Invalid syntax') })
+      const msg = 'JSON 语法错误：' + (e?.message || 'Invalid syntax')
+      mockInvalidInput(msg, { valid: false, error: msg, code: 'INVALID_INPUT' })
     }
   }
 
   if (cleanUrl.endsWith('/config/save') && method === 'POST') {
     try {
       const parsed = typeof data === 'string' ? JSON.parse(data) : data
-      if (parsed.inbounds) state.inbounds = parsed.inbounds
-      if (parsed.outbounds) state.outbounds = parsed.outbounds
-      if (parsed.routing) state.routing = parsed.routing
-      if (parsed.dns) state.dns = parsed.dns
-
+      applyConfigSections(state, parsed)
       const snaps = state.snapshots || []
-      const newSnapId = snaps.reduce((max: number, s: any) => Math.max(max, s.id || 0), 0) + 1
       snaps.unshift({
-        id: newSnapId,
+        id: nextMockId(snaps),
         remark: 'Web 面板在线保存快照',
         createdAt: new Date().toISOString(),
         content: typeof data === 'string' ? data : JSON.stringify(data, null, 2),
       })
       state.snapshots = snaps.slice(0, 10)
-      saveMockState(state)
-      return delay({ success: true })
+      return saveAndDelay(state, { message: 'configuration saved' })
     } catch (e: any) {
-      return delay({ success: false, message: '配置保存失败：' + e?.message }, 200)
+      mockInvalidInput('配置保存失败：' + (e?.message || 'Invalid syntax'))
     }
   }
 

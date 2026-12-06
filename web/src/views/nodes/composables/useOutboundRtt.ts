@@ -7,6 +7,7 @@ import {
   type OutboundProbeResult,
 } from '../../../api/nodes'
 import { useNodeCommandPoll } from '../../../composables/useNodeCommandPoll'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 
 export function useOutboundRtt(nodeIdRef: Ref<number | null>) {
@@ -109,9 +110,9 @@ export function useOutboundRtt(nodeIdRef: Ref<number | null>) {
           toast.error('出站延迟探测失败：' + errMsg)
         }
       },
-      onError: (err: any) => {
+      onError: (err) => {
         probingRtt.value = false
-        const errMsg = String(err?.message || err || '查询探测状态失败')
+        const errMsg = getErrorMessage(err, '查询探测状态失败')
         rttError.value = errMsg
         if (notifyResult) {
           toast.error('出站延迟探测失败：' + errMsg)
@@ -138,9 +139,10 @@ export function useOutboundRtt(nodeIdRef: Ref<number | null>) {
         const pollSeq = rttPoll.nextSeq()
         startProbePoll(targetNodeId, res.commandId, pollSeq, false)
       }
-    } catch {
+    } catch (err) {
       if (seq !== loadSeq || nodeIdRef.value !== targetNodeId) return
       rttResponse.value = null
+      rttError.value = getErrorMessage(err, '获取出站延迟缓存失败')
     } finally {
       if (seq === loadSeq) {
         loadingRtt.value = false
@@ -171,10 +173,10 @@ export function useOutboundRtt(nodeIdRef: Ref<number | null>) {
       toast.success(
         count > 0 ? `出站延迟探测完成，共 ${count} 条链路` : '当前节点暂无外部或中转代理出站'
       )
-    } catch (err: any) {
+    } catch (err) {
       if (rttPoll.isStale(reqSeq, targetNodeId)) return
       probingRtt.value = false
-      const errMsg = String(err?.message || err || '请求失败')
+      const errMsg = getErrorMessage(err, '请求失败')
       rttError.value = errMsg
       toast.error('出站延迟探测失败：' + errMsg)
     }

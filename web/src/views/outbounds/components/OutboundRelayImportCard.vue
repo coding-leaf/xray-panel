@@ -24,11 +24,12 @@
 
     <div v-if="importExpanded" class="px-3.5 pb-3 pt-2 border-t border-border/60 space-y-2">
       <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-        <select
-          v-model="selectedImportInboundId"
+        <Select
+          :model-value="selectedImportInboundId"
           :disabled="importLoading || relayInboundGroups.length === 0"
           aria-label="选择目标托管节点入站"
-          class="flex-1 min-w-0 bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono text-xs focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
+          class="flex-1 min-w-0 font-mono"
+          @update:model-value="selectedImportInboundId = String($event)"
         >
           <option value="">
             {{
@@ -44,7 +45,7 @@
               {{ formatInboundOptionLabel(inb) }}
             </option>
           </optgroup>
-        </select>
+        </Select>
 
         <button
           type="button"
@@ -81,8 +82,10 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { ArrowDownToLine, ChevronDown, ChevronUp } from 'lucide-vue-next'
-import api from '../../../api'
+import Select from '../../../components/ui/Select.vue'
+import { getInbounds } from '../../../api'
 import { useActiveNode } from '../../../composables/useActiveNode'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import {
   buildOutboundFormFromInbound,
@@ -169,13 +172,14 @@ const fetchRelayCandidates = async () => {
   const seq = ++importFetchSeq
   importLoading.value = true
   try {
-    const [inboundsRes] = await Promise.all([api.get('/inbounds'), loadNodes()])
+    const [inboundsRes] = await Promise.all([getInbounds(), loadNodes()])
     if (seq !== importFetchSeq) return
     allInbounds.value = Array.isArray(inboundsRes) ? inboundsRes : []
   } catch (err) {
     if (seq !== importFetchSeq) return
     console.error('Failed to load relay inbound candidates:', err)
     allInbounds.value = []
+    toast.error('加载中转候选入站失败：' + getErrorMessage(err))
   } finally {
     if (seq === importFetchSeq) {
       importLoading.value = false

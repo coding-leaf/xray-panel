@@ -1,4 +1,5 @@
 import type { NodeItem } from '../../api/nodes'
+import { parseJsonObject } from '../../utils/xrayStream'
 
 export type NodeType = 'inbound' | 'channel' | 'outbound'
 export type ChannelCategory = 'subroute' | 'scoped_rule' | 'global_rule' | 'fallback'
@@ -107,24 +108,20 @@ export function matchManagedNodeForOutbound(
   ) {
     return null
   }
-  try {
-    const s = JSON.parse(ob.settingsJson || '{}')
-    const endpoint = s?.vnext?.[0] || s?.servers?.[0]
-    const address = typeof endpoint?.address === 'string' ? endpoint.address.trim() : ''
-    const port = Number(endpoint?.port || 0)
-    if (!address || !(port > 0)) {
-      return null
-    }
-    const normalizedAddr = normalizeHostForMatch(address)
-    if (!normalizedAddr) {
-      return null
-    }
-    return (
-      nodesList.find(
-        (n) => n.id !== activeNodeId && normalizeHostForMatch(n.host || '') === normalizedAddr
-      ) || null
-    )
-  } catch {
+  const s = parseJsonObject(ob.settingsJson)
+  const endpoint = s?.vnext?.[0] || s?.servers?.[0]
+  const address = typeof endpoint?.address === 'string' ? endpoint.address.trim() : ''
+  const port = Number(endpoint?.port || 0)
+  if (!address || !(port > 0)) {
     return null
   }
+  const normalizedAddr = normalizeHostForMatch(address)
+  if (!normalizedAddr) {
+    return null
+  }
+  return (
+    nodesList.find(
+      (n) => n.id !== activeNodeId && normalizeHostForMatch(n.host || '') === normalizedAddr
+    ) || null
+  )
 }

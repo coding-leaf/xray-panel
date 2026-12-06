@@ -1,5 +1,20 @@
-import { delay, getMockNodeOutbounds, parseMockNodeId, saveMockState } from '../state/storage'
+import {
+  delay,
+  findMockNodeOrThrow,
+  getMockNodeOutbounds,
+  parseMockNodeId,
+  saveAndDelay,
+} from '../state/storage'
 import type { MockRequestContext } from '../state/types'
+
+function upsertOutbound(list: any[], item: any) {
+  const idx = list.findIndex((o) => o.tag === item.tag)
+  if (idx !== -1) {
+    list[idx] = { ...list[idx], ...item }
+  } else {
+    list.push(item)
+  }
+}
 
 export function handleOutboundsMock({
   url,
@@ -10,39 +25,23 @@ export function handleOutboundsMock({
 }: MockRequestContext): Promise<any> | null {
   if (cleanUrl.endsWith('/outbounds') && method === 'GET') {
     const nodeId = parseMockNodeId(url)
-    if (nodeId > 0) {
-      const node = (state.nodes || []).find((n: any) => Number(n?.id) === nodeId)
-      if (!node) return Promise.reject('节点不存在')
-      return delay(getMockNodeOutbounds(node))
-    }
-    return delay(state.outbounds)
+    return delay(
+      nodeId > 0 ? getMockNodeOutbounds(findMockNodeOrThrow(state, nodeId)) : state.outbounds
+    )
   }
 
   if (cleanUrl.endsWith('/outbounds') && method === 'POST') {
     const nodeId = parseMockNodeId(url)
     if (nodeId > 0) {
-      const node = (state.nodes || []).find((n: any) => Number(n?.id) === nodeId)
-      if (!node) return Promise.reject('节点不存在')
+      const node = findMockNodeOrThrow(state, nodeId)
       const list = getMockNodeOutbounds(node)
-      const idx = list.findIndex((o) => o.tag === data.tag)
-      if (idx !== -1) {
-        list[idx] = { ...list[idx], ...data }
-      } else {
-        list.push(data)
-      }
+      upsertOutbound(list, data)
       node.outboundsJson = JSON.stringify(list)
       node.updatedAt = new Date().toISOString()
-      saveMockState(state)
-      return delay(data)
-    }
-    const idx = state.outbounds.findIndex((o) => o.tag === data.tag)
-    if (idx !== -1) {
-      state.outbounds[idx] = { ...state.outbounds[idx], ...data }
     } else {
-      state.outbounds.push(data)
+      upsertOutbound(state.outbounds, data)
     }
-    saveMockState(state)
-    return delay(data)
+    return saveAndDelay(state, data)
   }
 
   const outboundTagMatch = cleanUrl.match(/\/outbounds\/([^/]+)$/)
@@ -50,17 +49,13 @@ export function handleOutboundsMock({
     const tag = decodeURIComponent(outboundTagMatch[1])
     const nodeId = parseMockNodeId(url)
     if (nodeId > 0) {
-      const node = (state.nodes || []).find((n: any) => Number(n?.id) === nodeId)
-      if (!node) return Promise.reject('节点不存在')
-      const list = getMockNodeOutbounds(node).filter((o) => o.tag !== tag)
-      node.outboundsJson = JSON.stringify(list)
+      const node = findMockNodeOrThrow(state, nodeId)
+      node.outboundsJson = JSON.stringify(getMockNodeOutbounds(node).filter((o) => o.tag !== tag))
       node.updatedAt = new Date().toISOString()
-      saveMockState(state)
-      return delay({ success: true })
+    } else {
+      state.outbounds = state.outbounds.filter((o) => o.tag !== tag)
     }
-    state.outbounds = state.outbounds.filter((o) => o.tag !== tag)
-    saveMockState(state)
-    return delay({ success: true })
+    return saveAndDelay(state, { message: 'outbound deleted' })
   }
 
   return null

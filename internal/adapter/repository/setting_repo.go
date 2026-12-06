@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"panel/internal/domain"
@@ -10,36 +9,25 @@ import (
 )
 
 type GORMSettingRepository struct {
-	db     *gorm.DB
-	readDB *gorm.DB
+	readWriteDB
 }
 
 func NewSettingRepository(db *gorm.DB) *GORMSettingRepository {
-	return &GORMSettingRepository{db: db, readDB: db}
+	return &GORMSettingRepository{readWriteDB: newReadWriteDB(db)}
 }
 
 // WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
 func (r *GORMSettingRepository) WithReadDB(readDB *gorm.DB) *GORMSettingRepository {
-	if readDB != nil {
-		r.readDB = readDB
-	}
+	r.setReadDB(readDB)
 	return r
 }
 
-func (r *GORMSettingRepository) reader() *gorm.DB {
-	if r.readDB != nil {
-		return r.readDB
-	}
-	return r.db
-}
-
 func (r *GORMSettingRepository) Get(ctx context.Context, key string) (string, error) {
-	var s domain.Setting
-	err := r.reader().WithContext(ctx).Where("key = ?", key).First(&s).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", domain.ErrNotFound
+	s, err := firstOrNotFound[domain.Setting](r.reader().WithContext(ctx).Where("key = ?", key))
+	if err != nil {
+		return "", err
 	}
-	return s.Value, err
+	return s.Value, nil
 }
 
 func (r *GORMSettingRepository) Set(ctx context.Context, key, value string) error {
@@ -72,12 +60,7 @@ func NewAdminRepository(db *gorm.DB) *GORMAdminRepository {
 }
 
 func (r *GORMAdminRepository) GetByUsername(ctx context.Context, username string) (*domain.AdminUser, error) {
-	var admin domain.AdminUser
-	err := r.db.WithContext(ctx).Where("username = ?", username).First(&admin).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	return &admin, err
+	return firstOrNotFound[domain.AdminUser](r.db.WithContext(ctx).Where("username = ?", username))
 }
 
 func (r *GORMAdminRepository) Update(ctx context.Context, admin *domain.AdminUser) error {

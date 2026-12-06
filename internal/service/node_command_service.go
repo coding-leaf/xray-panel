@@ -144,6 +144,54 @@ func (s *NodeService) purgeNodeMemoryState(nodeID uint) {
 	s.mu.Unlock()
 }
 
+func (s *NodeService) enqueueNodeCommandLocked(
+	nodeID uint,
+	cmd domain.AgentCommand,
+	now time.Time,
+	onReuse func(*nodeCommandRecord),
+) (*nodeCommandRecord, bool) {
+	dedupKey := commandDedupKey(cmd.Type, nodeID, cmd.Service)
+	if activeID, ok := s.activeCmdByKey[dedupKey]; ok {
+		if rec, exists := s.commands[activeID]; exists && isActiveCommandStatus(rec.Status) {
+			if onReuse != nil {
+				onReuse(rec)
+			}
+			return rec, true
+		}
+	}
+
+	s.cmdSeq++
+	cmdID := generateCommandID(now)
+	cmd.ID = cmdID
+	rec := &nodeCommandRecord{
+		Seq:       s.cmdSeq,
+		ID:        cmdID,
+		NodeID:    nodeID,
+		Command:   cmd,
+		Status:    domain.NodeCommandStatusQueued,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	s.commands[cmdID] = rec
+	s.activeCmdByKey[dedupKey] = cmdID
+	return rec, false
+}
+
+func (s *NodeService) enqueueNodeCommand(nodeID uint, cmd domain.AgentCommand) (*nodeCommandRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.nowLocked()
+	s.pruneExpiredCommandsLocked(now)
+	return s.enqueueNodeCommandLocked(nodeID, cmd, now, nil)
+}
+
+func (s *NodeService) cachedRTTLocked(nodeID uint) ([]domain.OutboundProbeResult, string, bool) {
+	if cached, ok := s.rttCache[nodeID]; ok && cached != nil {
+		return cloneProbeResults(cached.Results), cached.ProbedAt.UTC().Format(time.RFC3339), true
+	}
+	return make([]domain.OutboundProbeResult, 0), "", false
+}
+
 // RequestNodeLogs returns cached remote logs when valid, or enqueues/reuses an async log_tail command immediately.
 func (s *NodeService) RequestNodeLogs(
 	ctx context.Context,
@@ -174,7 +222,6 @@ func (s *NodeService) RequestNodeLogs(
 	}
 
 	cacheKey := remoteLogCacheKey(nodeID, svc)
-	dedupKey := commandDedupKey(domain.NodeCommandTypeLogTail, nodeID, svc)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -196,42 +243,16 @@ func (s *NodeService) RequestNodeLogs(
 		}
 	}
 
-	if activeID, ok := s.activeCmdByKey[dedupKey]; ok {
-		if rec, exists := s.commands[activeID]; exists && isActiveCommandStatus(rec.Status) {
-			if rec.Status == domain.NodeCommandStatusQueued && rec.Command.Lines < lines {
-				rec.Command.Lines = lines
-				rec.UpdatedAt = now
-			}
-			return &RemoteNodeLogsResponse{
-				NodeID:    nodeID,
-				Service:   svc,
-				Lines:     []string{},
-				Cached:    false,
-				Pending:   true,
-				CommandID: rec.ID,
-				Status:    rec.Status,
-			}, nil
+	rec, _ := s.enqueueNodeCommandLocked(nodeID, domain.AgentCommand{
+		Type:    domain.NodeCommandTypeLogTail,
+		Service: svc,
+		Lines:   lines,
+	}, now, func(existing *nodeCommandRecord) {
+		if existing.Status == domain.NodeCommandStatusQueued && existing.Command.Lines < lines {
+			existing.Command.Lines = lines
+			existing.UpdatedAt = now
 		}
-	}
-
-	s.cmdSeq++
-	cmdID := generateCommandID(now)
-	rec := &nodeCommandRecord{
-		Seq:    s.cmdSeq,
-		ID:     cmdID,
-		NodeID: nodeID,
-		Command: domain.AgentCommand{
-			ID:      cmdID,
-			Type:    domain.NodeCommandTypeLogTail,
-			Service: svc,
-			Lines:   lines,
-		},
-		Status:    domain.NodeCommandStatusQueued,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	s.commands[cmdID] = rec
-	s.activeCmdByKey[dedupKey] = cmdID
+	})
 
 	return &RemoteNodeLogsResponse{
 		NodeID:    nodeID,
@@ -253,42 +274,9 @@ func (s *NodeService) RequestNodeGeoUpdate(ctx context.Context, nodeID uint) (*R
 		return nil, err
 	}
 
-	dedupKey := commandDedupKey(domain.NodeCommandTypeGeoDataUpdate, nodeID, "")
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := s.nowLocked()
-	s.pruneExpiredCommandsLocked(now)
-
-	if activeID, ok := s.activeCmdByKey[dedupKey]; ok {
-		if rec, exists := s.commands[activeID]; exists && isActiveCommandStatus(rec.Status) {
-			return &RemoteGeoUpdateResponse{
-				NodeID:    nodeID,
-				Pending:   true,
-				CommandID: rec.ID,
-				Status:    rec.Status,
-			}, nil
-		}
-	}
-
-	s.cmdSeq++
-	cmdID := generateCommandID(now)
-	rec := &nodeCommandRecord{
-		Seq:    s.cmdSeq,
-		ID:     cmdID,
-		NodeID: nodeID,
-		Command: domain.AgentCommand{
-			ID:   cmdID,
-			Type: domain.NodeCommandTypeGeoDataUpdate,
-		},
-		Status:    domain.NodeCommandStatusQueued,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	s.commands[cmdID] = rec
-	s.activeCmdByKey[dedupKey] = cmdID
-
+	rec, _ := s.enqueueNodeCommand(nodeID, domain.AgentCommand{
+		Type: domain.NodeCommandTypeGeoDataUpdate,
+	})
 	return &RemoteGeoUpdateResponse{
 		NodeID:    nodeID,
 		Pending:   true,
@@ -333,51 +321,22 @@ func (s *NodeService) TriggerAgentUpgrade(ctx context.Context, nodeID uint, req 
 		return nil, err
 	}
 
-	dedupKey := commandDedupKey(domain.NodeCommandTypeAgentUpgrade, nodeID, "")
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := s.nowLocked()
-	s.pruneExpiredCommandsLocked(now)
-
-	if activeID, ok := s.activeCmdByKey[dedupKey]; ok {
-		if rec, exists := s.commands[activeID]; exists && isActiveCommandStatus(rec.Status) {
-			return &domain.AgentUpgradeResponse{
-				NodeID:    nodeID,
-				CommandID: rec.ID,
-				Status:    rec.Status,
-				Message:   "已有 Agent 升级任务正在执行，已复用当前任务",
-			}, nil
-		}
+	rec, reused := s.enqueueNodeCommand(nodeID, domain.AgentCommand{
+		Type:           domain.NodeCommandTypeAgentUpgrade,
+		DownloadURL:    downloadURL,
+		ChecksumsURL:   checksumsURL,
+		ExpectedSHA256: expectedSHA,
+		TargetVersion:  targetVersion,
+	})
+	msg := "Agent OTA 升级指令已入队，等待节点心跳拉取"
+	if reused {
+		msg = "已有 Agent 升级任务正在执行，已复用当前任务"
 	}
-
-	s.cmdSeq++
-	cmdID := generateCommandID(now)
-	rec := &nodeCommandRecord{
-		Seq:    s.cmdSeq,
-		ID:     cmdID,
-		NodeID: nodeID,
-		Command: domain.AgentCommand{
-			ID:             cmdID,
-			Type:           domain.NodeCommandTypeAgentUpgrade,
-			DownloadURL:    downloadURL,
-			ChecksumsURL:   checksumsURL,
-			ExpectedSHA256: expectedSHA,
-			TargetVersion:  targetVersion,
-		},
-		Status:    domain.NodeCommandStatusQueued,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	s.commands[cmdID] = rec
-	s.activeCmdByKey[dedupKey] = cmdID
-
 	return &domain.AgentUpgradeResponse{
 		NodeID:    nodeID,
 		CommandID: rec.ID,
 		Status:    rec.Status,
-		Message:   "Agent OTA 升级指令已入队，等待节点心跳拉取",
+		Message:   msg,
 	}, nil
 }
 
@@ -397,15 +356,7 @@ func (s *NodeService) GetNodeOutboundRTT(ctx context.Context, nodeID uint) (*dom
 	now := s.nowLocked()
 	s.pruneExpiredCommandsLocked(now)
 
-	results := make([]domain.OutboundProbeResult, 0)
-	probedAt := ""
-	hasCached := false
-	if cached, ok := s.rttCache[nodeID]; ok && cached != nil {
-		results = cloneProbeResults(cached.Results)
-		probedAt = cached.ProbedAt.UTC().Format(time.RFC3339)
-		hasCached = true
-	}
-
+	results, probedAt, hasCached := s.cachedRTTLocked(nodeID)
 	if activeID, ok := s.activeCmdByKey[dedupKey]; ok {
 		if rec, exists := s.commands[activeID]; exists && isActiveCommandStatus(rec.Status) {
 			return &domain.NodeOutboundRTTResponse{
@@ -521,52 +472,17 @@ func (s *NodeService) TriggerNodeOutboundProbe(ctx context.Context, nodeID uint)
 		}, nil
 	}
 
-	dedupKey := commandDedupKey(domain.NodeCommandTypeProbeRTT, nodeID, "")
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := s.nowLocked()
 	s.pruneExpiredCommandsLocked(now)
 
-	cachedResults := make([]domain.OutboundProbeResult, 0)
-	cachedProbedAt := ""
-	if cached, ok := s.rttCache[nodeID]; ok && cached != nil {
-		cachedResults = cloneProbeResults(cached.Results)
-		cachedProbedAt = cached.ProbedAt.UTC().Format(time.RFC3339)
-	}
-
-	if activeID, ok := s.activeCmdByKey[dedupKey]; ok {
-		if rec, exists := s.commands[activeID]; exists && isActiveCommandStatus(rec.Status) {
-			return &domain.NodeOutboundRTTResponse{
-				NodeID:    nodeID,
-				Cached:    false,
-				Pending:   true,
-				CommandID: rec.ID,
-				Status:    rec.Status,
-				ProbedAt:  cachedProbedAt,
-				Results:   cachedResults,
-			}, nil
-		}
-	}
-
-	s.cmdSeq++
-	cmdID := generateCommandID(now)
-	rec := &nodeCommandRecord{
-		Seq:    s.cmdSeq,
-		ID:     cmdID,
-		NodeID: nodeID,
-		Command: domain.AgentCommand{
-			ID:           cmdID,
-			Type:         domain.NodeCommandTypeProbeRTT,
-			ProbeTargets: targets,
-		},
-		Status:    domain.NodeCommandStatusQueued,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	s.commands[cmdID] = rec
-	s.activeCmdByKey[dedupKey] = cmdID
+	cachedResults, cachedProbedAt, _ := s.cachedRTTLocked(nodeID)
+	rec, _ := s.enqueueNodeCommandLocked(nodeID, domain.AgentCommand{
+		Type:         domain.NodeCommandTypeProbeRTT,
+		ProbeTargets: targets,
+	}, now, nil)
 
 	return &domain.NodeOutboundRTTResponse{
 		NodeID:    nodeID,

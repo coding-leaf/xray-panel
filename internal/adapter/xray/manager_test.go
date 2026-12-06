@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"panel/internal/adapter/xray/proto"
 	"panel/internal/domain"
+	"panel/internal/xrayrpc/proto"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

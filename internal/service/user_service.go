@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -316,6 +317,13 @@ func (s *UserService) needsMasterConfigSync(ctx context.Context, tagSets ...[]st
 
 			inb, err := s.inboundRepo.GetByTag(ctx, tag)
 			if err != nil {
+				if !errors.Is(err, domain.ErrNotFound) {
+					slog.Warn("Failed to resolve inbound locality for master config sync; falling back to sync",
+						slog.String("tag", tag),
+						slog.String("error", err.Error()),
+					)
+					return true
+				}
 				continue
 			}
 			if inb != nil && inb.IsLocal() {

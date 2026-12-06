@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"panel/internal/domain"
@@ -13,12 +16,17 @@ import (
 )
 
 type mockLogReader struct {
+	accessPath string
+	errorPath  string
 	lastFilter domain.LogFilter
 	lastLines  int
 	lastPath   string
 }
 
 func (m *mockLogReader) GetLogPaths() (accessLog, errorLog string) {
+	if m.accessPath != "" || m.errorPath != "" {
+		return m.accessPath, m.errorPath
+	}
 	return "/var/log/xray/access.log", "/var/log/xray/error.log"
 }
 
@@ -114,4 +122,47 @@ func TestLogHandler_GetLogs_FilterParams(t *testing.T) {
 			t.Errorf("expected level ERROR, got %s", reader.lastFilter.Level)
 		}
 	})
+}
+
+func TestLogHandler_ClearLogs_And_ErrorCodes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	logPath := filepath.Join(dir, "access.log")
+	if err := os.WriteFile(logPath, []byte("line1\n"), 0o600); err != nil {
+		t.Fatalf("seed log file: %v", err)
+	}
+
+	reader := &mockLogReader{accessPath: logPath, errorPath: filepath.Join(dir, "error.log")}
+	logSvc := service.NewLogService(reader).WithConfigPath(cfgPath)
+	handler := NewLogHandler(logSvc)
+
+	// ClearLogs returns {"message": "logs cleared"} (converged, no {"success": true})
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/logs/clear?type=access", nil)
+	handler.ClearLogs(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", w.Code, w.Body.String())
+	}
+	var body map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if body["message"] != "logs cleared" {
+		t.Fatalf("expected message='logs cleared', got %+v", body)
+	}
+	if _, hasSuccess := body["success"]; hasSuccess {
+		t.Fatalf("expected legacy 'success' field removed, got %+v", body)
+	}
+
+	// Remote node without nodeSvc returns 500 with INTERNAL_ERROR code
+	w500 := httptest.NewRecorder()
+	c500, _ := gin.CreateTestContext(w500)
+	c500.Request = httptest.NewRequest(http.MethodGet, "/api/logs?nodeId=1", nil)
+	handler.GetLogs(c500)
+	if w500.Code != http.StatusInternalServerError || !strings.Contains(w500.Body.String(), `"code":"INTERNAL_ERROR"`) {
+		t.Fatalf("expected 500 INTERNAL_ERROR, got %d (%s)", w500.Code, w500.Body.String())
+	}
 }

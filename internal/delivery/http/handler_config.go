@@ -1,43 +1,16 @@
 package http
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"panel/internal/domain"
 	"panel/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
-
-func parseOptionalNodeID(c *gin.Context) (uint, bool) {
-	nodeIDStr := strings.TrimSpace(c.Query("nodeId"))
-	if nodeIDStr == "" || nodeIDStr == "0" {
-		return 0, true
-	}
-	id, err := strconv.ParseUint(nodeIDStr, 10, 64)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid nodeId"})
-		return 0, false
-	}
-	return uint(id), true
-}
-
-func writePerNodeConfigError(c *gin.Context, err error) {
-	if errors.Is(err, domain.ErrNotFound) {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		return
-	}
-	if errors.Is(err, domain.ErrInvalidInput) || errors.Is(err, domain.ErrInvalidConfig) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	writeInternalError(c, "node config operation failed", err)
-}
 
 type ConfigHandler struct {
 	configSvc *service.ConfigService
@@ -60,7 +33,7 @@ func (h *ConfigHandler) GetRaw(c *gin.Context) {
 	if nodeID > 0 {
 		raw, err := h.configSvc.GetNodeCompiledConfigRaw(c.Request.Context(), nodeID)
 		if err != nil {
-			writePerNodeConfigError(c, err)
+			writeDomainError(c, err, "failed to get node raw config")
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"raw": string(raw), "readOnly": true})
@@ -78,12 +51,16 @@ func (h *ConfigHandler) GetRaw(c *gin.Context) {
 func (h *ConfigHandler) ValidateRaw(c *gin.Context) {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "read request body failed"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "read request body failed")
 		return
 	}
 
 	if err := h.configSvc.ValidateRawConfig(c.Request.Context(), body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "valid": false})
+		c.JSON(http.StatusBadRequest, gin.H{
+			"valid": false,
+			"error": err.Error(),
+			"code":  ErrCodeInvalidInput,
+		})
 		return
 	}
 
@@ -93,12 +70,12 @@ func (h *ConfigHandler) ValidateRaw(c *gin.Context) {
 func (h *ConfigHandler) SaveAndApply(c *gin.Context) {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "read request body failed"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "read request body failed")
 		return
 	}
 
 	if err := h.configSvc.SaveAndApplyRawConfig(c.Request.Context(), body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDomainError(c, err, "failed to save and apply config")
 		return
 	}
 
@@ -128,23 +105,17 @@ func (h *ConfigHandler) ListSnapshots(c *gin.Context) {
 }
 
 func (h *ConfigHandler) RollbackSnapshot(c *gin.Context) {
-	idStr := c.Param("id")
-	var id uint
-	if _, err := fmt.Sscanf(idStr, "%d", &id); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid snapshot id"})
+	id, ok := parsePositiveUintID(c, "id", "snapshot id")
+	if !ok {
 		return
 	}
 
 	if err := h.configSvc.RollbackSnapshot(c.Request.Context(), id); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "snapshot not found"})
-			return
-		}
-		writeInternalError(c, "failed to rollback config snapshot", err)
+		writeDomainError(c, err, "failed to rollback config snapshot")
 		return
 	}
 
-	h.auditSvc.RecordFromGin(c, domain.ActionConfigRollback, idStr, fmt.Sprintf("回滚配置快照 ID: %d", id), "SUCCESS")
+	h.auditSvc.RecordFromGin(c, domain.ActionConfigRollback, strconv.FormatUint(uint64(id), 10), fmt.Sprintf("回滚配置快照 ID: %d", id), "SUCCESS")
 
 	c.JSON(http.StatusOK, gin.H{"message": "配置已成功回滚至历史快照并重新应用"})
 }

@@ -100,20 +100,14 @@
 
           <FormField label="期望调度状态 (Desired State)" :hint="selectedStateDescription">
             <template #default="{ id, describedBy }">
-              <select
+              <Select
                 :id="id"
                 :aria-describedby="describedBy"
-                v-model="form.desiredState"
-                class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono text-xs focus:outline-none focus:ring-1 focus:ring-ring"
-              >
-                <option
-                  v-for="opt in NODE_DESIRED_STATE_OPTIONS"
-                  :key="opt.value"
-                  :value="opt.value"
-                >
-                  {{ opt.label }}
-                </option>
-              </select>
+                :model-value="form.desiredState"
+                :options="NODE_DESIRED_STATE_OPTIONS"
+                class="font-mono"
+                @update:model-value="form.desiredState = String($event) as any"
+              />
             </template>
           </FormField>
 
@@ -182,20 +176,14 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <FormField label="计费口径 (Count Mode)" :hint="selectedCountModeDescription">
               <template #default="{ id, describedBy }">
-                <select
+                <Select
                   :id="id"
                   :aria-describedby="describedBy"
-                  v-model="form.trafficCountMode"
-                  class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono text-xs focus:outline-none focus:ring-1 focus:ring-ring"
-                >
-                  <option
-                    v-for="opt in NODE_TRAFFIC_COUNT_MODE_OPTIONS"
-                    :key="opt.value"
-                    :value="opt.value"
-                  >
-                    {{ opt.label }}
-                  </option>
-                </select>
+                  :model-value="form.trafficCountMode"
+                  :options="NODE_TRAFFIC_COUNT_MODE_OPTIONS"
+                  class="font-mono"
+                  @update:model-value="form.trafficCountMode = String($event) as any"
+                />
               </template>
             </FormField>
 
@@ -291,9 +279,11 @@ import Drawer from '../../../components/ui/Drawer.vue'
 import SectionCard from '../../../components/ui/SectionCard.vue'
 import FormField from '../../../components/ui/FormField.vue'
 import Input from '../../../components/ui/Input.vue'
+import Select from '../../../components/ui/Select.vue'
 import Button from '../../../components/ui/Button.vue'
 import Badge from '../../../components/ui/Badge.vue'
 import { createNode, updateNode, type CreateNodeResult, type NodeItem } from '../../../api/nodes'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import {
   NODE_DESIRED_STATE_OPTIONS,
@@ -458,8 +448,8 @@ const submitForm = async () => {
       emit('update:modelValue', false)
       emit('created', created)
     }
-  } catch (err: any) {
-    toast.error('保存失败：' + (err?.message || err))
+  } catch (err) {
+    toast.error('保存失败：' + getErrorMessage(err))
   } finally {
     saving.value = false
   }

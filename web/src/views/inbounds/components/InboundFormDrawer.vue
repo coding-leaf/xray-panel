@@ -92,9 +92,15 @@ import InboundProtocolFields from './InboundProtocolFields.vue'
 import InboundFallbackSniffing from './InboundFallbackSniffing.vue'
 import InboundSubRoutesEditor from './InboundSubRoutesEditor.vue'
 import InboundUserBindCard from './InboundUserBindCard.vue'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
-import api from '../../../api'
-import type { NodeItem } from '../../../api/nodes'
+import {
+  createInbound,
+  generateRealityKeypair,
+  updateInbound,
+  updateUser,
+  type NodeItem,
+} from '../../../api'
 import {
   type InboundItem,
   type InboundFormData,
@@ -123,7 +129,7 @@ const form = ref<InboundFormData>(getDefaultInboundFormData([]))
 
 const generateRealityKey = async () => {
   try {
-    const pair: any = await api.get('/inbounds/reality-keypair')
+    const pair = await generateRealityKeypair()
     form.value.realityPrivateKey = pair.privateKey
     form.value.realityPublicKey = pair.publicKey
     if (!form.value.realityShortIds) {
@@ -131,6 +137,7 @@ const generateRealityKey = async () => {
     }
   } catch (err) {
     console.error(err)
+    toast.error('生成 REALITY 密钥对失败：' + getErrorMessage(err))
   }
 }
 
@@ -182,9 +189,9 @@ const saveInbound = async () => {
     const payload = buildInboundPayload(form.value, props.usersList)
 
     if (props.isEditing) {
-      await api.put(`/inbounds/${form.value.id}`, payload)
+      await updateInbound(form.value.id, payload)
     } else {
-      await api.post('/inbounds', payload)
+      await createInbound(payload)
     }
 
     // 同步更新用户的 InboundTags 关系（仅对外公开订阅的入站允许自动授权用户）
@@ -201,14 +208,14 @@ const saveInbound = async () => {
         const has = currentTags.includes(form.value.tag)
         if (shouldHave && !has) {
           currentTags.push(form.value.tag)
-          await api.put(`/users/${u.id}`, {
+          await updateUser(u.id, {
             ...u,
             inboundTags: currentTags.join(','),
             inboundTag: currentTags[0],
           })
         } else if (!shouldHave && has) {
           const nextTags = currentTags.filter((t: string) => t !== form.value.tag)
-          await api.put(`/users/${u.id}`, {
+          await updateUser(u.id, {
             ...u,
             inboundTags: nextTags.join(','),
             inboundTag: nextTags[0] || '',
@@ -219,8 +226,8 @@ const saveInbound = async () => {
 
     emit('update:modelValue', false)
     emit('saved')
-  } catch (err: any) {
-    toast.error('保存失败：' + err)
+  } catch (err) {
+    toast.error('保存失败：' + getErrorMessage(err))
   } finally {
     saving.value = false
   }

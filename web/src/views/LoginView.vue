@@ -216,7 +216,8 @@ import {
   AlertCircle,
 } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
-import api from '../api'
+import { login } from '../api/auth'
+import { getErrorMessage, isApiError } from '../utils/error'
 import { isMockMode } from '../mock/env'
 
 const router = useRouter()
@@ -248,7 +249,7 @@ const handleLogin = async () => {
   loading.value = true
   errorMsg.value = ''
   try {
-    const res: any = await api.post('/auth/login', {
+    const res = await login({
       username: username.value,
       password: password.value,
       passcode: passcode.value,
@@ -256,9 +257,14 @@ const handleLogin = async () => {
     localStorage.setItem('token', res.token)
     localStorage.setItem('username', res.username)
     router.push('/')
-  } catch (err: any) {
-    errorMsg.value = typeof err === 'string' ? err : '登录失败，请检查账号密码'
-    if (errorMsg.value.includes('2fa') || errorMsg.value.includes('passcode')) {
+  } catch (err) {
+    errorMsg.value = getErrorMessage(err, '登录失败，请检查账号密码')
+    const lower = errorMsg.value.toLowerCase()
+    if (
+      (isApiError(err) && Boolean((err.data as Record<string, unknown> | undefined)?.require2fa)) ||
+      lower.includes('2fa') ||
+      lower.includes('passcode')
+    ) {
       require2FA.value = true
     }
   } finally {

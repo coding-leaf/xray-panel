@@ -1,6 +1,23 @@
 <template>
+  <Badge
+    v-if="compact"
+    :variant="
+      syncStatus === 'error' ? 'destructive' : syncStatus === 'synced' ? 'success' : 'warning'
+    "
+    class="text-[10px] shrink-0"
+    :title="
+      syncStatus === 'error'
+        ? node.lastSyncError || '配置同步失败'
+        : syncStatus === 'synced'
+          ? `配置已同步生效：${node.lastConfigHash || node.expectedConfigHash || '-'}`
+          : `配置待同步 · 期望 ${node.expectedConfigHash || '-'} / 当前 ${node.lastConfigHash || '-'}`
+    "
+  >
+    {{ syncStatus === 'error' ? '同步失败' : syncStatus === 'synced' ? '已同步' : '待同步' }}
+  </Badge>
+
   <div
-    v-if="syncStatus === 'error'"
+    v-else-if="syncStatus === 'error'"
     :class="
       mobile
         ? 'p-2 rounded bg-rose-500/10 border border-rose-500/20 text-rose-300 font-mono text-[10px] space-y-1'
@@ -102,9 +119,11 @@ withDefaults(
     node: NodeItem
     syncStatus: NodeSyncStatus
     mobile?: boolean
+    compact?: boolean
   }>(),
   {
     mobile: false,
+    compact: false,
   }
 )
 </script>

@@ -160,7 +160,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, watch } from 'vue'
+import { computed, onMounted, watch, type Component } from 'vue'
 import {
   Activity,
   ArrowUpRight,
@@ -182,6 +182,7 @@ import {
   loadRoutingView,
   prefetchWorkbenchTab,
 } from '../router/prefetch'
+import { createAsyncComponent } from '../utils/asyncComponent'
 import type { WorkbenchTabKey } from './nodes/types'
 import WorkbenchHeader from './nodes/components/WorkbenchHeader.vue'
 import WorkbenchMasterOverview from './nodes/components/WorkbenchMasterOverview.vue'
@@ -198,17 +199,17 @@ const workbenchTabs: Array<{ key: WorkbenchTabKey; label: string; icon: any }> =
   { key: 'logs', label: '运行日志', icon: ScrollText },
 ]
 
-const TAB_COMPONENTS: Partial<Record<WorkbenchTabKey, ReturnType<typeof defineAsyncComponent>>> = {
-  inbounds: defineAsyncComponent(loadInboundsView as any),
-  outbounds: defineAsyncComponent(loadOutboundsView as any),
-  routing: defineAsyncComponent(loadRoutingView as any),
-  dns: defineAsyncComponent(loadDNSView as any),
-  config: defineAsyncComponent(loadConfigView as any),
-  logs: defineAsyncComponent(loadLogsView as any),
+const TAB_COMPONENTS: Partial<Record<WorkbenchTabKey, Component>> = {
+  inbounds: createAsyncComponent(loadInboundsView as any),
+  outbounds: createAsyncComponent(loadOutboundsView as any),
+  routing: createAsyncComponent(loadRoutingView as any),
+  dns: createAsyncComponent(loadDNSView as any),
+  config: createAsyncComponent(loadConfigView as any),
+  logs: createAsyncComponent(loadLogsView as any),
 }
-const NodeFormDrawer = defineAsyncComponent(() => import('./nodes/components/NodeFormDrawer.vue'))
-const NodeTokenModal = defineAsyncComponent(() => import('./nodes/components/NodeTokenModal.vue'))
-const NodeDeleteModal = defineAsyncComponent(() => import('./nodes/components/NodeDeleteModal.vue'))
+const NodeFormDrawer = createAsyncComponent(() => import('./nodes/components/NodeFormDrawer.vue'))
+const NodeTokenModal = createAsyncComponent(() => import('./nodes/components/NodeTokenModal.vue'))
+const NodeDeleteModal = createAsyncComponent(() => import('./nodes/components/NodeDeleteModal.vue'))
 
 const {
   router,

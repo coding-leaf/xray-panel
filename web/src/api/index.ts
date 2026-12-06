@@ -1,5 +1,8 @@
 import axios from 'axios'
 import { isMockMode } from '../mock/env'
+import { ApiError, isApiError, type ApiErrorOptions } from '../utils/error'
+
+export { ApiError, isApiError, type ApiErrorOptions }
 
 let mockModulePromise: Promise<typeof import('../mock')> | null = null
 
@@ -21,6 +24,24 @@ const getResponseCache = new Map<string, CacheEntry>()
 const inflightGets = new Map<string, Promise<unknown>>()
 let cacheEpoch = 0
 
+const READ_ONLY_POST_PATHS = new Set([
+  '/config/validate',
+  '/settings/test-telegram',
+  '/portal/claim',
+  '/backup/verify',
+  '/inbounds/reality-status/check',
+])
+
+const normalizeApiPath = (url: string): string => url.split('?')[0].replace(/\/+$/, '') || '/'
+
+const shouldInvalidateCacheOnPost = (url: string, config?: any): boolean => {
+  if (config?.invalidateCache === false) return false
+  const pathOnly = normalizeApiPath(url)
+  if (READ_ONLY_POST_PATHS.has(pathOnly)) return false
+  if (/^\/admin\/nodes\/\d+\/probe-rtt$/.test(pathOnly)) return false
+  return true
+}
+
 const cloneCachedValue = <T>(val: T): T => {
   if (val === null || val === undefined || typeof val !== 'object') {
     return val
@@ -40,7 +61,7 @@ const cloneCachedValue = <T>(val: T): T => {
 }
 
 const resolveGetCacheTTL = (url: string): number => {
-  const pathOnly = url.split('?')[0].replace(/\/+$/, '') || '/'
+  const pathOnly = normalizeApiPath(url)
   // Never cache real-time polling, logs, progress, commands, or sensitive one-time flows
   if (
     pathOnly === '/users/speeds' ||
@@ -74,7 +95,6 @@ const resolveGetCacheTTL = (url: string): number => {
   if (pathOnly === '/settings' || pathOnly === '/backup/status') return 20_000
   if (
     pathOnly === '/inbounds/reality-status' ||
-    pathOnly === '/v1/inbounds/reality-status' ||
     pathOnly === '/geodata/status' ||
     pathOnly === '/auth/info'
   ) {
@@ -83,22 +103,27 @@ const resolveGetCacheTTL = (url: string): number => {
   return 0
 }
 
+const appendQueryParams = (url: string, params?: Record<string, unknown>): string => {
+  if (!params || typeof params !== 'object') {
+    return url
+  }
+  const entries = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null)
+    .sort(([a], [b]) => a.localeCompare(b))
+  if (entries.length === 0) {
+    return url
+  }
+  const qs = entries
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+    .join('&')
+  return url.includes('?') ? `${url}&${qs}` : `${url}?${qs}`
+}
+
 const buildCacheKey = (url: string, config?: any): string | null => {
   if (config?.force === true || config?.cache === false || config?.signal) {
     return null
   }
-  if (config?.params && typeof config.params === 'object') {
-    const entries = Object.entries(config.params)
-      .filter(([, v]) => v !== undefined && v !== null)
-      .sort(([a], [b]) => a.localeCompare(b))
-    if (entries.length > 0) {
-      const qs = entries
-        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
-        .join('&')
-      return url.includes('?') ? `${url}&${qs}` : `${url}?${qs}`
-    }
-  }
-  return url
+  return appendQueryParams(url, config?.params)
 }
 
 const writeCacheEntry = (key: string, data: unknown, ttlMs: number) => {
@@ -128,6 +153,27 @@ const invalidateCache = (prefix?: string) => {
   }
 }
 
+const defaultErrorCodeByStatus = (status: number): string => {
+  switch (status) {
+    case 400:
+      return 'INVALID_INPUT'
+    case 401:
+      return 'UNAUTHORIZED'
+    case 403:
+      return 'FORBIDDEN'
+    case 404:
+      return 'NOT_FOUND'
+    case 409:
+      return 'CONFLICT'
+    case 429:
+      return 'RATE_LIMITED'
+    case 503:
+      return 'SERVICE_UNAVAILABLE'
+    default:
+      return 'INTERNAL_ERROR'
+  }
+}
+
 const instance = axios.create({
   baseURL: '/api',
   timeout: 30000,
@@ -144,26 +190,82 @@ instance.interceptors.request.use((config) => {
 instance.interceptors.response.use(
   (response) => ((response.config as any)?.returnFullResponse ? response : response.data),
   async (error) => {
-    if (error.response && error.response.status === 401) {
+    if (isApiError(error)) {
+      return Promise.reject(error)
+    }
+
+    const status = Number(error?.response?.status) || 0
+    if (status === 401) {
       invalidateCache()
       localStorage.removeItem('token')
       if (window.location.pathname !== '/login' && window.location.pathname !== '/portal') {
         window.location.href = '/login'
       }
     }
-    const rawData = error.response?.data
+
+    const rawData = error?.response?.data
+    let parsedData: unknown = rawData
+    let message = ''
+    let code = ''
+
     if (typeof Blob !== 'undefined' && rawData instanceof Blob) {
       try {
         const text = await rawData.text()
         const parsed = JSON.parse(text)
-        if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
-          return Promise.reject(parsed.error)
+        if (parsed && typeof parsed === 'object') {
+          parsedData = parsed
+          if (typeof parsed.error === 'string' && parsed.error.trim()) {
+            message = parsed.error.trim()
+          } else if (typeof parsed.message === 'string' && parsed.message.trim()) {
+            message = parsed.message.trim()
+          }
+          if (typeof parsed.code === 'string' && parsed.code.trim()) {
+            code = parsed.code.trim()
+          }
         }
       } catch {
-        // Fallback to default axios error handling when blob is not JSON
+        // Fallback when blob body is not JSON
+      }
+    } else if (rawData && typeof rawData === 'object') {
+      const record = rawData as Record<string, unknown>
+      if (typeof record.error === 'string' && record.error.trim()) {
+        message = record.error.trim()
+      } else if (typeof record.message === 'string' && record.message.trim()) {
+        message = record.message.trim()
+      }
+      if (typeof record.code === 'string' && record.code.trim()) {
+        code = record.code.trim()
+      }
+    } else if (typeof rawData === 'string' && rawData.trim()) {
+      message = rawData.trim()
+    }
+
+    if (!error?.response) {
+      const errCode = String(error?.code || '')
+      const rawMsg = String(error?.message || '')
+      if (errCode === 'ECONNABORTED' || rawMsg.toLowerCase().includes('timeout')) {
+        message = message || '请求超时，请检查网络连接后重试'
+        code = code || 'TIMEOUT'
+      } else if (errCode === 'ERR_CANCELED') {
+        message = message || '请求已取消'
+        code = code || 'CANCELED'
+      } else {
+        message = message || '网络连接失败，请检查服务是否正常'
+        code = code || 'NETWORK_ERROR'
       }
     }
-    return Promise.reject(rawData?.error || error.message)
+
+    if (!message) {
+      message =
+        typeof error?.message === 'string' && error.message.trim()
+          ? error.message.trim()
+          : '请求失败'
+    }
+    if (!code) {
+      code = defaultErrorCodeByStatus(status)
+    }
+
+    return Promise.reject(new ApiError(message, { status, code, data: parsedData }))
   }
 )
 
@@ -197,7 +299,7 @@ const api = {
     const exec = async (): Promise<unknown> => {
       if (isMockMode()) {
         const handleMockRequest = await getMockHandler()
-        return handleMockRequest(url, 'GET')
+        return handleMockRequest(appendQueryParams(url, config?.params), 'GET')
       }
       return instance.get(url, config)
     }
@@ -222,7 +324,7 @@ const api = {
   getBlob: async (url: string, config?: any): Promise<BlobDownloadResponse> => {
     if (isMockMode()) {
       const handleMockRequest = await getMockHandler()
-      const res = await handleMockRequest(url, 'GET')
+      const res = await handleMockRequest(appendQueryParams(url, config?.params), 'GET')
       if (typeof Blob !== 'undefined' && res instanceof Blob) {
         return { blob: res }
       }
@@ -247,18 +349,20 @@ const api = {
     try {
       if (isMockMode()) {
         const handleMockRequest = await getMockHandler()
-        return (await handleMockRequest(url, 'POST', data)) as T
+        return (await handleMockRequest(appendQueryParams(url, config?.params), 'POST', data)) as T
       }
       return (await instance.post(url, data, config)) as T
     } finally {
-      invalidateCache()
+      if (shouldInvalidateCacheOnPost(url, config)) {
+        invalidateCache()
+      }
     }
   },
   put: async <T = any>(url: string, data?: any, config?: any): Promise<T> => {
     try {
       if (isMockMode()) {
         const handleMockRequest = await getMockHandler()
-        return (await handleMockRequest(url, 'PUT', data)) as T
+        return (await handleMockRequest(appendQueryParams(url, config?.params), 'PUT', data)) as T
       }
       return (await instance.put(url, data, config)) as T
     } finally {
@@ -269,7 +373,7 @@ const api = {
     try {
       if (isMockMode()) {
         const handleMockRequest = await getMockHandler()
-        return (await handleMockRequest(url, 'DELETE')) as T
+        return (await handleMockRequest(appendQueryParams(url, config?.params), 'DELETE')) as T
       }
       return (await instance.delete(url, config)) as T
     } finally {
@@ -278,8 +382,19 @@ const api = {
   },
 }
 
-export * from './reality'
+export * from './types'
+export * from './auth'
+export * from './dashboard'
 export * from './users'
+export * from './inbounds'
+export * from './reality'
+export * from './outbounds'
+export * from './routing'
+export * from './dns'
+export * from './config'
+export * from './logs'
+export * from './settings'
+export * from './geodata'
 export * from './nodes'
 export * from './backup'
 export default api

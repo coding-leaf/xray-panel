@@ -11,7 +11,7 @@ covers:
   - internal/pkg/crypto/**
 watch:
   - internal/adapter/xray/compiler.go
-  - internal/adapter/xray/protocol_adapter.go
+  - internal/xrayrpc/protocol_adapter.go
   - internal/adapter/xray/manager.go
   - internal/service/config_raw_sync.go
   - internal/service/node_relay.go
@@ -31,6 +31,7 @@ ignore:
 ## 1. Xray-core 外部内核与编译器隐形坑洞
 
 - **VLESS 逐客户端编译（严禁输出顶层 `settings.flow`）**：Xray-core `VLessInboundConfig.Build()` 会把顶层 `inbounds[].settings.flow` 回填给所有省略 `flow`（`""`）的 `clients[]`，导致 `none` 用户失效。因此 `VLESSAdapter.DecorateSettings` 必须无条件 `delete(settingsMap, "flow")`（DB `Inbound.SettingsJSON` 保留默认值）；全链路（编译 = gRPC = 订阅 = 前端）统一优先级：**传输门禁 `TCP + (TLS|REALITY)` > `user.Flow`（`"none"`→`""`）> 入站默认（空→`"xtls-rprx-vision"`）**。
+- **`internal/xrayrpc` 单一协议与流解析源**：`internal/adapter/xray` 与 `internal/protocol` 直接复用 `internal/xrayrpc`（`ProtocolAdapter`、`StreamSettingsDTO`/`StreamAccessor`、`xrayrpc/proto`），严禁在 `adapter/xray` 或 `protocol` 内复制协议适配器、proto 别名或 `StreamSettings` 解码结构。
 - **启动反向同步无损契约（`main.go` `SyncFromFile → RecompileAndApply`）**：`syncFromRawJSONLocked` 遇到已存 DB 的入站且 `rawFlow == ""` 时，**严禁**按客户端是否有 flow 反向覆写 DB 入站默认策略；同时必须合并保留编译期剥离的面板客户端字段（`tlsSettings.fingerprint` 及 `privateKey` 未轮换时的 `realitySettings.{publicKey,fingerprint,spiderX}`）。
 - **Xray 26+ Schema 迁移与废弃字段**：
   - `freedom` 出站策略必须经 `normalizeFreedomDomainStrategy` 归一化至 `streamSettings.sockopt.domainStrategy`，同时删除 `settings.domainStrategy` 与顶层 `targetStrategy`（仅作用于 `freedom`，不影响代理出站与默认极简 `direct`）；

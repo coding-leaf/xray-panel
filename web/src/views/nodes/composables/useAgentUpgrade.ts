@@ -1,6 +1,7 @@
 import { getCurrentInstance, onUnmounted, ref, type Ref } from 'vue'
 import { triggerAgentUpgrade, type AgentUpgradePayload, type NodeItem } from '../../../api/nodes'
 import { useNodeCommandPoll } from '../../../composables/useNodeCommandPoll'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import type { AgentUpgradeViewState } from '../types'
 
@@ -148,9 +149,9 @@ export function useAgentUpgrade(
           toast.error('远端 Agent 升级失败：' + errMsg)
           void refreshNodesNow()
         },
-        onError: (err: any, commandId) => {
+        onError: (err, commandId) => {
           upgrading.value = false
-          const errMsg = String(err?.message || err || '查询升级状态失败')
+          const errMsg = getErrorMessage(err, '查询升级状态失败')
           upgradeState.value = {
             nodeId: targetNodeId,
             commandId,
@@ -160,10 +161,10 @@ export function useAgentUpgrade(
           toast.error('远端 Agent 升级失败：' + errMsg)
         },
       })
-    } catch (err: any) {
+    } catch (err) {
       if (upgradePoll.isStale(reqSeq, targetNodeId)) return
       upgrading.value = false
-      const errMsg = String(err?.message || err || '请求失败')
+      const errMsg = getErrorMessage(err, '请求失败')
       upgradeState.value = {
         nodeId: targetNodeId,
         commandId: '',

@@ -11,27 +11,17 @@ import (
 )
 
 type GormTrafficLogRepository struct {
-	db     *gorm.DB
-	readDB *gorm.DB
+	readWriteDB
 }
 
 func NewGormTrafficLogRepository(db *gorm.DB) *GormTrafficLogRepository {
-	return &GormTrafficLogRepository{db: db, readDB: db}
+	return &GormTrafficLogRepository{readWriteDB: newReadWriteDB(db)}
 }
 
 // WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
 func (r *GormTrafficLogRepository) WithReadDB(readDB *gorm.DB) *GormTrafficLogRepository {
-	if readDB != nil {
-		r.readDB = readDB
-	}
+	r.setReadDB(readDB)
 	return r
-}
-
-func (r *GormTrafficLogRepository) reader() *gorm.DB {
-	if r.readDB != nil {
-		return r.readDB
-	}
-	return r.db
 }
 
 func trafficLogOnConflictClause() clause.OnConflict {

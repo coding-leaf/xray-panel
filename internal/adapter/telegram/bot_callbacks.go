@@ -3,6 +3,8 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"html"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -30,13 +32,17 @@ func (h *BotHandler) handleCallbackQuery(ctx context.Context, cb *tgbotapi.Callb
 	if adminChatID == 0 {
 		alertMsg := fmt.Sprintf("⚠️ 面板尚未绑定管理员 Chat ID。\n您的 Telegram ID: %d", cb.From.ID)
 		cfg := tgbotapi.NewCallbackWithAlert(cb.ID, alertMsg)
-		_, _ = bot.Request(cfg)
+		if _, err := bot.Request(cfg); err != nil {
+			slog.Warn("Failed to send unbound admin callback alert", slog.String("error", err.Error()))
+		}
 		return
 	}
 
 	if cb.From.ID != adminChatID {
 		cfg := tgbotapi.NewCallbackWithAlert(cb.ID, "⛔ 无权操作")
-		_, _ = bot.Request(cfg)
+		if _, err := bot.Request(cfg); err != nil {
+			slog.Warn("Failed to send unauthorized callback alert", slog.String("error", err.Error()))
+		}
 		return
 	}
 
@@ -44,7 +50,9 @@ func (h *BotHandler) handleCallbackQuery(ctx context.Context, cb *tgbotapi.Callb
 	if !h.actionMu.TryLock() {
 		cfg := tgbotapi.NewCallback(cb.ID, "⚠️ 操作正在执行中，请勿重复点击")
 		cfg.ShowAlert = false
-		_, _ = bot.Request(cfg)
+		if _, err := bot.Request(cfg); err != nil {
+			slog.Warn("Failed to send duplicate-click callback response", slog.String("error", err.Error()))
+		}
 		return
 	}
 	defer h.actionMu.Unlock()
@@ -57,7 +65,9 @@ func (h *BotHandler) handleCallbackQuery(ctx context.Context, cb *tgbotapi.Callb
 		answered = true
 		cfg := tgbotapi.NewCallback(cb.ID, text)
 		cfg.ShowAlert = showAlert
-		_, _ = bot.Request(cfg)
+		if _, err := bot.Request(cfg); err != nil {
+			slog.Warn("Failed to answer telegram callback query", slog.String("error", err.Error()))
+		}
 	}
 	defer func() {
 		if !answered {
@@ -81,41 +91,25 @@ func (h *BotHandler) handleCallbackQuery(ctx context.Context, cb *tgbotapi.Callb
 	case "status":
 		switch action {
 		case "refresh":
-			var metrics *domain.SystemMetrics
-			if h.monitor != nil {
-				metrics, _ = h.monitor.GetSystemMetrics(ctx)
-			}
-			var svcStatus domain.ServiceStatus
-			var xrayVer string
-			if h.xrayManager != nil {
-				svcStatus, _ = h.xrayManager.GetServiceStatus(ctx)
-				xrayVer, _ = h.xrayManager.GetVersion(ctx)
-			}
-			text, keyboard := RenderStatusCard(metrics, svcStatus, xrayVer, time.Now())
+			text, keyboard := h.renderCurrentStatusCard(ctx)
 			h.editMessage(chatID, msgID, text, &keyboard)
 			answer("✅ 状态指标已刷新", false)
 
 		case "restart":
 			answer("⏳ 正在重启 Xray 服务...", false)
 			if h.xrayManager != nil {
-				_ = h.xrayManager.RestartService(ctx)
+				if err := h.xrayManager.RestartService(ctx); err != nil {
+					slog.Warn("Failed to restart Xray service from telegram callback", slog.String("error", err.Error()))
+					h.reply(chatID, "❌ 重启 Xray 服务失败: "+html.EscapeString(err.Error()))
+					return
+				}
 			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(1 * time.Second):
 			}
-			var metrics *domain.SystemMetrics
-			if h.monitor != nil {
-				metrics, _ = h.monitor.GetSystemMetrics(ctx)
-			}
-			var svcStatus domain.ServiceStatus
-			var xrayVer string
-			if h.xrayManager != nil {
-				svcStatus, _ = h.xrayManager.GetServiceStatus(ctx)
-				xrayVer, _ = h.xrayManager.GetVersion(ctx)
-			}
-			text, keyboard := RenderStatusCard(metrics, svcStatus, xrayVer, time.Now())
+			text, keyboard := h.renderCurrentStatusCard(ctx)
 			h.editMessage(chatID, msgID, text, &keyboard)
 
 		default:
@@ -189,6 +183,20 @@ func (h *BotHandler) handleCallbackQuery(ctx context.Context, cb *tgbotapi.Callb
 	default:
 		answer("❓ 未知领域指令", true)
 	}
+}
+
+func (h *BotHandler) renderCurrentStatusCard(ctx context.Context) (string, tgbotapi.InlineKeyboardMarkup) {
+	var metrics *domain.SystemMetrics
+	if h.monitor != nil {
+		metrics, _ = h.monitor.GetSystemMetrics(ctx)
+	}
+	var svcStatus domain.ServiceStatus
+	var xrayVer string
+	if h.xrayManager != nil {
+		svcStatus, _ = h.xrayManager.GetServiceStatus(ctx)
+		xrayVer, _ = h.xrayManager.GetVersion(ctx)
+	}
+	return RenderStatusCard(metrics, svcStatus, xrayVer, time.Now())
 }
 
 // ParseCallbackData 解析 Telegram 内联按钮的回调数据

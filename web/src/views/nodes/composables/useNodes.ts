@@ -1,13 +1,15 @@
 import { ref, computed } from 'vue'
 import {
+  isApiError,
   resetNodeTraffic,
   rotateNodeToken,
   updateNode,
   type NodeDesiredState,
   type NodeItem,
   type RotateTokenResult,
-} from '../../../api/nodes'
+} from '../../../api'
 import { useActiveNode } from '../../../composables/useActiveNode'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { confirmDialog } from '../../../utils/confirm'
 import { formatDateTime } from '../../../utils/format'
@@ -134,7 +136,10 @@ export function formatLastSeen(lastSeenAt: string | null): string {
 }
 
 export function isBoundInboundsError(err: unknown): boolean {
-  const msg = String(err || '').toLowerCase()
+  if (isApiError(err) && (err.status === 409 || err.code === 'CONFLICT')) {
+    return true
+  }
+  const msg = getErrorMessage(err, '').toLowerCase()
   return (
     msg.includes('bound inbound') ||
     msg.includes('still has') ||
@@ -210,9 +215,9 @@ export function useNodes() {
   const fetchNodes = async (silent = false) => {
     try {
       await loadNodes(true, { silent, rethrow: !silent })
-    } catch (err: any) {
+    } catch (err) {
       if (!silent) {
-        toast.error('加载节点列表失败：' + (err?.message || err))
+        toast.error('加载节点列表失败：' + getErrorMessage(err))
       }
     }
   }
@@ -234,8 +239,8 @@ export function useNodes() {
       toast.success(nextEnabled ? `已启用节点「${node.name}」` : `已停用节点「${node.name}」`)
       await refreshNodesNow()
       return true
-    } catch (err: any) {
-      toast.error('状态切换失败：' + (err?.message || err))
+    } catch (err) {
+      toast.error('状态切换失败：' + getErrorMessage(err))
       return false
     }
   }
@@ -254,8 +259,8 @@ export function useNodes() {
       toast.success(`节点「${node.name}」已切换为 ${labelMap[desiredState]}`)
       await refreshNodesNow()
       return true
-    } catch (err: any) {
-      toast.error('调度状态更新失败：' + (err?.message || err))
+    } catch (err) {
+      toast.error('调度状态更新失败：' + getErrorMessage(err))
       return false
     }
   }
@@ -275,8 +280,8 @@ export function useNodes() {
       toast.success(`节点「${node.name}」Token 已轮换`)
       await refreshNodesNow()
       return res
-    } catch (err: any) {
-      toast.error('轮换 Token 失败：' + (err?.message || err))
+    } catch (err) {
+      toast.error('轮换 Token 失败：' + getErrorMessage(err))
       return null
     }
   }
@@ -298,8 +303,8 @@ export function useNodes() {
       toast.success(`节点「${node.name}」周期流量已重置`)
       await refreshNodesNow()
       return true
-    } catch (err: any) {
-      toast.error('重置周期流量失败：' + (err?.message || err))
+    } catch (err) {
+      toast.error('重置周期流量失败：' + getErrorMessage(err))
       return false
     } finally {
       resettingId.value = null

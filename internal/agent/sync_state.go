@@ -1,12 +1,7 @@
 package agent
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -27,9 +22,8 @@ type SyncState struct {
 
 // SyncStateStore atomically persists SyncState to spoolDir/sync_state.json (or stays in-memory if dir == "").
 type SyncStateStore struct {
-	mu      sync.Mutex
-	dir     string
-	path    string
+	mu sync.Mutex
+	atomicJSONFile[SyncState]
 	now     func() time.Time
 	mem     *SyncState
 	hasLast bool
@@ -38,13 +32,9 @@ type SyncStateStore struct {
 
 // NewSyncStateStore creates a SyncStateStore inside dir, or an in-memory store when dir is empty.
 func NewSyncStateStore(dir string) (*SyncStateStore, error) {
-	if dir == "" {
-		return &SyncStateStore{now: time.Now}, nil
-	}
 	return &SyncStateStore{
-		dir:  dir,
-		path: filepath.Join(dir, syncStateFileName),
-		now:  time.Now,
+		atomicJSONFile: newAtomicJSONFile[SyncState](dir, syncStateFileName, "sync state"),
+		now:            time.Now,
 	}, nil
 }
 
@@ -61,24 +51,17 @@ func (s *SyncStateStore) Load() (SyncState, bool, error) {
 		return cloneSyncState(*s.mem), true, nil
 	}
 
-	data, err := os.ReadFile(s.path)
+	st, found, quarantined, err := s.loadJSON(nil)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if quarantined {
+			slog.Warn("Quarantined corrupted sync state file", slog.String("path", s.path), slog.String("error", err.Error()))
+			s.hasLast = false
+			s.last = SyncState{}
 			return SyncState{}, false, nil
 		}
-		return SyncState{}, false, fmt.Errorf("read sync state file: %w", err)
+		return SyncState{}, false, err
 	}
-
-	var st SyncState
-	if unmarshalErr := json.Unmarshal(data, &st); unmarshalErr != nil {
-		corruptPath := s.path + ".corrupt"
-		_ = os.Remove(corruptPath)
-		if renameErr := os.Rename(s.path, corruptPath); renameErr != nil {
-			_ = os.Remove(s.path)
-		}
-		slog.Warn("Quarantined corrupted sync state file", slog.String("path", s.path), slog.String("error", unmarshalErr.Error()))
-		s.hasLast = false
-		s.last = SyncState{}
+	if !found {
 		return SyncState{}, false, nil
 	}
 	s.last = cloneSyncState(st)
@@ -97,7 +80,7 @@ func (s *SyncStateStore) Save(st SyncState) error {
 			if s.mem != nil {
 				return nil
 			}
-		} else if _, err := os.Stat(s.path); err == nil {
+		} else if s.exists() {
 			return nil
 		}
 	}
@@ -115,23 +98,8 @@ func (s *SyncStateStore) Save(st SyncState) error {
 		return nil
 	}
 
-	data, err := json.Marshal(st)
-	if err != nil {
-		return fmt.Errorf("marshal sync state: %w", err)
-	}
-
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return fmt.Errorf("create sync state dir: %w", err)
-	}
-
-	tmpPath := s.path + ".tmp"
-	if err := writeFileAtomicSync(tmpPath, data, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write sync state tmp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename sync state file: %w", err)
+	if err := s.saveJSON(st); err != nil {
+		return err
 	}
 	s.last = cloneSyncState(st)
 	s.hasLast = true

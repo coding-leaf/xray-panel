@@ -20,9 +20,9 @@ import (
 	"panel/internal/adapter/repository"
 	"panel/internal/adapter/telegram"
 	"panel/internal/adapter/xray"
-	"panel/internal/adapter/xray/proto"
 	panelDomain "panel/internal/domain"
 	"panel/internal/service"
+	"panel/internal/xrayrpc/proto"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"google.golang.org/grpc"

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -349,7 +350,20 @@ func (s *SettingService) UpdateSettings(ctx context.Context, body map[string]int
 
 func (s *SettingService) TestTelegram(ctx context.Context) error {
 	if s.botAdapter == nil {
-		return fmt.Errorf("Telegram Bot 未初始化")
+		return fmt.Errorf("%w: Telegram Bot 未初始化", domain.ErrTelegramNotConfigured)
+	}
+	if s.settingRepo != nil {
+		token, err := s.settingRepo.Get(ctx, "tg_bot_token")
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return fmt.Errorf("load telegram bot token failed: %w", err)
+		}
+		chatIDStr, err := s.settingRepo.Get(ctx, "tg_admin_chat_id")
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return fmt.Errorf("load telegram admin chat id failed: %w", err)
+		}
+		if strings.TrimSpace(token) == "" || strings.TrimSpace(chatIDStr) == "" {
+			return fmt.Errorf("%w: 请先配置 Telegram Bot Token 与管理员 Chat ID", domain.ErrTelegramNotConfigured)
+		}
 	}
 	return s.botAdapter.SendMessage(ctx, "🔔 <b>测试通知</b>\n恭喜！Xray 解耦面板与 Telegram 告警机器人连接成功！")
 }

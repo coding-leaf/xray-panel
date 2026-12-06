@@ -100,7 +100,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onActivated, onDeactivated, onMounted, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 
 defineOptions({ name: 'RoutingView' })
 import { Check, Plus } from 'lucide-vue-next'
@@ -108,19 +108,21 @@ import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
 import { useActiveNode } from '../composables/useActiveNode'
 import { useDesktopMedia } from '../composables/useDesktopMedia'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
+import { createAsyncComponent } from '../utils/asyncComponent'
 import RoutingPresetBar from './routing/components/RoutingPresetBar.vue'
 import RoutingRuleMobileList from './routing/components/RoutingRuleMobileList.vue'
 import RoutingRuleTable from './routing/components/RoutingRuleTable.vue'
 import { useRoutingRules } from './routing/composables/useRoutingRules'
 import { useRuleReorder } from './routing/composables/useRuleReorder'
 
-const RoutingRuleDrawer = defineAsyncComponent(
+const RoutingRuleDrawer = createAsyncComponent(
   () => import('./routing/components/RoutingRuleDrawer.vue')
 )
-const RoutingPresetModal = defineAsyncComponent(
+const RoutingPresetModal = createAsyncComponent(
   () => import('./routing/components/RoutingPresetModal.vue')
 )
-const RoutingReorderModal = defineAsyncComponent(
+const RoutingReorderModal = createAsyncComponent(
   () => import('./routing/components/RoutingReorderModal.vue')
 )
 
@@ -182,17 +184,7 @@ watch(effectiveNodeId, () => {
   void fetchAllDependencies()
 })
 
-let isDeactivated = false
-
 onMounted(() => void fetchAllDependencies())
 
-onActivated(() => {
-  if (!isDeactivated) return
-  isDeactivated = false
-  void fetchAllDependencies()
-})
-
-onDeactivated(() => {
-  isDeactivated = true
-})
+useKeepAliveRefresh(() => void fetchAllDependencies())
 </script>

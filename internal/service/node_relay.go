@@ -133,9 +133,29 @@ func (s *NodeService) GetNodeDependencies(ctx context.Context, id uint) (*domain
 	}, nil
 }
 
-func parseNodeOutbounds(raw string, withDefaults bool) ([]domain.Outbound, error) {
+func parseOptionalJSON[T any](raw string) (*T, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
+		return nil, nil
+	}
+	var cfg T
+	if err := json.Unmarshal([]byte(trimmed), &cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func isEmptyJSONValue(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed == "" || trimmed == "{}" || trimmed == "null"
+}
+
+func parseNodeOutbounds(raw string, withDefaults bool) ([]domain.Outbound, error) {
+	parsed, err := parseOptionalJSON[[]domain.Outbound](raw)
+	if err != nil {
+		return nil, err
+	}
+	if parsed == nil {
 		if !withDefaults {
 			return nil, nil
 		}
@@ -144,35 +164,15 @@ func parseNodeOutbounds(raw string, withDefaults bool) ([]domain.Outbound, error
 			{Tag: "block", Protocol: "blackhole"},
 		}, nil
 	}
-	var outbounds []domain.Outbound
-	if err := json.Unmarshal([]byte(trimmed), &outbounds); err != nil {
-		return nil, err
-	}
-	return outbounds, nil
+	return *parsed, nil
 }
 
 func parseNodeRouting(raw string) (*domain.RoutingConfig, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, nil
-	}
-	var cfg domain.RoutingConfig
-	if err := json.Unmarshal([]byte(trimmed), &cfg); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
+	return parseOptionalJSON[domain.RoutingConfig](raw)
 }
 
 func parseNodeDNS(raw string) (*domain.DNSConfig, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, nil
-	}
-	var cfg domain.DNSConfig
-	if err := json.Unmarshal([]byte(trimmed), &cfg); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
+	return parseOptionalJSON[domain.DNSConfig](raw)
 }
 
 func normalizeHostForMatch(host string) string {
@@ -184,10 +184,10 @@ func normalizeHostForMatch(host string) string {
 
 func extractOutboundTargetEndpoints(ob domain.Outbound) []outboundTargetEndpoint {
 	proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
-	settingsStr := strings.TrimSpace(ob.SettingsJSON)
-	if settingsStr == "" || settingsStr == "{}" || settingsStr == "null" {
+	if isEmptyJSONValue(ob.SettingsJSON) {
 		return nil
 	}
+	settingsStr := strings.TrimSpace(ob.SettingsJSON)
 
 	var settings struct {
 		Address string `json:"address"`
@@ -300,15 +300,7 @@ func extractStaticRelayClients(node *domain.Node, nodeInbounds []domain.Inbound,
 	if len(localOutbounds) == 0 {
 		return nil
 	}
-	sources := make([]RelayOutboundSource, 0, len(localOutbounds))
-	for _, ob := range localOutbounds {
-		sources = append(sources, RelayOutboundSource{
-			SourceNodeID:   0,
-			SourceNodeName: localMasterNodeName,
-			Outbound:       ob,
-		})
-	}
-	return extractStaticRelayClientsFromSources(node, nodeInbounds, sources)
+	return extractStaticRelayClientsFromSources(node, nodeInbounds, collectAllRelayOutboundSources(localOutbounds, nil))
 }
 
 // extractStaticRelayClientsFromSources matches Master and remote VLESS/VMess/Trojan outbounds pointing to targetNode.Host
@@ -384,10 +376,10 @@ func extractStaticRelayClientsFromSources(targetNode *domain.Node, targetInbound
 }
 
 func extractOutboundStreamSecurity(streamSettingsJSON string) (security string, serverName string) {
-	trimmed := strings.TrimSpace(streamSettingsJSON)
-	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+	if isEmptyJSONValue(streamSettingsJSON) {
 		return "none", ""
 	}
+	trimmed := strings.TrimSpace(streamSettingsJSON)
 	var stream struct {
 		Security    string `json:"security"`
 		TLSSettings *struct {

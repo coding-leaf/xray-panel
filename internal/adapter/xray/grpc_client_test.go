@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"panel/internal/adapter/xray/proto"
 	"panel/internal/domain"
+	"panel/internal/xrayrpc"
+	"panel/internal/xrayrpc/proto"
 
 	"google.golang.org/grpc"
 )
@@ -205,7 +206,7 @@ func TestGRPCClient_GetInboundUsersAndSysUptime_AllProtocols(t *testing.T) {
 
 	buildUser := func(email string, inbound *domain.Inbound, user *domain.User) *proto.User {
 		t.Helper()
-		msg, err := BuildAccountMessage(inbound, user)
+		msg, err := xrayrpc.BuildAccountMessage(inbound, user)
 		if err != nil {
 			t.Fatalf("BuildAccountMessage(%s): %v", inbound.Protocol, err)
 		}
@@ -288,11 +289,11 @@ func TestGRPCClient_GetInboundUsersAndSysUptime_AllProtocols(t *testing.T) {
 
 	cases := []struct {
 		tag  string
-		want RuntimeInboundUser
+		want xrayrpc.RuntimeInboundUser
 	}{
 		{
 			tag: "vless-in",
-			want: RuntimeInboundUser{
+			want: xrayrpc.RuntimeInboundUser{
 				InboundTag: "vless-in",
 				Email:      "vless@example.com",
 				Protocol:   "vless",
@@ -302,7 +303,7 @@ func TestGRPCClient_GetInboundUsersAndSysUptime_AllProtocols(t *testing.T) {
 		},
 		{
 			tag: "vmess-in",
-			want: RuntimeInboundUser{
+			want: xrayrpc.RuntimeInboundUser{
 				InboundTag: "vmess-in",
 				Email:      "vmess@example.com",
 				Protocol:   "vmess",
@@ -311,7 +312,7 @@ func TestGRPCClient_GetInboundUsersAndSysUptime_AllProtocols(t *testing.T) {
 		},
 		{
 			tag: "trojan-in",
-			want: RuntimeInboundUser{
+			want: xrayrpc.RuntimeInboundUser{
 				InboundTag: "trojan-in",
 				Email:      "trojan@example.com",
 				Protocol:   "trojan",
@@ -320,7 +321,7 @@ func TestGRPCClient_GetInboundUsersAndSysUptime_AllProtocols(t *testing.T) {
 		},
 		{
 			tag: "ss-in",
-			want: RuntimeInboundUser{
+			want: xrayrpc.RuntimeInboundUser{
 				InboundTag: "ss-in",
 				Email:      "ss@example.com",
 				Protocol:   "shadowsocks",
@@ -330,7 +331,7 @@ func TestGRPCClient_GetInboundUsersAndSysUptime_AllProtocols(t *testing.T) {
 		},
 		{
 			tag: "ss2022-in",
-			want: RuntimeInboundUser{
+			want: xrayrpc.RuntimeInboundUser{
 				InboundTag: "ss2022-in",
 				Email:      "ss2022@example.com",
 				Protocol:   "shadowsocks-2022",

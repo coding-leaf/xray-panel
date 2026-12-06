@@ -66,15 +66,11 @@ func (h *BackupHandler) Download(c *gin.Context) {
 		if streamStarted {
 			return
 		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
 		if errors.Is(err, domain.ErrBackupInProgress) {
-			c.JSON(http.StatusConflict, gin.H{"error": "已有备份任务正在执行，请稍后再试"})
+			writeJSONError(c, http.StatusConflict, ErrCodeConflict, "已有备份任务正在执行，请稍后再试")
 			return
 		}
-		writeInternalError(c, "failed to export database backup", err)
+		writeDomainError(c, err, "failed to export database backup")
 	}
 }
 
@@ -86,18 +82,18 @@ func (h *BackupHandler) SendToTelegram(c *gin.Context) {
 	res, err := h.backupSvc.SendToTelegram(c.Request.Context(), operator, clientIP)
 	if err != nil {
 		if errors.Is(err, domain.ErrTelegramNotConfigured) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Telegram Bot Token 或管理员 Chat ID 未配置"})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "Telegram Bot Token 或管理员 Chat ID 未配置")
 			return
 		}
 		if errors.Is(err, domain.ErrBackupInProgress) {
-			c.JSON(http.StatusConflict, gin.H{"error": "已有备份任务正在执行，请稍后再试"})
+			writeJSONError(c, http.StatusConflict, ErrCodeConflict, "已有备份任务正在执行，请稍后再试")
 			return
 		}
 		if errors.Is(err, domain.ErrBackupTooLarge) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "压缩备份体积超过 Telegram 50MB 上传上限，请改为面板直接下载"})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "压缩备份体积超过 Telegram 50MB 上传上限，请改为面板直接下载")
 			return
 		}
-		writeInternalError(c, "failed to send backup to telegram", err)
+		writeDomainError(c, err, "failed to send backup to telegram")
 		return
 	}
 	c.JSON(http.StatusOK, res)
@@ -109,16 +105,16 @@ func (h *BackupHandler) Verify(c *gin.Context) {
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "上传文件超过 10MB 大小限制"})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "上传文件超过 10MB 大小限制")
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请上传有效的 .db 或 .db.gz 备份文件"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "请上传有效的 .db 或 .db.gz 备份文件")
 		return
 	}
 
 	f, err := fileHeader.Open()
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无法读取上传的备份文件"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "无法读取上传的备份文件")
 		return
 	}
 	defer f.Close()
@@ -128,11 +124,7 @@ func (h *BackupHandler) Verify(c *gin.Context) {
 
 	res, err := h.backupSvc.VerifyBackup(c.Request.Context(), f, fileHeader.Filename, operator, clientIP)
 	if err != nil {
-		if errors.Is(err, domain.ErrBackupInvalid) || errors.Is(err, domain.ErrBackupTooLarge) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to verify backup file", err)
+		writeDomainError(c, err, "failed to verify backup file")
 		return
 	}
 	c.JSON(http.StatusOK, res)

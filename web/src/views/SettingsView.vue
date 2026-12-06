@@ -147,13 +147,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onActivated, onDeactivated } from 'vue'
+import { computed, onMounted } from 'vue'
 
 defineOptions({ name: 'SettingsView' })
 import { useRoute, useRouter } from 'vue-router'
 import { Save, ShieldCheck, Sliders } from 'lucide-vue-next'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
+import { createAsyncComponent } from '../utils/asyncComponent'
 import { useAdminSecurity } from './settings/composables/useAdminSecurity'
 import { useDatabaseBackup } from './settings/composables/useDatabaseBackup'
 import { useMasterGeoData } from './settings/composables/useMasterGeoData'
@@ -165,11 +167,11 @@ import SubExportSection from './settings/components/SubExportSection.vue'
 import SystemCoreSection from './settings/components/SystemCoreSection.vue'
 import TelegramSection from './settings/components/TelegramSection.vue'
 
-const AuditLogsPanel = defineAsyncComponent(() => import('./logs/components/AuditLogsPanel.vue'))
-const TotpSetupModal = defineAsyncComponent(
+const AuditLogsPanel = createAsyncComponent(() => import('./logs/components/AuditLogsPanel.vue'))
+const TotpSetupModal = createAsyncComponent(
   () => import('./settings/components/TotpSetupModal.vue')
 )
-const TotpDisableModal = defineAsyncComponent(
+const TotpDisableModal = createAsyncComponent(
   () => import('./settings/components/TotpDisableModal.vue')
 )
 
@@ -204,25 +206,13 @@ const patchSetting = (key: string, value: unknown) => {
   settings.value[key] = value
 }
 
-let isDeactivated = false
-
-onMounted(() => {
+const loadAllSettingsData = () => {
   void fetchSettings()
   void adminSec.fetchAdminInfo()
   void fetchGeoStatus()
   void backup.fetchBackupStatus()
-})
+}
 
-onActivated(() => {
-  if (!isDeactivated) return
-  isDeactivated = false
-  void fetchSettings()
-  void adminSec.fetchAdminInfo()
-  void fetchGeoStatus()
-  void backup.fetchBackupStatus()
-})
-
-onDeactivated(() => {
-  isDeactivated = true
-})
+onMounted(loadAllSettingsData)
+useKeepAliveRefresh(loadAllSettingsData)
 </script>

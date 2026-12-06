@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"sort"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 
 	"panel/internal/domain"
 	"panel/internal/pkg/crypto"
+	"panel/internal/xrayrpc"
 )
 
 var (
@@ -75,51 +77,14 @@ func cleanHost(raw string) string {
 	return s
 }
 
-type inboundRawStream struct {
-	Network         string `json:"network"`
-	Security        string `json:"security"`
-	RealitySettings *struct {
-		Dest        string   `json:"dest"`
-		ServerNames []string `json:"serverNames"`
-		ServerName  string   `json:"serverName"`
-		PrivateKey  string   `json:"privateKey"`
-		PublicKey   string   `json:"publicKey"`
-		ShortIds    []string `json:"shortIds"`
-		ShortId     string   `json:"shortId"`
-		Fingerprint string   `json:"fingerprint"`
-		SpiderX     string   `json:"spiderX"`
-	} `json:"realitySettings"`
-	TLSSettings *struct {
-		ServerName  string   `json:"serverName"`
-		ALPN        []string `json:"alpn"`
-		Fingerprint string   `json:"fingerprint"`
-	} `json:"tlsSettings"`
-	XHTTPSettings *struct {
-		Path    string            `json:"path"`
-		Mode    string            `json:"mode"`
-		Host    string            `json:"host"`
-		Headers map[string]string `json:"headers"`
-	} `json:"xhttpSettings"`
-	WSSettings *struct {
-		Path    string            `json:"path"`
-		Headers map[string]string `json:"headers"`
-		Host    string            `json:"host"`
-	} `json:"wsSettings"`
-	GRPCSettings *struct {
-		ServiceName string `json:"serviceName"`
-		MultiMode   bool   `json:"multiMode"`
-	} `json:"grpcSettings"`
-	HTTPUpgradeSettings *struct {
-		Path    string            `json:"path"`
-		Host    string            `json:"host"`
-		Headers map[string]string `json:"headers"`
-	} `json:"httpupgradeSettings"`
-	KCPSettings *struct {
-		Header *struct {
-			Type string `json:"type"`
-		} `json:"header"`
-		Seed string `json:"seed"`
-	} `json:"kcpSettings"`
+func firstHeaderHost(headers map[string]string) string {
+	if headers == nil {
+		return ""
+	}
+	if h := headers["Host"]; h != "" {
+		return h
+	}
+	return headers["host"]
 }
 
 // InboundToNodeConfig 将 domain.Inbound 与 domain.User 转换为通用的 protocol.NodeConfig
@@ -159,13 +124,23 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 		targetPort = defaultPort
 	}
 
-	var rawStream inboundRawStream
+	var rawStream xrayrpc.StreamSettingsDTO
 	if s := strings.TrimSpace(inbound.StreamSettings); s != "" && s != "null" && s != "{}" {
-		_ = json.Unmarshal([]byte(s), &rawStream)
+		if err := json.Unmarshal([]byte(s), &rawStream); err != nil {
+			slog.Warn("Failed to parse inbound streamSettings JSON during node conversion",
+				slog.String("inbound_tag", inbound.Tag),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
 	var settingsMap map[string]interface{}
 	if s := strings.TrimSpace(inbound.SettingsJSON); s != "" && s != "null" && s != "{}" {
-		_ = json.Unmarshal([]byte(s), &settingsMap)
+		if err := json.Unmarshal([]byte(s), &settingsMap); err != nil {
+			slog.Warn("Failed to parse inbound settings JSON during node conversion",
+				slog.String("inbound_tag", inbound.Tag),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
 
 	network := strings.ToLower(strings.TrimSpace(rawStream.Network))
@@ -265,15 +240,8 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 			if rawStream.WSSettings.Path != "" {
 				node.SetParam("path", rawStream.WSSettings.Path)
 			}
-			host := ""
-			if rawStream.WSSettings.Headers != nil {
-				if h, ok := rawStream.WSSettings.Headers["Host"]; ok && h != "" {
-					host = h
-				} else if h, ok := rawStream.WSSettings.Headers["host"]; ok && h != "" {
-					host = h
-				}
-			}
-			if host == "" && rawStream.WSSettings.Host != "" {
+			host := firstHeaderHost(rawStream.WSSettings.Headers)
+			if host == "" {
 				host = rawStream.WSSettings.Host
 			}
 			if host != "" {
@@ -293,12 +261,8 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 				node.SetParam("mode", rawStream.XHTTPSettings.Mode)
 			}
 			host := rawStream.XHTTPSettings.Host
-			if host == "" && rawStream.XHTTPSettings.Headers != nil {
-				if h, ok := rawStream.XHTTPSettings.Headers["Host"]; ok && h != "" {
-					host = h
-				} else if h, ok := rawStream.XHTTPSettings.Headers["host"]; ok && h != "" {
-					host = h
-				}
+			if host == "" {
+				host = firstHeaderHost(rawStream.XHTTPSettings.Headers)
 			}
 			if host != "" {
 				node.SetParam("host", host)
@@ -310,12 +274,8 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 				node.SetParam("path", rawStream.HTTPUpgradeSettings.Path)
 			}
 			host := rawStream.HTTPUpgradeSettings.Host
-			if host == "" && rawStream.HTTPUpgradeSettings.Headers != nil {
-				if h, ok := rawStream.HTTPUpgradeSettings.Headers["Host"]; ok && h != "" {
-					host = h
-				} else if h, ok := rawStream.HTTPUpgradeSettings.Headers["host"]; ok && h != "" {
-					host = h
-				}
+			if host == "" {
+				host = firstHeaderHost(rawStream.HTTPUpgradeSettings.Headers)
 			}
 			if host != "" {
 				node.SetParam("host", host)

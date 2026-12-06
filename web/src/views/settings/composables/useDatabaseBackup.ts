@@ -9,6 +9,7 @@ import {
   type BackupVerifyResult,
 } from '../../../api/backup'
 import { formatBytes } from '../../../utils/format'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 
 export const MAX_BACKUP_VERIFY_BYTES = 10 * 1024 * 1024
@@ -16,6 +17,7 @@ export const MAX_BACKUP_VERIFY_BYTES = 10 * 1024 * 1024
 export function useDatabaseBackup() {
   const status = ref<BackupStatus | null>(null)
   const loadingStatus = ref(false)
+  const statusError = ref('')
   const downloadingFormat = ref<BackupDownloadFormat | null>(null)
   const sendingTelegram = ref(false)
   const verifying = ref(false)
@@ -25,17 +27,25 @@ export function useDatabaseBackup() {
 
   let statusRequestSeq = 0
 
-  const fetchBackupStatus = async () => {
+  const fetchBackupStatus = async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options && typeof options === 'object' && options.silent)
     const seq = ++statusRequestSeq
     loadingStatus.value = true
+    statusError.value = ''
     try {
       const res = await getBackupStatus()
       if (seq === statusRequestSeq) {
         status.value = res
+        statusError.value = ''
       }
     } catch (err) {
       if (seq === statusRequestSeq) {
+        const msg = getErrorMessage(err)
+        statusError.value = msg
         console.error(err)
+        if (!silent) {
+          toast.error('获取数据库备份状态失败：' + msg)
+        }
       }
     } finally {
       if (seq === statusRequestSeq) {
@@ -60,7 +70,7 @@ export function useDatabaseBackup() {
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
       toast.success(`数据库备份已开始下载：${fileName}`)
     } catch (err: any) {
-      toast.error('下载备份失败：' + err)
+      toast.error('下载备份失败：' + getErrorMessage(err))
     } finally {
       downloadingFormat.value = null
     }
@@ -72,10 +82,10 @@ export function useDatabaseBackup() {
     try {
       const res = await sendDatabaseBackupToTelegram()
       toast.success(`热备已推送至 Telegram：${res.fileName} (${formatBytes(res.sizeBytes)})`)
-      await fetchBackupStatus()
+      await fetchBackupStatus({ silent: true })
     } catch (err: any) {
-      toast.error('推送 Telegram 失败：' + err)
-      await fetchBackupStatus()
+      toast.error('推送 Telegram 失败：' + getErrorMessage(err))
+      await fetchBackupStatus({ silent: true })
     } finally {
       sendingTelegram.value = false
     }
@@ -113,7 +123,7 @@ export function useDatabaseBackup() {
         toast.warning('备份文件校验存在异常，请检查下方详情')
       }
     } catch (err: any) {
-      verifyError.value = String(err || '备份校验失败')
+      verifyError.value = getErrorMessage(err, '备份校验失败')
       toast.error('校验失败：' + verifyError.value)
     } finally {
       verifying.value = false
@@ -129,6 +139,7 @@ export function useDatabaseBackup() {
   return {
     status,
     loadingStatus,
+    statusError,
     downloadingFormat,
     sendingTelegram,
     verifying,

@@ -14,10 +14,10 @@
       </FormField>
 
       <FormField label="出站协议 (Protocol)" required>
-        <select
-          :value="modelValue.protocol"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
-          @change="onProtocolChange(($event.target as HTMLSelectElement).value)"
+        <Select
+          :model-value="modelValue.protocol"
+          class="font-mono"
+          @update:model-value="onProtocolChange(String($event))"
         >
           <option value="freedom">freedom (直连访问)</option>
           <option value="blackhole">blackhole (黑洞丢弃/拦截)</option>
@@ -29,7 +29,7 @@
           <option value="shadowsocks">shadowsocks (上游链式代理)</option>
           <option value="socks">socks 代理出站</option>
           <option value="http">http 代理出站</option>
-        </select>
+        </Select>
       </FormField>
     </div>
   </SectionCard>
@@ -44,16 +44,16 @@
           : '写入 streamSettings.sockopt.domainStrategy，控制直连目标域名在本地的解析与连接栈行为'
       "
     >
-      <select
-        :value="modelValue.freedomDomainStrategy"
-        class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
-        @change="patch({ freedomDomainStrategy: ($event.target as HTMLSelectElement).value })"
+      <Select
+        :model-value="modelValue.freedomDomainStrategy"
+        class="font-mono"
+        @update:model-value="patch({ freedomDomainStrategy: String($event) })"
       >
         <option v-for="opt in DOMAIN_STRATEGY_OPTIONS" :key="opt.value" :value="opt.value">
           {{ opt.label }}
         </option>
         <option value="AsIs">AsIs (保持原样)</option>
-      </select>
+      </Select>
     </FormField>
   </SectionCard>
 
@@ -63,14 +63,14 @@
       label="响应类型 (Response Type)"
       hint="none 为静默丢弃连接，http 为响应 HTTP 403 阻断"
     >
-      <select
-        :value="modelValue.blackholeResponse"
-        class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
-        @change="patch({ blackholeResponse: ($event.target as HTMLSelectElement).value })"
+      <Select
+        :model-value="modelValue.blackholeResponse"
+        class="font-mono"
+        @update:model-value="patch({ blackholeResponse: String($event) })"
       >
         <option value="none">none (直接静默丢弃)</option>
         <option value="http">http (返回 HTTP 403 阻断页面)</option>
-      </select>
+      </Select>
     </FormField>
   </SectionCard>
 
@@ -215,16 +215,16 @@
     <!-- VMess 专属安全加密 -->
     <div v-if="modelValue.protocol === 'vmess'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <FormField label="VMess 加密 (Security)">
-        <select
-          :value="modelValue.vmessSecurity"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
-          @change="patch({ vmessSecurity: ($event.target as HTMLSelectElement).value })"
+        <Select
+          :model-value="modelValue.vmessSecurity"
+          class="font-mono"
+          @update:model-value="patch({ vmessSecurity: String($event) })"
         >
           <option value="auto">auto (自动匹配)</option>
           <option value="aes-128-gcm">aes-128-gcm</option>
           <option value="chacha20-poly1305">chacha20-poly1305</option>
           <option value="none">none</option>
-        </select>
+        </Select>
       </FormField>
       <FormField label="AlterID (额外ID)">
         <input
@@ -250,10 +250,10 @@
         />
       </FormField>
       <FormField label="加密算法 (Method)">
-        <select
-          :value="modelValue.ssMethod"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
-          @change="patch({ ssMethod: ($event.target as HTMLSelectElement).value })"
+        <Select
+          :model-value="modelValue.ssMethod"
+          class="font-mono"
+          @update:model-value="patch({ ssMethod: String($event) })"
         >
           <option value="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm</option>
           <option value="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm</option>
@@ -261,7 +261,7 @@
           <option value="aes-128-gcm">aes-128-gcm</option>
           <option value="chacha20-ietf-poly1305">chacha20-ietf-poly1305</option>
           <option value="none">none</option>
-        </select>
+        </Select>
       </FormField>
     </div>
 
@@ -296,17 +296,17 @@
       class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border"
     >
       <FormField label="传输协议 (Network)">
-        <select
-          :value="modelValue.streamNetwork"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
-          @change="onNetworkChange(($event.target as HTMLSelectElement).value)"
+        <Select
+          :model-value="modelValue.streamNetwork"
+          class="font-mono"
+          @update:model-value="onNetworkChange(String($event))"
         >
           <option value="tcp">TCP</option>
           <option value="xhttp">XHTTP</option>
           <option value="grpc">gRPC</option>
           <option value="ws">WebSocket</option>
           <option value="httpupgrade">HTTPUpgrade</option>
-        </select>
+        </Select>
       </FormField>
       <FormField
         label="安全协议 (Security)"
@@ -316,10 +316,10 @@
             : undefined
         "
       >
-        <select
-          :value="modelValue.streamSecurity"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring font-mono"
-          @change="onSecurityChange(($event.target as HTMLSelectElement).value)"
+        <Select
+          :model-value="modelValue.streamSecurity"
+          class="font-mono"
+          @update:model-value="onSecurityChange(String($event))"
         >
           <option
             v-if="
@@ -332,7 +332,7 @@
           </option>
           <option value="tls">TLS</option>
           <option value="none">None</option>
-        </select>
+        </Select>
       </FormField>
     </div>
 
@@ -350,14 +350,14 @@
         <template #extra>
           <span class="text-[11px] text-brand-400 font-mono">XTLS / REALITY 极速流控</span>
         </template>
-        <select
-          :value="modelValue.vlessFlow"
+        <Select
+          :model-value="modelValue.vlessFlow"
           :disabled="
             modelValue.streamNetwork !== 'tcp' ||
             !['reality', 'tls'].includes(modelValue.streamSecurity)
           "
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-40 font-mono"
-          @change="patch({ vlessFlow: ($event.target as HTMLSelectElement).value })"
+          class="font-mono"
+          @update:model-value="patch({ vlessFlow: String($event) })"
         >
           <option v-if="modelValue.vlessFlow === ''" value="" hidden>
             none (无流控 - 适用于 XHTTP / gRPC / WS 等)
@@ -365,7 +365,7 @@
           <option value="xtls-rprx-vision">xtls-rprx-vision (XTLS Vision 极速流控 - 推荐)</option>
           <option value="xtls-rprx-vision-udp443">xtls-rprx-vision-udp443</option>
           <option value="none">none (无流控 - 适用于 XHTTP / gRPC / WS 等)</option>
-        </select>
+        </Select>
       </FormField>
     </div>
 
@@ -422,6 +422,7 @@ import { computed } from 'vue'
 import { RefreshCw } from 'lucide-vue-next'
 import FormField from '../../../components/ui/FormField.vue'
 import SectionCard from '../../../components/ui/SectionCard.vue'
+import Select from '../../../components/ui/Select.vue'
 import TransportConfigFields from '../../../components/xray/TransportConfigFields.vue'
 import SecurityTlsRealityFields from '../../../components/xray/SecurityTlsRealityFields.vue'
 import { DOMAIN_STRATEGY_OPTIONS, DUAL_STACK_FALLBACK_STRATEGIES } from '../../../constants/xray'

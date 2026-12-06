@@ -177,6 +177,7 @@ func NewRateLimiter(rateFormatted string) gin.HandlerFunc {
 		if !limiter.getLimiter(ip).Allow() {
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"error": "请求过于频繁，已被限流保护，请稍后再试",
+				"code":  "RATE_LIMITED",
 			})
 			return
 		}
@@ -192,6 +193,7 @@ func NewGlobalRateLimiter(rateFormatted string, key string) gin.HandlerFunc {
 		if !limiter.Allow() {
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"error": "服务暂时繁忙，全局限流保护中，请稍后再试",
+				"code":  "RATE_LIMITED",
 			})
 			return
 		}

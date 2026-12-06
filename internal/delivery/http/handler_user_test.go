@@ -315,4 +315,42 @@ func TestUserHandler_OnlineIPsSpeedsAndUnsuspend(t *testing.T) {
 	if err != nil || total != 1 || len(auditLogs) != 1 || auditLogs[0].Target != "online@example.com" {
 		t.Fatalf("expected 1 ip_limit_unsuspend audit log, got total=%d logs=%+v err=%v", total, auditLogs, err)
 	}
+
+	// 6. Negative and zero IDs must be rejected with 400 INVALID_INPUT (prevents uint wraparound)
+	for _, badID := range []string{"-1", "0", "1abc"} {
+		for _, ep := range []struct {
+			method string
+			path   string
+			body   string
+		}{
+			{http.MethodPut, "/api/users/" + badID, `{}`},
+			{http.MethodDelete, "/api/users/" + badID, ""},
+			{http.MethodPost, "/api/users/" + badID + "/reset-traffic", ""},
+			{http.MethodPost, "/api/users/" + badID + "/reset-token", ""},
+			{http.MethodGet, "/api/users/" + badID + "/share", ""},
+			{http.MethodGet, "/api/users/" + badID + "/traffic-history", ""},
+		} {
+			var bodyReader *bytes.Reader
+			if ep.body != "" {
+				bodyReader = bytes.NewReader([]byte(ep.body))
+			} else {
+				bodyReader = bytes.NewReader(nil)
+			}
+			req = httptest.NewRequest(ep.method, ep.path, bodyReader)
+			req.Header.Set("Authorization", authHeader)
+			if ep.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w = httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %s %s, got %d: %s", ep.method, ep.path, w.Code, w.Body.String())
+			}
+			var errResp map[string]string
+			_ = json.Unmarshal(w.Body.Bytes(), &errResp)
+			if errResp["code"] != deliveryHTTP.ErrCodeInvalidInput {
+				t.Fatalf("expected code INVALID_INPUT for %s %s, got %+v", ep.method, ep.path, errResp)
+			}
+		}
+	}
 }

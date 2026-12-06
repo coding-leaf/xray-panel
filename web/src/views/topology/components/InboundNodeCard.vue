@@ -113,6 +113,7 @@ import { computed } from 'vue'
 import { FileText, Pencil, Trash2 } from 'lucide-vue-next'
 import type { TopologyNode } from '../types'
 import { formatBytes } from '../../../utils/format'
+import { parseInboundStream } from '../../../utils/xrayStream'
 
 interface Props {
   node: TopologyNode
@@ -130,14 +131,7 @@ defineEmits<{
   (e: 'logs', tag: string): void
 }>()
 
-const securityType = computed(() => {
-  try {
-    const s = JSON.parse(props.node.raw?.streamSettings || '{}')
-    return s.security || 'none'
-  } catch {
-    return 'none'
-  }
-})
+const securityType = computed(() => parseInboundStream(props.node.raw).security || 'none')
 
 const protocolLabel = computed(() => {
   const p = (props.node.protocol || 'vless').toUpperCase()

@@ -2,9 +2,12 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
+
+	"panel/internal/pkg/safego"
 )
 
 func commandGuardKey(cmd Command) string {
@@ -58,6 +61,7 @@ func (r *Runner) spawnCommand(ctx context.Context, cmd Command) {
 				r.cmdMu.Unlock()
 				r.cmdWG.Done()
 			}()
+			defer safego.Recover("agent.command_reject", nil)
 			if ctx.Err() != nil {
 				return
 			}
@@ -88,12 +92,26 @@ func (r *Runner) spawnCommand(ctx context.Context, cmd Command) {
 			r.cmdMu.Unlock()
 			r.cmdWG.Done()
 		}()
+		reported := false
+		defer safego.Recover("agent.command_exec", func(rec any, _ []byte) {
+			if reported || ctx.Err() != nil {
+				return
+			}
+			r.deliverCommandResult(ctx, CommandResult{
+				ID:      cmdID,
+				Type:    cmd.Type,
+				Service: cmd.Service,
+				Status:  CommandStatusFailed,
+				Error:   fmt.Sprintf("command panicked: %v", rec),
+			})
+		})
 
 		res := r.executeCommand(ctx, cmd)
 		if ctx.Err() != nil {
 			return
 		}
 		// Report-before-restart invariant: deliver terminal result to Master before scheduling self restart.
+		reported = true
 		r.deliverCommandResult(ctx, res)
 		if cmd.Type == CommandTypeAgentUpgrade && res.Status == CommandStatusSucceeded && res.RestartScheduled {
 			r.mu.Lock()

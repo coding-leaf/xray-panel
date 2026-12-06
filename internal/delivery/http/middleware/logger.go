@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"panel/internal/pkg/logger"
@@ -43,14 +44,29 @@ func SlogLogger() gin.HandlerFunc {
 func Recovery() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
-			if err := recover(); err != nil {
-				slog.Error("HTTP Panic Recovered",
-					slog.Any("error", err),
+			if r := recover(); r != nil {
+				reqID, _ := c.Request.Context().Value(logger.RequestIDKey).(string)
+				if reqID == "" {
+					reqID = c.Writer.Header().Get("X-Request-ID")
+				}
+				if reqID == "" {
+					reqID = c.GetHeader("X-Request-ID")
+				}
+				slog.ErrorContext(c.Request.Context(), "HTTP Panic Recovered",
+					slog.String("request_id", reqID),
+					slog.String("method", c.Request.Method),
 					slog.String("path", c.Request.URL.Path),
+					slog.Any("panic", r),
+					slog.String("stack", string(debug.Stack())),
 				)
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-					"error": "internal server error",
-				})
+				if !c.Writer.Written() {
+					c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+						"error": "internal server error",
+						"code":  "INTERNAL_ERROR",
+					})
+				} else {
+					c.Abort()
+				}
 			}
 		}()
 		c.Next()

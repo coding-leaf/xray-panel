@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"panel/internal/pkg/safego"
 )
 
 const (
@@ -215,7 +217,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	curInterval := r.interval
 	r.mu.Unlock()
 
-	if err := r.SyncOnce(ctx); err != nil && ctx.Err() == nil {
+	if err := safego.RunErr("agent.sync_tick", func() error {
+		return r.SyncOnce(ctx)
+	}); err != nil && ctx.Err() == nil {
 		slog.Warn("Initial agent sync failed", slog.String("error", err.Error()))
 	}
 
@@ -228,7 +232,9 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.cmdWG.Wait()
 			return nil
 		case <-ticker.C:
-			if err := r.SyncOnce(ctx); err != nil && ctx.Err() == nil {
+			if err := safego.RunErr("agent.sync_tick", func() error {
+				return r.SyncOnce(ctx)
+			}); err != nil && ctx.Err() == nil {
 				slog.Warn("Agent sync cycle failed", slog.String("error", err.Error()))
 			}
 			r.mu.Lock()

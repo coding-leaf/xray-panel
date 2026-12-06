@@ -19,13 +19,15 @@ type XrayClient struct {
 
 // StreamSettingsDTO represents transport and security settings parsed from inbound JSON.
 type StreamSettingsDTO struct {
-	Network         string              `json:"network,omitempty"`  // tcp, xhttp, ws, grpc
-	Security        string              `json:"security,omitempty"` // reality, tls, none
-	RealitySettings *RealitySettingsDTO `json:"realitySettings,omitempty"`
-	TLSSettings     *TLSSettingsDTO     `json:"tlsSettings,omitempty"`
-	XHTTPSettings   *XHTTPSettingsDTO   `json:"xhttpSettings,omitempty"`
-	WSSettings      *WSSettingsDTO      `json:"wsSettings,omitempty"`
-	GRPCSettings    *GRPCSettingsDTO    `json:"grpcSettings,omitempty"`
+	Network             string                  `json:"network,omitempty"`  // tcp, xhttp, ws, grpc
+	Security            string                  `json:"security,omitempty"` // reality, tls, none
+	RealitySettings     *RealitySettingsDTO     `json:"realitySettings,omitempty"`
+	TLSSettings         *TLSSettingsDTO         `json:"tlsSettings,omitempty"`
+	XHTTPSettings       *XHTTPSettingsDTO       `json:"xhttpSettings,omitempty"`
+	WSSettings          *WSSettingsDTO          `json:"wsSettings,omitempty"`
+	GRPCSettings        *GRPCSettingsDTO        `json:"grpcSettings,omitempty"`
+	HTTPUpgradeSettings *HTTPUpgradeSettingsDTO `json:"httpupgradeSettings,omitempty"`
+	KCPSettings         *KCPSettingsDTO         `json:"kcpSettings,omitempty"`
 }
 
 // RealitySettingsDTO holds REALITY stream settings fields.
@@ -67,6 +69,24 @@ type WSSettingsDTO struct {
 type GRPCSettingsDTO struct {
 	ServiceName string `json:"serviceName,omitempty"`
 	MultiMode   bool   `json:"multiMode,omitempty"`
+}
+
+// HTTPUpgradeSettingsDTO holds HTTPUpgrade transport settings fields.
+type HTTPUpgradeSettingsDTO struct {
+	Path    string            `json:"path,omitempty"`
+	Host    string            `json:"host,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// KCPHeaderDTO holds mKCP header disguise settings.
+type KCPHeaderDTO struct {
+	Type string `json:"type,omitempty"`
+}
+
+// KCPSettingsDTO holds mKCP transport settings fields.
+type KCPSettingsDTO struct {
+	Header *KCPHeaderDTO `json:"header,omitempty"`
+	Seed   string        `json:"seed,omitempty"`
 }
 
 // StreamAccessor provides typed access to parsed inbound stream and protocol settings

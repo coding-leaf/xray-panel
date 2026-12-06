@@ -37,17 +37,18 @@
 
       <!-- Action Buttons & View Mode Switcher -->
       <div class="flex flex-wrap items-center gap-2.5">
-        <select
-          v-model.number="selectedNodeId"
-          @change="onNodeSelectChange"
+        <Select
+          v-model="selectedNodeId"
+          size="sm"
           aria-label="选择拓扑节点"
-          class="h-8 bg-neutral-950 border border-border text-foreground text-xs rounded-md px-2.5 font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+          class="w-auto font-mono"
+          @change="onNodeSelectChange"
         >
           <option :value="0">0 — 本机 Master</option>
           <option v-for="n in nodesList" :key="n.id" :value="n.id">
             {{ n.id }} — {{ n.name }}{{ n.region ? ` (${n.region})` : '' }}
           </option>
-        </select>
+        </Select>
 
         <!-- View Switcher (Segmented Control) -->
         <div class="flex items-center p-0.5 bg-muted rounded-md border border-border">
@@ -156,15 +157,27 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onActivated, onDeactivated } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 
 defineOptions({ name: 'TopologyView' })
 import { useRoute, useRouter } from 'vue-router'
 import { Gauge, Plus, Workflow, LayoutGrid } from 'lucide-vue-next'
-import api from '../api'
+import Select from '../components/ui/Select.vue'
+import {
+  deleteInbound,
+  deleteOutbound as deleteOutboundApi,
+  getInbounds,
+  getOutbounds,
+  getRouting,
+  getUsers,
+  updateInbound,
+} from '../api'
+import { getErrorMessage } from '../utils/error'
+import { safeJsonParse } from '../utils/json'
 import { toast } from '../utils/toast'
-import { confirmDialog } from '../utils/confirm'
 import { useActiveNode } from '../composables/useActiveNode'
+import { runAsyncAction, runConfirmedAction } from '../composables/useConfirmedAction'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
 import { useOutboundRtt } from './nodes/composables/useOutboundRtt'
 import { useTopologyGraph } from './topology/composables/useTopologyGraph'
 import TopologyCanvas from './topology/components/TopologyCanvas.vue'
@@ -279,23 +292,36 @@ const editGateway = (inb: any) => {
   })
 }
 
-const deleteGateway = async (id: number) => {
-  const confirmed = await confirmDialog({
+const refreshAfterMutation = async () => {
+  await fetchAll()
+  if (isRemoteNode.value) void refreshNodesNow()
+}
+
+const findGateway = (inboundId?: number, gatewayTag?: string) =>
+  inbounds.value.find((i) => i.id === inboundId || i.tag === gatewayTag)
+
+const updateBoundGateways = (boundRoutes: any[], transform: (srs: any[], bound: any) => any[]) => {
+  const promises: Promise<any>[] = []
+  for (const bound of boundRoutes) {
+    const gw = findGateway(bound.inboundId, bound.gatewayTag)
+    if (!gw) continue
+    const nextSrs = transform(gw.subRoutes || [], bound)
+    promises.push(updateInbound(gw.id, { ...gw, subRoutesJson: JSON.stringify(nextSrs) }))
+  }
+  return Promise.all(promises)
+}
+
+const deleteGateway = (id: number) =>
+  runConfirmedAction({
     title: '删除接入网关',
     message: '确定删除该网关吗？',
     confirmText: '确认删除',
     variant: 'destructive',
+    action: () => deleteInbound(id),
+    successMessage: '网关已删除',
+    errorPrefix: '删除网关失败',
+    onSuccess: refreshAfterMutation,
   })
-  if (!confirmed) return
-  try {
-    await api.delete(`/inbounds/${id}`)
-    toast.success('网关已删除')
-    await fetchAll()
-    if (isRemoteNode.value) void refreshNodesNow()
-  } catch {
-    toast.error('删除网关失败')
-  }
-}
 
 const viewLogs = (tag: string) => {
   router.push({
@@ -311,194 +337,162 @@ const editOutbound = (ob: any) => {
   })
 }
 
-const deleteOutbound = async (tag: string) => {
-  const confirmed = await confirmDialog({
+const deleteOutbound = (tag: string) =>
+  runConfirmedAction({
     title: '删除落地出站',
     message: `确定删除出站 ${tag} 吗？`,
     confirmText: '确认删除',
     variant: 'destructive',
+    action: () => deleteOutboundApi(tag, selectedNodeId.value),
+    successMessage: '出站已删除',
+    errorPrefix: '删除出站失败',
+    onSuccess: refreshAfterMutation,
   })
-  if (!confirmed) return
-  try {
-    await api.delete(`/outbounds/${encodeURIComponent(tag)}?nodeId=${selectedNodeId.value}`)
-    toast.success('出站已删除')
-    await fetchAll()
-    if (isRemoteNode.value) void refreshNodesNow()
-  } catch {
-    toast.error('删除出站失败')
-  }
-}
 
 const toggleChannelStatus = async (item: any) => {
-  try {
-    const boundRoutes = item.raw?.boundRoutes
-    if (boundRoutes && Array.isArray(boundRoutes) && boundRoutes.length > 0) {
-      // Aggregated SubRoute: toggle all bound routes across inbounds
-      const newEnabled = item.status === 'paused'
-      const routeId = item.routeId ?? item.raw?.routeId
-      const promises = []
+  const boundRoutes = item.raw?.boundRoutes
+  const routeId = item.routeId ?? item.raw?.routeId
 
-      for (const bound of boundRoutes) {
-        const targetGateway = inbounds.value.find(
-          (i) => i.id === bound.inboundId || i.tag === bound.gatewayTag
-        )
-        if (targetGateway) {
-          const srs = targetGateway.subRoutes || []
-          for (const sr of srs) {
-            if (sr.routeId === (routeId ?? bound.subRoute?.routeId)) {
-              sr.enabled = newEnabled
-            }
-          }
-          promises.push(
-            api.put(`/inbounds/${targetGateway.id}`, {
-              ...targetGateway,
-              subRoutesJson: JSON.stringify(srs),
-            })
+  if (Array.isArray(boundRoutes) && boundRoutes.length > 0) {
+    const newEnabled = item.status === 'paused'
+    await runAsyncAction({
+      action: () =>
+        updateBoundGateways(boundRoutes, (srs, bound) => {
+          const targetRouteId = routeId ?? bound.subRoute?.routeId
+          return srs.map((sr: any) =>
+            sr.routeId === targetRouteId ? { ...sr, enabled: newEnabled } : sr
           )
-        }
-      }
-      await Promise.all(promises)
-      toast.success(newEnabled ? '线路已同步启用' : '线路已同步暂停')
-      await fetchAll()
-      if (isRemoteNode.value) void refreshNodesNow()
-      return
-    }
-
-    // Single SubRoute or Fallback
-    const routeId = item.routeId ?? item.raw?.routeId
-    const inboundId = item.inboundId ?? item.raw?.inboundId
-    const gatewayTag = item.gatewayTag ?? item.raw?.gatewayTag
-
-    const targetGateway = inbounds.value.find((i) => i.id === inboundId || i.tag === gatewayTag)
-    if (!targetGateway) return
-
-    if (routeId && routeId > 0) {
-      const srs = targetGateway.subRoutes || []
-      for (const sr of srs) {
-        if (sr.routeId === routeId) {
-          const currentEnabled = sr.enabled !== false
-          sr.enabled = !currentEnabled
-        }
-      }
-      await api.put(`/inbounds/${targetGateway.id}`, {
-        ...targetGateway,
-        subRoutesJson: JSON.stringify(srs),
-      })
-    } else {
-      const currentEnabled = targetGateway.enabled !== false
-      await api.put(`/inbounds/${targetGateway.id}`, {
-        ...targetGateway,
-        enabled: !currentEnabled,
-      })
-    }
-    toast.success('状态已更新')
-    await fetchAll()
-    if (isRemoteNode.value) void refreshNodesNow()
-  } catch {
-    toast.error('更新状态失败')
+        }),
+      successMessage: newEnabled ? '线路已同步启用' : '线路已同步暂停',
+      errorPrefix: '更新状态失败',
+      onSuccess: refreshAfterMutation,
+    })
+    return
   }
+
+  const gw = findGateway(
+    item.inboundId ?? item.raw?.inboundId,
+    item.gatewayTag ?? item.raw?.gatewayTag
+  )
+  if (!gw) return
+
+  await runAsyncAction({
+    action: () => {
+      if (routeId && routeId > 0) {
+        const nextSrs = (gw.subRoutes || []).map((sr: any) =>
+          sr.routeId === routeId ? { ...sr, enabled: sr.enabled === false } : sr
+        )
+        return updateInbound(gw.id, { ...gw, subRoutesJson: JSON.stringify(nextSrs) })
+      }
+      return updateInbound(gw.id, { ...gw, enabled: gw.enabled === false })
+    },
+    successMessage: '状态已更新',
+    errorPrefix: '更新状态失败',
+    onSuccess: refreshAfterMutation,
+  })
 }
 
 const deleteChannel = async (item: any) => {
   const isFallback = item.category === 'fallback' || !item.routeId || item.routeId <= 0
   const name = item.name || item.title || item.raw?.name || '线路'
   const boundRoutes = item.raw?.boundRoutes
-  const isAggregated = boundRoutes && Array.isArray(boundRoutes) && boundRoutes.length > 0
+  const isAggregated = Array.isArray(boundRoutes) && boundRoutes.length > 0
+  const routeId = item.routeId ?? item.raw?.routeId
 
   const confirmMsg = isFallback
     ? `确定删除接入网关 "${item.gatewayTag || name}" 及其直通链路吗？`
     : isAggregated
       ? `确定删除聚合分流线路 "${name}" 吗？将从所有关联入口中同步移除。`
       : `确定删除分流线路 "${name}" 吗？`
-  const confirmed = await confirmDialog({
+
+  const gw = isAggregated
+    ? null
+    : findGateway(item.inboundId ?? item.raw?.inboundId, item.gatewayTag ?? item.raw?.gatewayTag)
+  if (!isAggregated && !gw) return
+
+  await runConfirmedAction({
     title: '删除分流链路',
     message: confirmMsg,
     confirmText: '确认删除',
     variant: 'destructive',
-  })
-  if (!confirmed) return
-
-  try {
-    if (isAggregated) {
-      const routeId = item.routeId ?? item.raw?.routeId
-      const promises = []
-
-      for (const bound of boundRoutes) {
-        const targetGateway = inbounds.value.find(
-          (i) => i.id === bound.inboundId || i.tag === bound.gatewayTag
-        )
-        if (targetGateway) {
-          const srs = (targetGateway.subRoutes || []).filter(
-            (s: any) => s.routeId !== (routeId ?? bound.subRoute?.routeId)
-          )
-          promises.push(
-            api.put(`/inbounds/${targetGateway.id}`, {
-              ...targetGateway,
-              subRoutesJson: JSON.stringify(srs),
-            })
-          )
-        }
+    action: () => {
+      if (isAggregated) {
+        return updateBoundGateways(boundRoutes, (srs, bound) => {
+          const targetRouteId = routeId ?? bound.subRoute?.routeId
+          return srs.filter((s: any) => s.routeId !== targetRouteId)
+        })
       }
-      await Promise.all(promises)
-      toast.success('聚合线路已从所有入口同步删除')
-      await fetchAll()
-      if (isRemoteNode.value) void refreshNodesNow()
-      return
-    }
-
-    const routeId = item.routeId ?? item.raw?.routeId
-    const inboundId = item.inboundId ?? item.raw?.inboundId
-    const gatewayTag = item.gatewayTag ?? item.raw?.gatewayTag
-
-    const targetGateway = inbounds.value.find((i) => i.id === inboundId || i.tag === gatewayTag)
-    if (!targetGateway) return
-
-    if (routeId && routeId > 0) {
-      const srs = (targetGateway.subRoutes || []).filter((s: any) => s.routeId !== routeId)
-      await api.put(`/inbounds/${targetGateway.id}`, {
-        ...targetGateway,
-        subRoutesJson: JSON.stringify(srs),
-      })
-      toast.success('线路已删除')
-    } else {
-      await api.delete(`/inbounds/${targetGateway.id}`)
-      toast.success('网关及线路已删除')
-    }
-    await fetchAll()
-    if (isRemoteNode.value) void refreshNodesNow()
-  } catch {
-    toast.error('删除线路失败')
-  }
+      if (routeId && routeId > 0) {
+        const nextSrs = (gw.subRoutes || []).filter((s: any) => s.routeId !== routeId)
+        return updateInbound(gw.id, { ...gw, subRoutesJson: JSON.stringify(nextSrs) })
+      }
+      return deleteInbound(gw.id)
+    },
+    successMessage: isAggregated
+      ? '聚合线路已从所有入口同步删除'
+      : routeId && routeId > 0
+        ? '线路已删除'
+        : '网关及线路已删除',
+    errorPrefix: '删除线路失败',
+    onSuccess: refreshAfterMutation,
+  })
 }
 
 let fetchSeq = 0
 
 const fetchAll = async () => {
   const seq = ++fetchSeq
-  const nodeQuery = `?nodeId=${selectedNodeId.value}`
+  const nodeId = selectedNodeId.value
   try {
-    const [inbRes, obRes, routeRes, uRes]: any = await Promise.all([
-      api.get(`/inbounds${nodeQuery}`),
-      api.get(`/outbounds${nodeQuery}`).catch(() => []),
-      api.get(`/routing${nodeQuery}`).catch(() => ({ rules: [] })),
-      api.get('/users').catch(() => []),
+    const [inbResult, obResult, routeResult, usersResult] = await Promise.allSettled([
+      getInbounds(nodeId),
+      getOutbounds(nodeId),
+      getRouting(nodeId),
+      getUsers(),
     ])
     if (seq !== fetchSeq) return
 
-    inbounds.value = (inbRes || []).map((ib: any) => {
-      let srs: any[] = []
-      try {
-        srs = JSON.parse(ib.subRoutesJson || '[]')
-      } catch {
-        /* ignore */
-      }
-      return { ...ib, subRoutes: srs }
-    })
-    outbounds.value = obRes || []
-    routing.value = routeRes || { rules: [] }
-    usersList.value = uRes || []
+    const failedParts: string[] = []
+
+    if (inbResult.status === 'fulfilled') {
+      const inbRes: any = inbResult.value
+      inbounds.value = (inbRes || []).map((ib: any) => {
+        const srs = safeJsonParse<any[]>(ib.subRoutesJson, [])
+        return { ...ib, subRoutes: Array.isArray(srs) ? srs : [] }
+      })
+    } else {
+      console.error(inbResult.reason)
+      failedParts.push(`入站（${getErrorMessage(inbResult.reason)}）`)
+    }
+
+    if (obResult.status === 'fulfilled') {
+      outbounds.value = Array.isArray(obResult.value) ? obResult.value : []
+    } else {
+      console.error(obResult.reason)
+      failedParts.push(`出站（${getErrorMessage(obResult.reason)}）`)
+    }
+
+    if (routeResult.status === 'fulfilled') {
+      routing.value = (routeResult.value as any) || { rules: [] }
+    } else {
+      console.error(routeResult.reason)
+      failedParts.push(`路由（${getErrorMessage(routeResult.reason)}）`)
+    }
+
+    if (usersResult.status === 'fulfilled') {
+      usersList.value = Array.isArray(usersResult.value) ? usersResult.value : []
+    } else {
+      console.error(usersResult.reason)
+      failedParts.push(`用户（${getErrorMessage(usersResult.reason)}）`)
+    }
+
+    if (failedParts.length > 0) {
+      toast.error('加载拓扑数据失败：' + failedParts.join('；'))
+    }
   } catch (err) {
+    if (seq !== fetchSeq) return
     console.error(err)
+    toast.error('加载拓扑数据失败：' + getErrorMessage(err))
   }
 }
 
@@ -517,8 +511,6 @@ watch(selectedNodeId, (nextId) => {
   void loadCachedRtt(nextId)
 })
 
-let isDeactivated = false
-
 onMounted(() => {
   if (nodesList.value.length === 0) {
     void loadNodes()
@@ -527,14 +519,8 @@ onMounted(() => {
   void loadCachedRtt(selectedNodeId.value)
 })
 
-onActivated(() => {
-  if (!isDeactivated) return
-  isDeactivated = false
+useKeepAliveRefresh(() => {
   void fetchAll()
   void loadCachedRtt(selectedNodeId.value)
-})
-
-onDeactivated(() => {
-  isDeactivated = true
 })
 </script>

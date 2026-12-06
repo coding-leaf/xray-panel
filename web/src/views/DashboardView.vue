@@ -8,16 +8,11 @@
         <div class="flex items-center gap-2">
           <h1 class="text-lg font-semibold text-foreground tracking-tight">运行监控与仪表盘</h1>
           <Badge
-            :variant="dashboard?.metrics?.xrayRunning ? 'default' : 'destructive'"
+            :variant="headerStatusBadge.variant"
             class="text-[10px] font-mono flex items-center gap-1"
           >
-            <span
-              class="w-1.5 h-1.5 rounded-full"
-              :class="
-                dashboard?.metrics?.xrayRunning ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
-              "
-            ></span>
-            <span>Xray {{ dashboard?.metrics?.xrayRunning ? '运行中' : '已停止' }}</span>
+            <span class="w-1.5 h-1.5 rounded-full" :class="headerStatusBadge.dotClass"></span>
+            <span>{{ headerStatusBadge.label }}</span>
           </Badge>
         </div>
         <p class="text-xs text-muted-foreground mt-0.5">
@@ -37,6 +32,26 @@
           <span>刷新</span>
         </Button>
       </div>
+    </div>
+
+    <!-- Master Dashboard Error Banner -->
+    <div
+      v-if="masterError"
+      class="p-3 rounded-lg border bg-amber-950/20 border-amber-800/40 text-amber-300 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+    >
+      <div class="flex items-center gap-2.5 min-w-0">
+        <AlertTriangle class="w-4 h-4 shrink-0 text-amber-400" />
+        <div class="min-w-0">
+          <p class="font-semibold text-xs">主控运行状态获取失败</p>
+          <p class="text-[11px] opacity-90 mt-0.5 font-mono break-all">
+            {{ masterError }}
+          </p>
+        </div>
+      </div>
+      <Button variant="secondary" size="sm" :loading="refreshing" @click="refreshAll">
+        <RefreshCw class="w-3.5 h-3.5 mr-1" />
+        <span>重试</span>
+      </Button>
     </div>
 
     <!-- Reality 域名异常/临期告警横幅 -->
@@ -201,10 +216,7 @@
         >
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 min-w-0">
-              <span
-                class="w-2 h-2 rounded-full shrink-0"
-                :class="dashboard?.metrics?.xrayRunning ? 'bg-emerald-400' : 'bg-rose-500'"
-              />
+              <span class="w-2 h-2 rounded-full shrink-0" :class="masterCardStatusBadge.dotClass" />
               <span class="text-xs font-semibold text-foreground truncate">本机 Master</span>
               <span
                 class="px-1 py-0.2 rounded text-[10px] font-mono bg-neutral-800 text-neutral-300 border border-border shrink-0"
@@ -212,11 +224,8 @@
                 #0
               </span>
             </div>
-            <Badge
-              :variant="dashboard?.metrics?.xrayRunning ? 'success' : 'destructive'"
-              class="text-[10px] shrink-0"
-            >
-              {{ dashboard?.metrics?.xrayRunning ? '本机运行' : '核心停止' }}
+            <Badge :variant="masterCardStatusBadge.variant" class="text-[10px] shrink-0">
+              {{ masterCardStatusBadge.label }}
             </Badge>
           </div>
 
@@ -243,7 +252,7 @@
 
         <!-- Remote Managed Nodes -->
         <router-link
-          v-for="{ node, quota, syncBadge, desiredBadge } in nodeDisplayRows"
+          v-for="{ node, quota, syncStatus, desiredBadge } in nodeDisplayRows"
           :key="node.id"
           :to="`/nodes/${node.id}`"
           class="block p-3 rounded-md bg-neutral-900/60 border border-border/70 hover:border-cyan-500/40 hover:bg-neutral-900 transition-colors space-y-2"
@@ -261,9 +270,7 @@
                 #{{ node.id }}
               </span>
             </div>
-            <Badge :variant="syncBadge.variant" class="text-[10px] shrink-0">
-              {{ syncBadge.label }}
-            </Badge>
+            <NodeSyncStatusBadge :node="node" :sync-status="syncStatus" compact />
           </div>
 
           <div
@@ -500,7 +507,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onDeactivated } from 'vue'
 
 defineOptions({ name: 'DashboardView' })
 import {
@@ -520,35 +527,95 @@ import {
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
 import { toast } from '../utils/toast'
-import { confirmDialog } from '../utils/confirm'
-import { formatBytes } from '../utils/format'
+import { getErrorMessage } from '../utils/error'
+import { formatBytes, formatUptime } from '../utils/format'
 import api from '../api'
+import { restartService } from '../api/dashboard'
 import { getRealityStatus, type RealitySummaryStatus } from '../api/reality'
-import { getNodeSyncStatus, type NodeItem } from '../api/nodes'
+import { getNodeSyncStatus } from '../api/nodes'
 import { useActiveNode } from '../composables/useActiveNode'
+import { runConfirmedAction } from '../composables/useConfirmedAction'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
 import { useMasterDashboard } from '../composables/useMasterDashboard'
+import { useVisibilityPoll } from '../composables/useVisibilityPoll'
+import NodeSyncStatusBadge from './nodes/components/NodeSyncStatusBadge.vue'
 import { getDesiredStateBadge, getNodeQuotaStats } from './nodes/composables/useNodes'
 
 const { nodesList, loadNodes, refreshNodesNow, startListPolling, stopListPolling } = useActiveNode()
 const {
   masterDashboard: dashboard,
   masterLoading: refreshing,
+  masterLoaded,
+  masterError,
   masterInboundCount,
   masterUpBytes: masterTrafficUp,
   masterDownBytes: masterTrafficDown,
   fetchMasterDashboard,
 } = useMasterDashboard()
 
+const headerStatusBadge = computed(() => {
+  if (masterError.value) {
+    return {
+      variant: 'warning' as const,
+      dotClass: 'bg-amber-400',
+      label: '状态获取失败',
+    }
+  }
+  if (!masterLoaded.value) {
+    return {
+      variant: 'secondary' as const,
+      dotClass: 'bg-neutral-400',
+      label: '检测中',
+    }
+  }
+  return dashboard.value?.metrics?.xrayRunning
+    ? {
+        variant: 'default' as const,
+        dotClass: 'bg-emerald-400 animate-pulse',
+        label: 'Xray 运行中',
+      }
+    : {
+        variant: 'destructive' as const,
+        dotClass: 'bg-rose-400',
+        label: 'Xray 已停止',
+      }
+})
+
+const masterCardStatusBadge = computed(() => {
+  if (masterError.value) {
+    return {
+      variant: 'warning' as const,
+      dotClass: 'bg-amber-400',
+      label: '状态获取失败',
+    }
+  }
+  if (!masterLoaded.value) {
+    return {
+      variant: 'secondary' as const,
+      dotClass: 'bg-neutral-400',
+      label: '检测中',
+    }
+  }
+  return dashboard.value?.metrics?.xrayRunning
+    ? {
+        variant: 'success' as const,
+        dotClass: 'bg-emerald-400',
+        label: '本机运行',
+      }
+    : {
+        variant: 'destructive' as const,
+        dotClass: 'bg-rose-500',
+        label: '核心停止',
+      }
+})
+
 const REALITY_REFRESH_INTERVAL_MS = 60_000
 
 const restarting = ref(false)
 const realitySummary = ref<RealitySummaryStatus | null>(null)
-let timer: ReturnType<typeof setInterval> | null = null
-let dashboardPollInFlight = false
 let lastRealityFetchAt = 0
 let isUnmounted = false
-let isDeactivated = false
-let pollingActive = false
+let listPollingActive = false
 
 const onlineNodesCount = computed(() => {
   const masterOnline = dashboard.value?.metrics?.xrayRunning ? 1 : 0
@@ -556,18 +623,11 @@ const onlineNodesCount = computed(() => {
   return masterOnline + remoteOnline
 })
 
-const getSyncBadge = (node: NodeItem) => {
-  const status = getNodeSyncStatus(node)
-  if (status === 'error') return { label: '同步失败', variant: 'destructive' as const }
-  if (status === 'synced') return { label: '已同步', variant: 'success' as const }
-  return { label: '待同步', variant: 'warning' as const }
-}
-
 const nodeDisplayRows = computed(() =>
   nodesList.value.map((node) => ({
     node,
     quota: getNodeQuotaStats(node),
-    syncBadge: getSyncBadge(node),
+    syncStatus: getNodeSyncStatus(node),
     desiredBadge: getDesiredStateBadge(node.desiredState),
   }))
 )
@@ -579,13 +639,10 @@ const realityAlertCount = computed(() => {
 
 const fetchRealityAlerts = async () => {
   try {
-    const rawRes: any = await getRealityStatus()
+    const summary = await getRealityStatus()
     if (isUnmounted) return
     lastRealityFetchAt = Date.now()
-    realitySummary.value =
-      rawRes?.data && typeof rawRes.data === 'object' && rawRes.data.totalChecked !== undefined
-        ? rawRes.data
-        : rawRes
+    realitySummary.value = summary
   } catch {
     // 静默降级
   }
@@ -606,6 +663,9 @@ const fetchData = async (options?: {
       onError: (err) => {
         if (!isUnmounted) {
           console.error(err)
+          if (showLoading) {
+            toast.error('获取主控运行状态失败：' + getErrorMessage(err))
+          }
         }
       },
     }),
@@ -624,109 +684,61 @@ const refreshAll = async () => {
 }
 
 const pollDashboard = async (forceReality = false) => {
-  if (dashboardPollInFlight || refreshing.value) return
-  dashboardPollInFlight = true
-  try {
-    const shouldRefreshReality =
-      forceReality || Date.now() - lastRealityFetchAt >= REALITY_REFRESH_INTERVAL_MS
-    await fetchData({ includeReality: shouldRefreshReality, showLoading: false })
-  } finally {
-    dashboardPollInFlight = false
-  }
+  const shouldRefreshReality =
+    forceReality || Date.now() - lastRealityFetchAt >= REALITY_REFRESH_INTERVAL_MS
+  await fetchData({ includeReality: shouldRefreshReality, showLoading: false })
 }
 
-const restartXray = async () => {
-  const confirmed = await confirmDialog({
+const dashboardPoll = useVisibilityPoll(() => pollDashboard(false), {
+  intervalMs: 4000,
+  canRun: () => !refreshing.value,
+})
+
+const restartXray = () =>
+  runConfirmedAction({
     title: '重启 Xray 核心',
     message: '确认全量重启 Xray 核心进程吗？（重启耗时约 1 秒）',
     confirmText: '确认重启',
     variant: 'warning',
+    loading: restarting,
+    action: restartService,
+    successMessage: 'Xray 核心已重启',
+    errorPrefix: '重启失败',
+    onSuccess: () => fetchData(),
   })
-  if (!confirmed) return
-  restarting.value = true
-  try {
-    await api.post('/service/restart')
-    await fetchData()
-    toast.success('Xray 核心已重启')
-  } catch (err: any) {
-    toast.error('重启失败：' + err)
-  } finally {
-    restarting.value = false
-  }
-}
 
-const formatSpeed = (bps: number) => {
-  return formatBytes(bps) + '/s'
-}
+const formatSpeed = (bps: number) => `${formatBytes(bps)}/s`
 
-const formatUptime = (seconds: number) => {
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor((seconds % 86400) / 3600)
-  const mins = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days}天 ${hours}小时 ${mins}分`
-  return `${hours}小时 ${mins}分`
-}
-
-const handleVisibilityChange = () => {
-  if (isDeactivated || isUnmounted) return
-  if (document.hidden) {
-    if (timer) {
-      clearInterval(timer)
-      timer = null
-    }
-  } else {
-    void pollDashboard(false)
-    if (!timer) {
-      timer = setInterval(() => {
-        void pollDashboard(false)
-      }, 4000)
-    }
-  }
-}
-
-const startDashboardPolling = () => {
-  if (pollingActive) return
-  pollingActive = true
+const enableNodeListPolling = () => {
+  if (listPollingActive) return
+  listPollingActive = true
   startListPolling()
-  if (!timer && !document.hidden) {
-    timer = setInterval(() => {
-      void pollDashboard(false)
-    }, 4000)
-  }
-  document.addEventListener('visibilitychange', handleVisibilityChange)
 }
 
-const stopDashboardPolling = () => {
-  if (!pollingActive) return
-  pollingActive = false
+const disableNodeListPolling = () => {
+  if (!listPollingActive) return
+  listPollingActive = false
   stopListPolling()
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
-  document.removeEventListener('visibilitychange', handleVisibilityChange)
 }
 
 onMounted(() => {
   void loadNodes()
-  startDashboardPolling()
+  enableNodeListPolling()
+  dashboardPoll.start()
   void fetchData({ includeReality: true, showLoading: !dashboard.value })
 })
 
-onActivated(() => {
-  if (!isDeactivated) return
-  isDeactivated = false
-  startDashboardPolling()
-  void pollDashboard(false)
+useKeepAliveRefresh(() => {
+  enableNodeListPolling()
+  void dashboardPoll.triggerNow()
 })
 
 onDeactivated(() => {
-  isDeactivated = true
-  stopDashboardPolling()
+  disableNodeListPolling()
 })
 
 onUnmounted(() => {
   isUnmounted = true
-  stopDashboardPolling()
+  disableNodeListPolling()
 })
 </script>

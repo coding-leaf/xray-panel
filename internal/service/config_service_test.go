@@ -60,6 +60,15 @@ func (m *mockInboundRepoForConfig) ListAll(ctx context.Context) ([]domain.Inboun
 	return nil, nil
 }
 
+func (m *mockInboundRepoForConfig) GetByTag(ctx context.Context, tag string) (*domain.Inbound, error) {
+	for _, inb := range m.created {
+		if inb.Tag == tag {
+			return inb, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
 type mockConfigStorage struct {
 	service.ConfigStorage
 }

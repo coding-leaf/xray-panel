@@ -4,6 +4,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"panel/internal/pkg/safego"
 )
 
 const (
@@ -47,7 +49,9 @@ func New[T any](defaultTTL, cleanupInterval time.Duration) *Cache[T] {
 	c := &Cache[T]{inner: inner}
 
 	if cleanupInterval > 0 {
-		go inner.startJanitor(cleanupInterval)
+		safego.Go("cache-janitor", func() {
+			inner.startJanitor(cleanupInterval)
+		})
 		runtime.SetFinalizer(c, stopCache[T])
 	}
 

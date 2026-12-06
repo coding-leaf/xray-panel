@@ -202,6 +202,7 @@ import Input from '../../../components/ui/Input.vue'
 import FormField from '../../../components/ui/FormField.vue'
 import { getNodeInstallScript } from '../../../api/nodes'
 import { copyText } from '../../../utils/clipboard'
+import { getErrorMessage } from '../../../utils/error'
 import type { NodeTokenModalState } from '../types'
 
 const INSTALL_AGENT_SCRIPT_URL =
@@ -267,9 +268,9 @@ const loadInstallScript = async () => {
   try {
     const res = await getNodeInstallScript(props.modalState.nodeId, masterUrl.value)
     rawScript.value = res.script || ''
-  } catch (err: any) {
+  } catch (err) {
     rawScript.value = ''
-    scriptError.value = '生成安装脚本失败：' + (err?.message || err)
+    scriptError.value = '生成安装脚本失败：' + getErrorMessage(err)
   } finally {
     loadingScript.value = false
   }

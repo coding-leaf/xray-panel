@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"net/http"
 
 	"panel/internal/service"
@@ -44,12 +45,12 @@ func (h *GeoDataHandler) UpdateGeoData(c *gin.Context) {
 	}
 	if nodeID > 0 {
 		if h.nodeSvc == nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "node service not configured"})
+			writeInternalError(c, "node service not configured", errors.New("node service not configured"))
 			return
 		}
 		resp, err := h.nodeSvc.RequestNodeGeoUpdate(c.Request.Context(), nodeID)
 		if err != nil {
-			writePerNodeConfigError(c, err)
+			writeDomainError(c, err, "failed to trigger remote geodata update")
 			return
 		}
 		c.JSON(http.StatusAccepted, resp)
@@ -57,7 +58,11 @@ func (h *GeoDataHandler) UpdateGeoData(c *gin.Context) {
 	}
 
 	if err := h.geoSvc.TriggerUpdate(); err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		if errors.Is(err, service.ErrGeoDataShuttingDown) {
+			writeJSONError(c, http.StatusServiceUnavailable, ErrCodeServiceUnavailable, err.Error())
+			return
+		}
+		writeDomainError(c, err, "failed to trigger geodata update")
 		return
 	}
 	c.JSON(http.StatusAccepted, gin.H{"message": "GeoData 规则库更新任务已在后台启动"})

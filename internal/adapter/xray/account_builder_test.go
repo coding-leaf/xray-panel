@@ -4,8 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"panel/internal/adapter/xray/proto"
 	"panel/internal/domain"
+	"panel/internal/xrayrpc"
+	"panel/internal/xrayrpc/proto"
 )
 
 func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
@@ -20,7 +21,7 @@ func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
 			Protocol:       "vless",
 			StreamSettings: `{"network":"tcp","security":"reality"}`,
 		}
-		msg, err := BuildAccountMessage(inb, user)
+		msg, err := xrayrpc.BuildAccountMessage(inb, user)
 		if err != nil {
 			t.Fatalf("BuildAccountMessage failed: %v", err)
 		}
@@ -33,7 +34,7 @@ func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
 		inb := &domain.Inbound{
 			Protocol: "vmess",
 		}
-		msg, err := BuildAccountMessage(inb, user)
+		msg, err := xrayrpc.BuildAccountMessage(inb, user)
 		if err != nil {
 			t.Fatalf("BuildAccountMessage failed: %v", err)
 		}
@@ -46,7 +47,7 @@ func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
 		inb := &domain.Inbound{
 			Protocol: "trojan",
 		}
-		msg, err := BuildAccountMessage(inb, user)
+		msg, err := xrayrpc.BuildAccountMessage(inb, user)
 		if err != nil {
 			t.Fatalf("BuildAccountMessage failed: %v", err)
 		}
@@ -60,7 +61,7 @@ func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
 			Protocol:     "shadowsocks",
 			SettingsJSON: `{"method":"chacha20-poly1305"}`,
 		}
-		msg, err := BuildAccountMessage(inb, user)
+		msg, err := xrayrpc.BuildAccountMessage(inb, user)
 		if err != nil {
 			t.Fatalf("BuildAccountMessage failed: %v", err)
 		}
@@ -74,7 +75,7 @@ func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
 			Protocol:     "shadowsocks",
 			SettingsJSON: `{"method":"2022-blake3-aes-128-gcm"}`,
 		}
-		msg, err := BuildAccountMessage(inb, user)
+		msg, err := xrayrpc.BuildAccountMessage(inb, user)
 		if err != nil {
 			t.Fatalf("BuildAccountMessage failed: %v", err)
 		}
@@ -99,7 +100,7 @@ func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
 			Protocol:     "ss2022",
 			SettingsJSON: `{"method":"2022-blake3-aes-256-gcm"}`,
 		}
-		msg, err := BuildAccountMessage(inb, user)
+		msg, err := xrayrpc.BuildAccountMessage(inb, user)
 		if err != nil {
 			t.Fatalf("BuildAccountMessage failed: %v", err)
 		}
@@ -112,7 +113,7 @@ func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
 		inb := &domain.Inbound{
 			Protocol: "unknown-proto",
 		}
-		_, err := BuildAccountMessage(inb, user)
+		_, err := xrayrpc.BuildAccountMessage(inb, user)
 		if err == nil {
 			t.Errorf("expected error for unsupported protocol, got nil")
 		}
@@ -123,21 +124,28 @@ func TestAccountRegistry_BuildAccountMessage(t *testing.T) {
 }
 
 // 确保动态注册新协议策略的能力
-type mockCustomAccountBuilder struct{}
+type mockCustomProtocolAdapter struct{}
 
-func (m *mockCustomAccountBuilder) Protocol() string {
+func (m *mockCustomProtocolAdapter) Protocol() string {
 	return "custom-mock"
 }
 
-func (m *mockCustomAccountBuilder) BuildAccount(inbound *domain.Inbound, user *domain.User, accessor *InboundStreamAccessor) (*proto.TypedMessage, error) {
+func (m *mockCustomProtocolAdapter) CompileClients(inbound *domain.Inbound, users []domain.User, accessor *xrayrpc.StreamAccessor) ([]xrayrpc.XrayClient, error) {
+	return nil, nil
+}
+
+func (m *mockCustomProtocolAdapter) BuildAccount(inbound *domain.Inbound, user *domain.User, accessor *xrayrpc.StreamAccessor) (*proto.TypedMessage, error) {
 	return &proto.TypedMessage{
 		Type: "custom.mock.Account",
 	}, nil
 }
 
+func (m *mockCustomProtocolAdapter) DecorateSettings(inbound *domain.Inbound, settingsMap map[string]interface{}) {
+}
+
 func TestAccountRegistry_DynamicRegistration(t *testing.T) {
-	reg := NewAccountRegistry()
-	reg.Register(&mockCustomAccountBuilder{})
+	reg := xrayrpc.NewProtocolRegistry()
+	reg.Register(&mockCustomProtocolAdapter{})
 
 	user := &domain.User{UUID: "123"}
 	inb := &domain.Inbound{Protocol: "custom-mock"}
@@ -152,7 +160,7 @@ func TestAccountRegistry_DynamicRegistration(t *testing.T) {
 }
 
 func TestProtocolRegistry_DirectAndResolve(t *testing.T) {
-	reg := NewProtocolRegistry()
+	reg := xrayrpc.NewProtocolRegistry()
 
 	// 1. Verify standard resolution
 	adVless, ok := reg.ResolveAdapter(&domain.Inbound{Protocol: "vless"})
@@ -180,7 +188,7 @@ func TestProtocolRegistry_DirectAndResolve(t *testing.T) {
 }
 
 func TestShadowsocks2022Adapter_CompileClients(t *testing.T) {
-	adapter := &Shadowsocks2022Adapter{}
+	adapter := &xrayrpc.Shadowsocks2022Adapter{}
 	users := []domain.User{
 		{Email: "user@test.com", UUID: "7117295b-4362-0000-a133-b969344dfcd5", Enabled: true, InboundTags: "ss-in"},
 	}
@@ -232,7 +240,7 @@ func TestShadowsocks2022Adapter_CompileClients(t *testing.T) {
 }
 
 func TestTrojanAdapter_CompileClients_FixedPassword(t *testing.T) {
-	adapter := &TrojanAdapter{}
+	adapter := &xrayrpc.TrojanAdapter{}
 	users := []domain.User{
 		{
 			Email:       "u1@example.com",
@@ -286,7 +294,7 @@ func TestTrojanAdapter_CompileClients_FixedPassword(t *testing.T) {
 }
 
 func TestHTTPAndDokodemoDoorAdapters(t *testing.T) {
-	reg := DefaultProtocolRegistry()
+	reg := xrayrpc.DefaultProtocolRegistry()
 
 	t.Run("HTTPAdapter registered and decorates", func(t *testing.T) {
 		a, ok := reg.Get("http")
@@ -327,13 +335,13 @@ func TestHTTPAndDokodemoDoorAdapters(t *testing.T) {
 	})
 
 	t.Run("SupportsDynamicUserManagement helper", func(t *testing.T) {
-		if !SupportsDynamicUserManagement("vless") {
+		if !xrayrpc.SupportsDynamicUserManagement("vless") {
 			t.Errorf("expected vless supported")
 		}
-		if SupportsDynamicUserManagement("socks") {
+		if xrayrpc.SupportsDynamicUserManagement("socks") {
 			t.Errorf("expected socks not supported")
 		}
-		if SupportsDynamicUserManagement("dokodemo-door") {
+		if xrayrpc.SupportsDynamicUserManagement("dokodemo-door") {
 			t.Errorf("expected dokodemo-door not supported")
 		}
 	})

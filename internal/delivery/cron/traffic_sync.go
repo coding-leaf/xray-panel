@@ -8,6 +8,7 @@ import (
 
 	"panel/internal/app"
 	"panel/internal/domain"
+	"panel/internal/pkg/safego"
 	"panel/internal/service"
 )
 
@@ -119,76 +120,88 @@ func (j *TrafficSyncJob) Start(ctx context.Context) error {
 
 	// 1. 独立外部告警与周期维护协程：执行月度流量重置、节点批次表清理、IP 限流巡检与异步有界 Telegram 告警（不依赖 xrayManager）
 	wg.Add(1)
-	go func() {
+	safego.Go("traffic-sync-maintenance", func() {
 		defer wg.Done()
 		defer alertTicker.Stop()
 		defer ticketCleanTicker.Stop()
 		defer ipLimitTicker.Stop()
 
-		startupPruneCtx, startupPruneCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		j.pruneOldNodeTrafficBatchesIfNeeded(startupPruneCtx, time.Now())
-		startupPruneCancel()
+		func() {
+			defer safego.Recover("traffic-sync-startup-prune", nil)
+			startupPruneCtx, startupPruneCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			j.pruneOldNodeTrafficBatchesIfNeeded(startupPruneCtx, time.Now())
+			startupPruneCancel()
+		}()
 
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ipLimitTicker.C:
-				if j.ipLimitSvc != nil {
-					ipCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-					if err := j.ipLimitSvc.Evaluate(ipCtx); err != nil && ctx.Err() == nil {
-						slog.Warn("Failed to evaluate user IP limit policy", slog.String("error", err.Error()))
+				func() {
+					defer safego.Recover("traffic-sync-ip-limit", nil)
+					if j.ipLimitSvc != nil {
+						ipCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+						if err := j.ipLimitSvc.Evaluate(ipCtx); err != nil && ctx.Err() == nil {
+							slog.Warn("Failed to evaluate user IP limit policy", slog.String("error", err.Error()))
+						}
+						cancel()
 					}
-					cancel()
-				}
+				}()
 			case <-ticketCleanTicker.C:
-				if j.ticketRepo != nil {
-					if err := j.ticketRepo.CleanExpired(ctx); err != nil {
-						slog.Warn("Failed to clean expired tickets", slog.String("error", err.Error()))
+				func() {
+					defer safego.Recover("traffic-sync-ticket-clean", nil)
+					if j.ticketRepo != nil {
+						if err := j.ticketRepo.CleanExpired(ctx); err != nil {
+							slog.Warn("Failed to clean expired tickets", slog.String("error", err.Error()))
+						}
 					}
-				}
+				}()
 			case <-alertTicker.C:
-				j.pruneOldNodeTrafficBatchesIfNeeded(ctx, time.Now())
-				if j.userSvc != nil {
-					if err := j.userSvc.CheckAndResetMonthlyTraffic(ctx); err != nil {
-						slog.Warn("Failed to check and reset monthly traffic", slog.String("error", err.Error()))
+				func() {
+					defer safego.Recover("traffic-sync-alert-tick", nil)
+					j.pruneOldNodeTrafficBatchesIfNeeded(ctx, time.Now())
+					if j.userSvc != nil {
+						if err := j.userSvc.CheckAndResetMonthlyTraffic(ctx); err != nil {
+							slog.Warn("Failed to check and reset monthly traffic", slog.String("error", err.Error()))
+						}
 					}
-				}
-				if j.nodeSvc != nil {
-					if err := j.nodeSvc.CheckAndResetMonthlyTraffic(ctx); err != nil {
-						slog.Warn("Failed to check and reset node monthly traffic", slog.String("error", err.Error()))
+					if j.nodeSvc != nil {
+						if err := j.nodeSvc.CheckAndResetMonthlyTraffic(ctx); err != nil {
+							slog.Warn("Failed to check and reset node monthly traffic", slog.String("error", err.Error()))
+						}
 					}
-				}
-				if j.alertSvc != nil {
-					select {
-					case alertSem <- struct{}{}:
-						wg.Add(1)
-						go func() {
-							defer wg.Done()
-							defer func() { <-alertSem }()
+					if j.alertSvc != nil {
+						select {
+						case alertSem <- struct{}{}:
+							wg.Add(1)
+							safego.Go("traffic-sync-alert-check", func() {
+								defer wg.Done()
+								defer func() { <-alertSem }()
 
-							alertCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-							defer cancel()
-							if err := j.alertSvc.CheckTrafficQuotas(alertCtx); err != nil {
-								slog.Warn("Failed to check traffic quotas", slog.String("error", err.Error()))
-							}
-							if err := j.alertSvc.CheckNodeQuotas(alertCtx); err != nil {
-								slog.Warn("Failed to check node quotas", slog.String("error", err.Error()))
-							}
-							if err := j.alertSvc.CheckSystemLoad(alertCtx); err != nil {
-								slog.Warn("Failed to check system load", slog.String("error", err.Error()))
-							}
-							if err := j.alertSvc.CheckCertificates(alertCtx); err != nil {
-								slog.Warn("Failed to check certificates", slog.String("error", err.Error()))
-							}
-						}()
-					default:
-						slog.Warn("Skipping overlapping periodic alert check while previous run is still active")
+								alertCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+								defer cancel()
+								if err := j.alertSvc.CheckTrafficQuotas(alertCtx); err != nil {
+									slog.Warn("Failed to check traffic quotas", slog.String("error", err.Error()))
+								}
+								if err := j.alertSvc.CheckNodeQuotas(alertCtx); err != nil {
+									slog.Warn("Failed to check node quotas", slog.String("error", err.Error()))
+								}
+								if err := j.alertSvc.CheckSystemLoad(alertCtx); err != nil {
+									slog.Warn("Failed to check system load", slog.String("error", err.Error()))
+								}
+								if err := j.alertSvc.CheckCertificates(alertCtx); err != nil {
+									slog.Warn("Failed to check certificates", slog.String("error", err.Error()))
+								}
+							})
+						default:
+							slog.Warn("Skipping overlapping periodic alert check while previous run is still active")
+						}
 					}
-				}
+				}()
 			}
 		}
-	}()
+	})
 
 	// 2. 核心流量监控采集循环：基于 time.Ticker 循环采集，收到 ctx.Done() 后执行最后一次数据刷盘
 	for {
@@ -209,6 +222,7 @@ func (j *TrafficSyncJob) Start(ctx context.Context) error {
 }
 
 func (j *TrafficSyncJob) syncOnce(ctx context.Context) {
+	defer safego.Recover("traffic-sync-once", nil)
 	if j.xrayManager == nil {
 		return
 	}

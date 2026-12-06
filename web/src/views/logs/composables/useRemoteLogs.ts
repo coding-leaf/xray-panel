@@ -1,7 +1,8 @@
 import { computed, ref, shallowRef, watch, type Ref } from 'vue'
-import api, { type RemoteLogResponse } from '../../../api'
+import { getLogs, type RemoteLogResponse } from '../../../api'
 import { useNodeCommandPoll } from '../../../composables/useNodeCommandPoll'
 import { copyText } from '../../../utils/clipboard'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 
 export function highlightLogLine(line: string): string {
@@ -73,13 +74,12 @@ export function useRemoteLogs(effectiveNodeId: Ref<number>) {
     remoteError.value = ''
 
     try {
-      const params = new URLSearchParams()
-      params.append('nodeId', String(nodeId))
-      params.append('service', remoteService.value)
-      params.append('lines', String(remoteLines.value))
-      params.append('refresh', 'true')
-
-      const res = await api.get<RemoteLogResponse>(`/logs?${params.toString()}`)
+      const res = await getLogs<RemoteLogResponse>({
+        nodeId,
+        service: remoteService.value,
+        lines: remoteLines.value,
+        refresh: true,
+      })
       if (commandPoll.isStale(reqSeq, nodeId)) return
 
       remoteLogResult.value = res || null
@@ -132,8 +132,8 @@ export function useRemoteLogs(effectiveNodeId: Ref<number>) {
               error: errMsg,
             }
           },
-          onError: (err: any, commandId) => {
-            const msg = typeof err === 'string' ? err : err?.message || '查询远端日志状态失败'
+          onError: (err, commandId) => {
+            const msg = getErrorMessage(err, '查询远端日志状态失败')
             remoteError.value = msg
             remoteLogResult.value = {
               nodeId,
@@ -149,9 +149,9 @@ export function useRemoteLogs(effectiveNodeId: Ref<number>) {
           },
         })
       }
-    } catch (err: any) {
+    } catch (err) {
       if (commandPoll.isStale(reqSeq, nodeId)) return
-      const msg = typeof err === 'string' ? err : err?.message || '拉取远端日志失败'
+      const msg = getErrorMessage(err, '拉取远端日志失败')
       remoteError.value = msg
       toast.error('拉取远端日志失败：' + msg)
     } finally {

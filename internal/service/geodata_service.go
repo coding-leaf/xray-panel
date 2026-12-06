@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,11 +15,19 @@ import (
 
 	"panel/internal/domain"
 	"panel/internal/pkg/geodata"
+	"panel/internal/pkg/safego"
 )
 
 const (
 	defaultGeoDataHTTPTimeout = 180 * time.Second
 	defaultGeoDataJobTimeout  = 6 * time.Minute
+)
+
+var (
+	// ErrGeoDataShuttingDown indicates a GeoData update was rejected because the server is shutting down.
+	ErrGeoDataShuttingDown = errors.New("服务正在关闭，无法启动规则库更新")
+	// ErrGeoDataUpdating indicates a GeoData update is already in progress.
+	ErrGeoDataUpdating = fmt.Errorf("%w: 规则库正在更新中，请稍候...", domain.ErrAlreadyExists)
 )
 
 type CoreController interface {
@@ -123,10 +133,10 @@ func (s *GeoDataService) Shutdown(ctx context.Context) error {
 	}
 
 	done := make(chan struct{})
-	go func() {
+	safego.Go("geodata-shutdown-waiter", func() {
+		defer close(done)
 		s.workerWG.Wait()
-		close(done)
-	}()
+	})
 
 	if ctx == nil {
 		<-done
@@ -177,7 +187,12 @@ func (s *GeoDataService) GetStatus(ctx context.Context) (*GeoDataStatus, error) 
 	}
 
 	if s.manager != nil {
-		status.CoreVersion, _ = s.manager.GetVersion(ctx)
+		version, err := s.manager.GetVersion(ctx)
+		if err != nil {
+			slog.Warn("Failed to get Xray core version for GeoData status", slog.String("error", err.Error()))
+		} else {
+			status.CoreVersion = version
+		}
 	}
 
 	return status, nil
@@ -200,11 +215,11 @@ func (s *GeoDataService) TriggerUpdate() error {
 	s.progressMu.Lock()
 	if s.shuttingDown || (s.baseCtx != nil && s.baseCtx.Err() != nil) {
 		s.progressMu.Unlock()
-		return fmt.Errorf("服务正在关闭，无法启动规则库更新")
+		return ErrGeoDataShuttingDown
 	}
 	if s.progress.IsUpdating {
 		s.progressMu.Unlock()
-		return fmt.Errorf("规则库正在更新中，请稍候...")
+		return ErrGeoDataUpdating
 	}
 	s.progress = GeoDataProgress{
 		IsUpdating: true,
@@ -225,12 +240,31 @@ func (s *GeoDataService) TriggerUpdate() error {
 
 func (s *GeoDataService) runUpdateWorker(parentCtx context.Context) {
 	defer s.workerWG.Done()
+	defer safego.Recover("geodata-update-worker", func(r any, _ []byte) {
+		s.setProgress(GeoDataProgress{
+			IsUpdating: false,
+			Step:       "error",
+			Percentage: 0,
+			Message:    fmt.Sprintf("GeoData 更新发生异常: %v", r),
+			Error:      fmt.Sprintf("panic: %v", r),
+		})
+	})
 
 	ctx, cancel := context.WithTimeout(parentCtx, defaultGeoDataJobTimeout)
 	defer cancel()
 
 	dataDir := s.getGeoDataDir(ctx)
-	_ = os.MkdirAll(dataDir, 0o755)
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		slog.Error("Failed to create GeoData directory", slog.String("dir", dataDir), slog.String("error", err.Error()))
+		s.setProgress(GeoDataProgress{
+			IsUpdating: false,
+			Step:       "error",
+			Percentage: 0,
+			Message:    "创建 GeoData 目录失败: " + err.Error(),
+			Error:      err.Error(),
+		})
+		return
+	}
 
 	client := geodata.NewHTTPClient(defaultGeoDataHTTPTimeout)
 
@@ -293,8 +327,19 @@ func (s *GeoDataService) runUpdateWorker(parentCtx context.Context) {
 
 	if s.manager != nil {
 		restartCtx, restartCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		_ = s.manager.RestartService(restartCtx)
+		restartErr := s.manager.RestartService(restartCtx)
 		restartCancel()
+		if restartErr != nil {
+			slog.Error("Failed to restart Xray service after GeoData update", slog.String("error", restartErr.Error()))
+			s.setProgress(GeoDataProgress{
+				IsUpdating: false,
+				Step:       "error",
+				Percentage: 96,
+				Message:    "规则库已下载，但重启 Xray 核心失败: " + restartErr.Error(),
+				Error:      restartErr.Error(),
+			})
+			return
+		}
 	}
 
 	select {

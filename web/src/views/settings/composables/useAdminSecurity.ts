@@ -1,5 +1,12 @@
 import { ref } from 'vue'
-import api from '../../../api'
+import {
+  changePassword as changePasswordApi,
+  disable2FA,
+  enable2FA,
+  getAdminInfo,
+  setup2FA,
+} from '../../../api'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 
 export function useAdminSecurity() {
@@ -8,6 +15,8 @@ export function useAdminSecurity() {
   const changingPwd = ref(false)
 
   const totpEnabled = ref(false)
+  const adminInfoLoaded = ref(false)
+  const loadError = ref('')
   const showSetupModal = ref(false)
   const showDisableModal = ref(false)
   const loading2FA = ref(false)
@@ -19,13 +28,19 @@ export function useAdminSecurity() {
   const disablePasscode = ref('')
 
   const fetchAdminInfo = async () => {
+    loadError.value = ''
     try {
-      const res: any = await api.get('/auth/info')
+      const res = await getAdminInfo()
       if (res) {
         totpEnabled.value = !!res.totpEnabled
       }
+      adminInfoLoaded.value = true
+      loadError.value = ''
     } catch (err) {
+      const msg = getErrorMessage(err)
+      loadError.value = msg
       console.error(err)
+      toast.error('获取管理员安全信息失败：' + msg)
     }
   }
 
@@ -37,7 +52,7 @@ export function useAdminSecurity() {
     }
     changingPwd.value = true
     try {
-      const res: any = await api.post('/auth/change-password', {
+      const res = await changePasswordApi({
         oldPassword: oldPassword.value,
         newPassword: newPassword.value,
       })
@@ -47,8 +62,8 @@ export function useAdminSecurity() {
       toast.success('管理员密码已修改，请牢记新密码')
       oldPassword.value = ''
       newPassword.value = ''
-    } catch (err: any) {
-      toast.error('修改失败：' + err)
+    } catch (err) {
+      toast.error('修改失败：' + getErrorMessage(err))
     } finally {
       changingPwd.value = false
     }
@@ -57,15 +72,15 @@ export function useAdminSecurity() {
   const startSetup2FA = async () => {
     loading2FA.value = true
     try {
-      const res: any = await api.get('/auth/2fa/setup')
+      const res = await setup2FA()
       totpSetupData.value = {
         secret: res.secret,
         otpauthUrl: res.otpauthUrl,
       }
       setupPasscode.value = ''
       showSetupModal.value = true
-    } catch (err: any) {
-      toast.error('获取 2FA 密钥失败：' + err)
+    } catch (err) {
+      toast.error('获取 2FA 密钥失败：' + getErrorMessage(err))
     } finally {
       loading2FA.value = false
     }
@@ -78,7 +93,7 @@ export function useAdminSecurity() {
     }
     enabling2FA.value = true
     try {
-      const res: any = await api.post('/auth/2fa/enable', {
+      const res = await enable2FA({
         passcode: setupPasscode.value,
       })
       if (res?.token) {
@@ -87,8 +102,8 @@ export function useAdminSecurity() {
       toast.success(res.message || '2FA 双因素认证已开启')
       totpEnabled.value = true
       showSetupModal.value = false
-    } catch (err: any) {
-      toast.error('开启失败：' + (typeof err === 'string' ? err : '验证码不正确'))
+    } catch (err) {
+      toast.error('开启失败：' + getErrorMessage(err, '验证码不正确'))
     } finally {
       enabling2FA.value = false
     }
@@ -105,7 +120,7 @@ export function useAdminSecurity() {
     }
     disabling2FA.value = true
     try {
-      const res: any = await api.post('/auth/2fa/disable', {
+      const res = await disable2FA({
         password: disablePassword.value,
         passcode: disablePasscode.value,
       })
@@ -117,8 +132,8 @@ export function useAdminSecurity() {
       showDisableModal.value = false
       disablePassword.value = ''
       disablePasscode.value = ''
-    } catch (err: any) {
-      toast.error('关闭失败：' + (typeof err === 'string' ? err : '密码或验证码错误'))
+    } catch (err) {
+      toast.error('关闭失败：' + getErrorMessage(err, '密码或验证码错误'))
     } finally {
       disabling2FA.value = false
     }
@@ -129,6 +144,8 @@ export function useAdminSecurity() {
     newPassword,
     changingPwd,
     totpEnabled,
+    adminInfoLoaded,
+    loadError,
     showSetupModal,
     showDisableModal,
     loading2FA,

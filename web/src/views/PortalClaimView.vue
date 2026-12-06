@@ -331,20 +331,21 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
-import api from '../api'
+import { claimPortalTicket, type PortalClaimResponse } from '../api/auth'
+import { useVisibilityPoll } from '../composables/useVisibilityPoll'
+import { getErrorMessage } from '../utils/error'
 import { copyToClipboard } from '../utils/clipboard'
 
 const inputCode = ref('')
 const codeInputRef = ref<HTMLInputElement | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
-const payload = ref<any>(null)
+const payload = ref<PortalClaimResponse | null>(null)
 
 const copiedNodes = ref(false)
 const copiedSub = ref(false)
 
 const countdownSeconds = ref(120)
-let timer: ReturnType<typeof setInterval> | null = null
 let copiedNodesTimer: ReturnType<typeof setTimeout> | null = null
 let copiedSubTimer: ReturnType<typeof setTimeout> | null = null
 let expireAtTimestamp = 0
@@ -377,11 +378,11 @@ const handleClaim = async () => {
   errorMessage.value = ''
 
   try {
-    const res: any = await api.post('/portal/claim', { code })
+    const res = await claimPortalTicket(code)
     payload.value = res
     startCountdown()
-  } catch (err: any) {
-    errorMessage.value = typeof err === 'string' ? err : err.message || '凭据无效、已过期或已被销毁'
+  } catch (err) {
+    errorMessage.value = getErrorMessage(err, '凭据无效、已过期或已被销毁')
   } finally {
     loading.value = false
   }
@@ -413,34 +414,29 @@ const copySubscriptionURL = async () => {
   }
 }
 
+const syncCountdown = () => {
+  if (!payload.value || expireAtTimestamp <= 0) return
+  const remaining = Math.ceil((expireAtTimestamp - Date.now()) / 1000)
+  countdownSeconds.value = Math.max(0, remaining)
+  if (countdownSeconds.value <= 0) {
+    resetPortal()
+  }
+}
+
+const countdownPoll = useVisibilityPoll(syncCountdown, {
+  intervalMs: 1000,
+  runOnVisible: true,
+  keepAlive: false,
+})
+
 const startCountdown = () => {
   expireAtTimestamp = Date.now() + 120 * 1000
   countdownSeconds.value = 120
-  if (timer) clearInterval(timer)
-  timer = setInterval(() => {
-    const remaining = Math.ceil((expireAtTimestamp - Date.now()) / 1000)
-    countdownSeconds.value = Math.max(0, remaining)
-    if (countdownSeconds.value <= 0) {
-      resetPortal()
-    }
-  }, 1000)
-}
-
-const handleVisibilityChange = () => {
-  if (payload.value && expireAtTimestamp > 0) {
-    if (Date.now() >= expireAtTimestamp) {
-      resetPortal()
-    } else {
-      countdownSeconds.value = Math.max(0, Math.ceil((expireAtTimestamp - Date.now()) / 1000))
-    }
-  }
+  countdownPoll.start()
 }
 
 const resetPortal = () => {
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
+  countdownPoll.stop()
   if (copiedNodesTimer) {
     clearTimeout(copiedNodesTimer)
     copiedNodesTimer = null
@@ -468,13 +464,10 @@ const selectTarget = (e: MouseEvent) => {
 
 onMounted(() => {
   codeInputRef.value?.focus()
-  document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onUnmounted(() => {
-  if (timer) clearInterval(timer)
   if (copiedNodesTimer) clearTimeout(copiedNodesTimer)
   if (copiedSubTimer) clearTimeout(copiedSubTimer)
-  document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 </script>

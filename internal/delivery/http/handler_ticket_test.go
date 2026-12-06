@@ -255,6 +255,9 @@ func TestTicketHandler_ClaimTicket(t *testing.T) {
 		if res["error"] != "凭据无效、已过期或已被销毁" {
 			t.Fatalf("expected uniform error message, got %s", res["error"])
 		}
+		if res["code"] != deliveryHTTP.ErrCodeInvalidInput {
+			t.Fatalf("expected code INVALID_INPUT, got %q", res["code"])
+		}
 	})
 
 	t.Run("Consecutive failures trigger IP ban", func(t *testing.T) {
@@ -278,6 +281,11 @@ func TestTicketHandler_ClaimTicket(t *testing.T) {
 
 		if w.Code != http.StatusTooManyRequests {
 			t.Fatalf("expected 429 Too Many Requests on IP ban, got %d", w.Code)
+		}
+		var rateRes map[string]string
+		_ = json.Unmarshal(w.Body.Bytes(), &rateRes)
+		if rateRes["code"] != deliveryHTTP.ErrCodeRateLimited {
+			t.Fatalf("expected code RATE_LIMITED, got %q", rateRes["code"])
 		}
 	})
 }

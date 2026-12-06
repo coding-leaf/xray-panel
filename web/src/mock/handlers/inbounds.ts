@@ -1,25 +1,25 @@
-import { delay, saveMockState } from '../state/storage'
+import { safeJsonParse } from '../../utils/json'
+import { delay, getQueryParams, matchRouteId, nextMockId, saveAndDelay } from '../state/storage'
 import type { MockRequestContext } from '../state/types'
 
 function enrichMockInbound(ib: any) {
   if (!ib || typeof ib !== 'object') return ib
   let realityPublicKey = typeof ib.realityPublicKey === 'string' ? ib.realityPublicKey.trim() : ''
   if (!realityPublicKey) {
-    try {
-      const stream = JSON.parse(ib.streamSettingsJson || ib.streamSettings || '{}')
-      if (stream?.security === 'reality') {
-        const pk = stream?.realitySettings?.publicKey
-        if (typeof pk === 'string' && pk.trim()) {
-          realityPublicKey = pk.trim()
-        } else if (
-          typeof stream?.realitySettings?.privateKey === 'string' &&
-          stream.realitySettings.privateKey.trim()
-        ) {
-          realityPublicKey = 'FMdWD0uS9lrXUAoMmTP5e2LLD-mk8vO8JTZmAE9vdww'
-        }
+    const stream = safeJsonParse<Record<string, any>>(
+      ib.streamSettingsJson || ib.streamSettings,
+      {}
+    )
+    if (stream?.security === 'reality') {
+      const pk = stream?.realitySettings?.publicKey
+      if (typeof pk === 'string' && pk.trim()) {
+        realityPublicKey = pk.trim()
+      } else if (
+        typeof stream?.realitySettings?.privateKey === 'string' &&
+        stream.realitySettings.privateKey.trim()
+      ) {
+        realityPublicKey = 'FMdWD0uS9lrXUAoMmTP5e2LLD-mk8vO8JTZmAE9vdww'
       }
-    } catch {
-      /* ignore */
     }
   }
   return realityPublicKey ? { ...ib, realityPublicKey } : ib
@@ -27,40 +27,37 @@ function enrichMockInbound(ib: any) {
 
 function buildRealityStatusPayload(inbounds: any[], latencyMs: number) {
   const items: any[] = []
-  inbounds.forEach((inb) => {
-    try {
-      const stream = JSON.parse(inb.streamSettings || '{}')
-      if (stream.security === 'reality') {
-        const reality = stream.realitySettings || {}
-        const dest = reality.dest || 'gateway.icloud.com:443'
-        const serverNames =
-          reality.serverNames ||
-          (reality.serverName ? [reality.serverName] : ['gateway.icloud.com'])
-        serverNames.forEach((sn: string) => {
-          items.push({
-            inboundId: inb.id,
-            inboundTag: inb.tag,
-            dest,
-            serverName: sn,
-            status: 'ok',
-            errorType: '',
-            details: '域名检测正常 (支持 TLS 1.3 与 ALPN, 证书有效)',
-            tlsVersion: 'TLS 1.3',
-            alpn: 'h2',
-            certExpiry: new Date(Date.now() + 60 * 86400000)
-              .toISOString()
-              .replace('T', ' ')
-              .substring(0, 19),
-            daysLeft: 60,
-            latencyMs,
-            checkedAt: new Date().toISOString(),
-          })
-        })
-      }
-    } catch {
-      /* ignore */
+  const nowIso = new Date().toISOString()
+  const certExpiry = new Date(Date.now() + 60 * 86400000)
+    .toISOString()
+    .replace('T', ' ')
+    .substring(0, 19)
+
+  for (const inb of inbounds) {
+    const stream = safeJsonParse<Record<string, any>>(inb.streamSettings, {})
+    if (stream.security !== 'reality') continue
+    const reality = stream.realitySettings || {}
+    const dest = reality.dest || 'gateway.icloud.com:443'
+    const serverNames =
+      reality.serverNames || (reality.serverName ? [reality.serverName] : ['gateway.icloud.com'])
+    for (const sn of serverNames) {
+      items.push({
+        inboundId: inb.id,
+        inboundTag: inb.tag,
+        dest,
+        serverName: sn,
+        status: 'ok',
+        errorType: '',
+        details: '域名检测正常 (支持 TLS 1.3 与 ALPN, 证书有效)',
+        tlsVersion: 'TLS 1.3',
+        alpn: 'h2',
+        certExpiry,
+        daysLeft: 60,
+        latencyMs,
+        checkedAt: nowIso,
+      })
     }
-  })
+  }
 
   return {
     totalChecked: items.length,
@@ -68,7 +65,7 @@ function buildRealityStatusPayload(inbounds: any[], latencyMs: number) {
     warningCount: items.filter((i) => i.status === 'warning').length,
     errorCount: items.filter((i) => i.status === 'error').length,
     items,
-    lastCheckAt: new Date().toISOString(),
+    lastCheckAt: nowIso,
   }
 }
 
@@ -80,50 +77,43 @@ export function handleInboundsMock({
   state,
 }: MockRequestContext): Promise<any> | null {
   if (cleanUrl.endsWith('/inbounds') && method === 'GET') {
-    const urlObj = new URL(url, 'http://localhost')
-    const rawNodeId = (urlObj.searchParams.get('nodeId') || '').trim()
+    const rawNodeId = (getQueryParams(url).get('nodeId') || '').trim()
+    const list = state.inbounds || []
     if (rawNodeId !== '') {
       const nodeId = Number(rawNodeId)
       if (!Number.isNaN(nodeId) && nodeId >= 0) {
         return delay(
-          (state.inbounds || [])
-            .filter((ib: any) => Number(ib?.nodeId || 0) === nodeId)
-            .map(enrichMockInbound)
+          list.filter((ib: any) => Number(ib?.nodeId || 0) === nodeId).map(enrichMockInbound)
         )
       }
     }
-    return delay((state.inbounds || []).map(enrichMockInbound))
+    return delay(list.map(enrichMockInbound))
   }
 
   if (cleanUrl.endsWith('/inbounds') && method === 'POST') {
-    const newId = state.inbounds.reduce((max, i) => Math.max(max, i.id || 0), 0) + 1
     const newInbound = {
       ...data,
       subExposed: data?.subExposed !== false,
-      id: newId,
+      id: nextMockId(state.inbounds),
       isAlive: true,
       latencyMs: 15,
     }
     state.inbounds.push(newInbound)
-    saveMockState(state)
-    return delay(enrichMockInbound(newInbound))
+    return saveAndDelay(state, enrichMockInbound(newInbound))
   }
 
-  const inboundIdMatch = cleanUrl.match(/\/inbounds\/(\d+)$/)
-  if (inboundIdMatch) {
-    const id = parseInt(inboundIdMatch[1], 10)
+  const inboundId = matchRouteId(cleanUrl, /\/inbounds\/(\d+)$/)
+  if (inboundId !== null) {
     if (method === 'PUT') {
-      const idx = state.inbounds.findIndex((i) => i.id === id)
+      const idx = state.inbounds.findIndex((i) => i.id === inboundId)
       if (idx !== -1) {
         state.inbounds[idx] = { ...state.inbounds[idx], ...data }
-        saveMockState(state)
-        return delay(enrichMockInbound(state.inbounds[idx]))
+        return saveAndDelay(state, enrichMockInbound(state.inbounds[idx]))
       }
     }
     if (method === 'DELETE') {
-      state.inbounds = state.inbounds.filter((i) => i.id !== id)
-      saveMockState(state)
-      return delay({ success: true })
+      state.inbounds = state.inbounds.filter((i) => i.id !== inboundId)
+      return saveAndDelay(state, { message: 'inbound deleted' })
     }
   }
 

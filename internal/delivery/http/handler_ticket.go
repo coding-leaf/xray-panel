@@ -3,7 +3,6 @@ package http
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"panel/internal/delivery/http/middleware"
 	"panel/internal/domain"
@@ -30,10 +29,8 @@ type ClaimTicketRequest struct {
 }
 
 func (h *TicketHandler) CreateTicket(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+	id, ok := parsePositiveUintID(c, "id", "user id")
+	if !ok {
 		return
 	}
 
@@ -46,17 +43,9 @@ func (h *TicketHandler) CreateTicket(c *gin.Context) {
 	// 安全解析管理员访问所用的 Origin (仅受信代理采信转发头)
 	reqBaseURL := middleware.ResolveRequestOrigin(c)
 
-	ticket, shareText, err := h.ticketSvc.GenerateTicket(c.Request.Context(), uint(id), req.TTLMinutes, req.MaxUses, reqBaseURL)
+	ticket, shareText, err := h.ticketSvc.GenerateTicket(c.Request.Context(), id, req.TTLMinutes, req.MaxUses, reqBaseURL)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrUserDisabled) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "user is disabled"})
-			return
-		}
-		writeInternalError(c, "failed to generate ticket", err)
+		writeDomainError(c, err, "failed to generate ticket")
 		return
 	}
 
@@ -72,7 +61,7 @@ func (h *TicketHandler) CreateTicket(c *gin.Context) {
 func (h *TicketHandler) ClaimTicket(c *gin.Context) {
 	var req ClaimTicketRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "提取码不能为空"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "提取码不能为空")
 		return
 	}
 
@@ -82,15 +71,11 @@ func (h *TicketHandler) ClaimTicket(c *gin.Context) {
 	payload, err := h.ticketSvc.ClaimTicket(c.Request.Context(), req.Code, clientIP, reqBaseURL)
 	if err != nil {
 		if errors.Is(err, domain.ErrIPRateLimited) {
-			c.JSON(http.StatusTooManyRequests, gin.H{
-				"error": "请求异常频繁，该IP已被临时封禁，请30分钟后再试",
-			})
+			writeJSONError(c, http.StatusTooManyRequests, ErrCodeRateLimited, "请求异常频繁，该IP已被临时封禁，请30分钟后再试")
 			return
 		}
 		// 统一模糊错误信息，防止侧信道推断
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "凭据无效、已过期或已被销毁",
-		})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "凭据无效、已过期或已被销毁")
 		return
 	}
 

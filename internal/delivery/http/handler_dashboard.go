@@ -1,6 +1,7 @@
 package http
 
 import (
+	"log/slog"
 	"net/http"
 
 	"panel/internal/service"
@@ -32,7 +33,7 @@ func NewDashboardHandler(monitorSvc *service.MonitorService, panelVersion string
 func (h *DashboardHandler) GetDashboard(c *gin.Context) {
 	data, err := h.monitorSvc.GetDashboardData(c.Request.Context())
 	if err != nil {
-		writeInternalError(c, "failed to load dashboard data", err)
+		writeDomainError(c, err, "failed to load dashboard data")
 		return
 	}
 	c.JSON(http.StatusOK, data)
@@ -42,7 +43,10 @@ func (h *DashboardHandler) GetServiceStatus(c *gin.Context) {
 	var active bool
 	var subState, ver string
 	if h.monitorSvc != nil {
-		status, v, _ := h.monitorSvc.GetServiceStatus(c.Request.Context())
+		status, v, err := h.monitorSvc.GetServiceStatus(c.Request.Context())
+		if err != nil {
+			slog.WarnContext(c.Request.Context(), "failed to query xray service status", slog.Any("error", err))
+		}
 		active = status.Active
 		subState = status.SubState
 		ver = v

@@ -103,6 +103,21 @@
         </div>
 
         <div
+          v-else-if="loadError"
+          class="flex flex-col items-center justify-center py-8 px-4 bg-rose-950/20 rounded-md border border-rose-800/40 text-rose-300 text-xs font-mono space-y-2.5 text-center"
+        >
+          <span>加载流量历史失败：{{ loadError }}</span>
+          <Button
+            v-if="props.user?.id"
+            variant="secondary"
+            size="sm"
+            @click="fetchUserHistory(props.user.id, historyDays)"
+          >
+            重试
+          </Button>
+        </div>
+
+        <div
           v-else-if="sortedHistoryLogs.length"
           class="bg-card rounded-md border border-border p-3 overflow-x-auto pb-2"
         >
@@ -187,7 +202,9 @@
                   </td>
                 </tr>
                 <tr v-if="!historyLogs.length">
-                  <td colspan="4" class="text-center py-4 text-muted-foreground">暂无记录</td>
+                  <td colspan="4" class="text-center py-4 text-muted-foreground">
+                    {{ loadError ? '加载失败，请重试' : '暂无记录' }}
+                  </td>
                 </tr>
               </template>
             </tbody>
@@ -205,8 +222,10 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { BarChart2, Loader2 } from 'lucide-vue-next'
-import api from '../../../api'
+import { getUserTrafficHistory } from '../../../api'
 import { formatBytes } from '../../../utils/format'
+import { getErrorMessage } from '../../../utils/error'
+import { toast } from '../../../utils/toast'
 import type { UserItem, TrafficRecord } from '../types'
 
 import Modal from '../../../components/ui/Modal.vue'
@@ -226,6 +245,7 @@ const emit = defineEmits<{
 const historyLogs = ref<TrafficRecord[]>([])
 const historyDays = ref(14)
 const loadingHistory = ref(false)
+const loadError = ref('')
 const hoveredLog = ref<TrafficRecord | null>(null)
 const selectedLog = ref<TrafficRecord | null>(null)
 const activeLog = computed(() => hoveredLog.value || selectedLog.value)
@@ -240,12 +260,16 @@ const toggleSelectLog = (log: TrafficRecord) => {
 
 const fetchUserHistory = async (userId: number, days: number) => {
   loadingHistory.value = true
+  loadError.value = ''
   try {
-    const res: any = await api.get(`/users/${userId}/traffic-history?days=${days}`)
+    const res = await getUserTrafficHistory(userId, days)
     historyLogs.value = res || []
   } catch (err) {
     console.error(err)
     historyLogs.value = []
+    const msg = getErrorMessage(err)
+    loadError.value = msg
+    toast.error('加载流量历史失败：' + msg)
   } finally {
     loadingHistory.value = false
   }

@@ -1,8 +1,8 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import api from '../../../api'
-import { getNodeSyncStatus, type NodeItem } from '../../../api/nodes'
+import api, { getNodeSyncStatus, restartService, type NodeItem } from '../../../api'
 import { useMasterDashboard } from '../../../composables/useMasterDashboard'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { confirmDialog } from '../../../utils/confirm'
 import { WORKBENCH_VALID_TABS, type NodeTokenModalState, type WorkbenchTabKey } from '../types'
@@ -84,8 +84,7 @@ export function useNodeWorkbench() {
   const fetchMasterDashboard = (silent = false) =>
     master.fetchMasterDashboard({
       silent,
-      onError: (err: any) =>
-        !silent && toast.error('获取本机 Master 状态失败：' + (err?.message || err)),
+      onError: (err) => !silent && toast.error('获取本机 Master 状态失败：' + getErrorMessage(err)),
     })
 
   const ensureNodesLoaded = async (silent = true) => {
@@ -112,7 +111,11 @@ export function useNodeWorkbench() {
     api.invalidateCache('/dashboard')
     return isMaster.value
       ? Promise.all([
-          master.fetchMasterDashboard({ silent: false, force: true }),
+          master.fetchMasterDashboard({
+            silent: false,
+            force: true,
+            onError: (err) => toast.error('获取本机 Master 状态失败：' + getErrorMessage(err)),
+          }),
           ensureNodesLoaded(true),
         ])
       : ensureNodesLoaded(false)
@@ -134,11 +137,11 @@ export function useNodeWorkbench() {
     }
     restartingCore.value = true
     try {
-      await api.post('/service/restart')
+      await restartService()
       await fetchMasterDashboard(true)
       toast.success('本机 Xray 核心已重启')
-    } catch (err: any) {
-      toast.error('重启本机核心失败：' + (err?.message || err))
+    } catch (err) {
+      toast.error('重启本机核心失败：' + getErrorMessage(err))
     } finally {
       restartingCore.value = false
     }

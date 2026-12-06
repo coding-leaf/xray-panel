@@ -1,5 +1,6 @@
 import { ref } from 'vue'
-import api from '../../../api'
+import { getSettings, saveSettings, testTelegram as testTelegramApi } from '../../../api'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 
 const READONLY_SETTING_KEYS = new Set([
@@ -45,11 +46,14 @@ export function useSystemSettings() {
 
   const saving = ref(false)
   const testingTG = ref(false)
+  const settingsLoaded = ref(false)
+  const loadError = ref('')
   const legacyPathKeys = ref<string[]>([])
 
   const fetchSettings = async () => {
+    loadError.value = ''
     try {
-      const res: any = await api.get('/settings')
+      const res = await getSettings()
       if (res) {
         const rawLegacy = String(res.legacy_path_keys || '').trim()
         legacyPathKeys.value = rawLegacy
@@ -117,12 +121,21 @@ export function useSystemSettings() {
       if (!settings.value.public_url || settings.value.public_url.includes('127.0.0.1')) {
         settings.value.public_url = `${window.location.protocol}//${window.location.host}`
       }
+      settingsLoaded.value = true
+      loadError.value = ''
     } catch (err) {
+      const msg = getErrorMessage(err)
+      loadError.value = msg
       console.error(err)
+      toast.error('加载系统设置失败：' + msg)
     }
   }
 
   const saveSystemSettings = async (onAfterSave?: () => Promise<void>) => {
+    if (!settingsLoaded.value) {
+      toast.error('系统设置尚未加载完成，请先刷新重试')
+      return
+    }
     const rawHours = settings.value.backup_tg_interval_hours
     const parsedHours = Number(rawHours)
     if (!Number.isInteger(parsedHours) || parsedHours < 1 || parsedHours > 720) {
@@ -157,14 +170,14 @@ export function useSystemSettings() {
       payload.ip_limit_auto_suspend = settings.value.ip_limit_auto_suspend ? 'true' : 'false'
       payload.ip_limit_suspend_minutes = String(parsedSuspendMinutes)
       payload.ip_limit_alert_cooldown_minutes = String(parsedCooldownMinutes)
-      await api.post('/settings', payload)
+      await saveSettings(payload)
       toast.success('系统与解耦设置已保存并生效')
       await fetchSettings()
       if (onAfterSave) {
         await onAfterSave()
       }
-    } catch (err: any) {
-      toast.error('保存失败：' + err)
+    } catch (err) {
+      toast.error('保存失败：' + getErrorMessage(err))
     } finally {
       saving.value = false
     }
@@ -177,10 +190,10 @@ export function useSystemSettings() {
     }
     testingTG.value = true
     try {
-      await api.post('/settings/test-telegram')
+      await testTelegramApi()
       toast.success('测试消息已发送至 Telegram，请在客户端查看')
-    } catch (err: any) {
-      toast.error('发送失败：' + err)
+    } catch (err) {
+      toast.error('发送失败：' + getErrorMessage(err))
     } finally {
       testingTG.value = false
     }
@@ -190,6 +203,8 @@ export function useSystemSettings() {
     settings,
     saving,
     testingTG,
+    settingsLoaded,
+    loadError,
     legacyPathKeys,
     fetchSettings,
     saveSystemSettings,

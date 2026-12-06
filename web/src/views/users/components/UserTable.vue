@@ -19,53 +19,25 @@
         </p>
       </div>
 
-      <div class="flex items-center gap-2">
-        <Button variant="default" size="sm" @click="emit('add')">
-          <Plus class="w-3.5 h-3.5 mr-1" />
-          <span>添加用户</span>
-        </Button>
-      </div>
+      <Button variant="default" size="sm" @click="emit('add')">
+        <Plus class="w-3.5 h-3.5 mr-1" />
+        <span>添加用户</span>
+      </Button>
     </div>
 
     <!-- Quick Stats Cards (KPI Metrics) -->
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-      <div class="rounded-lg border border-border bg-card p-3 space-y-1">
+      <div
+        v-for="card in kpiCards"
+        :key="card.label"
+        class="rounded-lg border border-border bg-card p-3 space-y-1"
+      >
         <div class="flex items-center justify-between text-muted-foreground text-[11px]">
-          <span>总用户数</span>
-          <Users class="w-3.5 h-3.5" />
+          <span>{{ card.label }}</span>
+          <component :is="card.icon" class="w-3.5 h-3.5" :class="card.cls" />
         </div>
-        <div class="text-base font-bold font-mono text-foreground">
-          {{ users.length }}
-        </div>
-      </div>
-
-      <div class="rounded-lg border border-border bg-card p-3 space-y-1">
-        <div class="flex items-center justify-between text-muted-foreground text-[11px]">
-          <span>在线传输</span>
-          <Activity class="w-3.5 h-3.5 text-emerald-400" />
-        </div>
-        <div class="text-base font-bold font-mono text-emerald-400">
-          {{ onlineUsersCount }}
-        </div>
-      </div>
-
-      <div class="rounded-lg border border-border bg-card p-3 space-y-1">
-        <div class="flex items-center justify-between text-muted-foreground text-[11px]">
-          <span>正常启用</span>
-          <Check class="w-3.5 h-3.5 text-foreground" />
-        </div>
-        <div class="text-base font-bold font-mono text-foreground">
-          {{ enabledUsersCount }}
-        </div>
-      </div>
-
-      <div class="rounded-lg border border-border bg-card p-3 space-y-1">
-        <div class="flex items-center justify-between text-muted-foreground text-[11px]">
-          <span>到期/超额/停用/限流</span>
-          <AlertCircle class="w-3.5 h-3.5 text-amber-400" />
-        </div>
-        <div class="text-base font-bold font-mono text-amber-400">
-          {{ attentionUsersCount }}
+        <div class="text-base font-bold font-mono" :class="card.cls || 'text-foreground'">
+          {{ card.value }}
         </div>
       </div>
     </div>
@@ -77,26 +49,21 @@
           <Search class="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <input
             :value="searchQuery"
-            @input="onSearchInput"
             type="text"
             placeholder="搜索用户名 / 邮箱 / 备注 / UUID / Token / 节点..."
             class="w-full bg-neutral-950 border border-border text-foreground text-xs rounded-md pl-8 pr-3 h-8 placeholder:text-muted-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+            @input="emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
           />
         </div>
 
-        <select
-          :value="statusFilter"
-          @change="onStatusFilterChange"
-          class="h-8 bg-neutral-950 border border-border text-foreground text-xs rounded-md px-2.5 font-mono focus:outline-none focus:ring-1 focus:ring-ring shrink-0"
-        >
-          <option value="all">全部状态</option>
-          <option value="online">在线传输</option>
-          <option value="suspended">限流冷却中</option>
-          <option value="enabled">已启用</option>
-          <option value="disabled">已停用</option>
-          <option value="expired">已到期</option>
-          <option value="overquota">已超额</option>
-        </select>
+        <Select
+          :model-value="statusFilter"
+          :options="STATUS_FILTER_OPTIONS"
+          size="sm"
+          aria-label="筛选用户状态"
+          class="w-auto font-mono shrink-0"
+          @update:model-value="emit('update:statusFilter', $event as StatusFilterType)"
+        />
       </div>
 
       <div class="flex items-center justify-between sm:justify-end gap-2 text-xs">
@@ -107,14 +74,14 @@
           <input
             type="checkbox"
             :checked="isAllUsersSelected"
-            @change="emit('toggle-select-all')"
             class="rounded bg-neutral-900 border-border text-foreground focus:ring-0 cursor-pointer"
+            @change="emit('toggle-select-all')"
           />
           <span>全选</span>
         </label>
-        <span v-if="selectedUserIds.length > 0" class="text-muted-foreground font-mono"
-          >已选 {{ selectedUserIds.length }} 位</span
-        >
+        <span v-if="selectedUserIds.length > 0" class="text-muted-foreground font-mono">
+          已选 {{ selectedUserIds.length }} 位
+        </span>
       </div>
     </div>
 
@@ -132,37 +99,21 @@
 
       <div class="flex flex-wrap items-center gap-1.5">
         <Button
+          v-for="days in [30, 90, 365]"
+          :key="days"
           variant="secondary"
           size="sm"
-          @click="emit('batch-renew', 30)"
           class="text-xs font-mono"
+          @click="emit('batch-renew', days)"
         >
           <CalendarPlus class="w-3.5 h-3.5 mr-1 text-emerald-400" />
-          <span>+30天</span>
+          <span>+{{ days }}天</span>
         </Button>
         <Button
           variant="secondary"
           size="sm"
-          @click="emit('batch-renew', 90)"
           class="text-xs font-mono"
-        >
-          <CalendarPlus class="w-3.5 h-3.5 mr-1 text-emerald-400" />
-          <span>+90天</span>
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          @click="emit('batch-renew', 365)"
-          class="text-xs font-mono"
-        >
-          <CalendarPlus class="w-3.5 h-3.5 mr-1 text-emerald-400" />
-          <span>+365天</span>
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
           @click="emit('batch-reset-traffic')"
-          class="text-xs font-mono"
         >
           <RotateCcw class="w-3.5 h-3.5 mr-1 text-cyan-400" />
           <span>重置流量</span>
@@ -170,24 +121,24 @@
         <Button
           variant="secondary"
           size="sm"
-          @click="emit('batch-set-status', true)"
           class="text-xs font-mono"
+          @click="emit('batch-set-status', true)"
         >
           启用
         </Button>
         <Button
           variant="secondary"
           size="sm"
-          @click="emit('batch-set-status', false)"
           class="text-xs font-mono"
+          @click="emit('batch-set-status', false)"
         >
           停用
         </Button>
         <Button
           variant="destructive"
           size="sm"
-          @click="emit('batch-delete')"
           class="text-xs font-mono"
+          @click="emit('batch-delete')"
         >
           <Trash2 class="w-3.5 h-3.5 mr-1" />
           <span>批量删除</span>
@@ -195,497 +146,321 @@
         <Button
           variant="ghost"
           size="sm"
-          @click="emit('clear-selection')"
           class="text-xs text-muted-foreground hover:text-foreground"
+          @click="emit('clear-selection')"
         >
           取消
         </Button>
       </div>
     </div>
 
-    <!-- Main Table View (Desktop) -->
-    <div v-if="isDesktop">
-      <Table>
-        <TableHeader>
-          <TableRow class="hover:bg-transparent cursor-default">
-            <TableHead class="w-10 text-center">
-              <input
-                type="checkbox"
-                :checked="isAllUsersSelected"
-                @change="emit('toggle-select-all')"
-                class="rounded bg-neutral-900 border-border text-foreground focus:ring-0 cursor-pointer"
-              />
-            </TableHead>
-            <TableHead class="min-w-[180px]">用户名 / 标识</TableHead>
-            <TableHead class="min-w-[140px]">授权入站节点</TableHead>
-            <TableHead class="min-w-[160px]">流量配额</TableHead>
-            <TableHead class="min-w-[130px]">有效期与重置</TableHead>
-            <TableHead class="min-w-[120px]">状态与实时速率</TableHead>
-            <TableHead class="text-right min-w-[170px]">操作</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow
-            v-for="(row, idx) in userDisplayRows"
-            :key="row.user.id"
-            @click="emit('inspect', row.user)"
-            :class="[
-              { 'bg-muted/30': currentInspectorUserId === row.user.id },
-              idx >= 12 ? 'cv-auto-row' : '',
-            ]"
-          >
-            <!-- Checkbox -->
-            <TableCell class="text-center" @click.stop>
-              <input
-                type="checkbox"
-                :checked="selectedIdSet.has(row.user.id)"
-                @change="onUserCheck(row.user.id)"
-                class="rounded bg-neutral-900 border-border text-foreground focus:ring-0 cursor-pointer"
-              />
-            </TableCell>
+    <!-- Single-branch Responsive Table / Mobile Card Stream -->
+    <component :is="isDesktop ? Table : 'div'" :class="isDesktop ? '' : 'space-y-2.5'">
+      <TableHeader v-if="isDesktop">
+        <TableRow class="hover:bg-transparent cursor-default">
+          <TableHead class="w-10 text-center">
+            <input
+              type="checkbox"
+              :checked="isAllUsersSelected"
+              class="rounded bg-neutral-900 border-border text-foreground focus:ring-0 cursor-pointer"
+              @change="emit('toggle-select-all')"
+            />
+          </TableHead>
+          <TableHead v-for="col in TABLE_COLS" :key="col[0]" :class="col[1]">
+            {{ col[0] }}
+          </TableHead>
+        </TableRow>
+      </TableHeader>
 
-            <!-- Username & Email & SubToken & Remark & Flow -->
-            <TableCell>
-              <div class="flex items-center gap-1.5 max-w-[220px]">
-                <span
-                  class="font-mono font-medium text-foreground text-xs truncate"
-                  :title="row.user.email"
-                  >{{ row.user.email }}</span
-                >
-                <Badge
-                  v-if="row.user.flow === 'xtls-rprx-vision'"
-                  variant="outline"
-                  class="text-[9px] px-1 py-0 text-cyan-400 border-cyan-500/30 font-mono shrink-0"
-                  >Vision</Badge
-                >
-                <Badge
-                  v-else-if="row.user.flow === 'none'"
-                  variant="outline"
-                  class="text-[9px] px-1 py-0 text-neutral-400 border-neutral-700 font-mono shrink-0"
-                  >无流控</Badge
-                >
-                <Badge
-                  v-else-if="row.user.flow"
-                  variant="outline"
-                  class="text-[9px] px-1 py-0 font-mono shrink-0"
-                  >{{ row.user.flow }}</Badge
-                >
-              </div>
-              <div
-                v-if="row.user.remark"
-                class="text-[10px] text-neutral-300 truncate max-w-[220px] mt-0.5"
-                :title="row.user.remark"
+      <component :is="isDesktop ? TableBody : 'div'" :class="isDesktop ? '' : 'space-y-2.5'">
+        <UserRowShell
+          v-for="(row, idx) in userDisplayRows"
+          :key="row.user.id"
+          :desktop="isDesktop"
+          :selected="selectedIdSet.has(row.user.id)"
+          :active="currentInspectorUserId === row.user.id"
+          :cv-auto="idx >= (isDesktop ? 12 : 6)"
+          @select="emit('inspect', row.user)"
+        >
+          <template #checkbox>
+            <input
+              type="checkbox"
+              :checked="selectedIdSet.has(row.user.id)"
+              class="rounded bg-neutral-900 border-border text-foreground focus:ring-0 cursor-pointer"
+              @change="onUserCheck(row.user.id)"
+            />
+          </template>
+
+          <template #identity>
+            <div class="flex items-center gap-1.5" :class="isDesktop ? 'max-w-[220px]' : ''">
+              <span
+                class="font-mono font-medium text-foreground text-xs truncate"
+                :title="row.user.email"
               >
-                {{ row.user.remark }}
-              </div>
-              <div
-                class="text-[10px] text-muted-foreground font-mono flex items-center gap-1.5 mt-0.5"
+                {{ row.user.email }}
+              </span>
+              <Badge
+                v-if="row.flowBadge"
+                variant="outline"
+                class="text-[9px] px-1 py-0 font-mono shrink-0"
+                :class="row.flowBadge.cls"
               >
-                <span v-if="row.user.ipLimit > 0" class="text-amber-400 font-semibold"
-                  >限 {{ row.user.ipLimit }} IP</span
-                >
-                <span v-else>无IP限制</span>
-                <span>•</span>
-                <span class="truncate max-w-[120px]" :title="row.user.subToken || '未生成'">
-                  Token:
-                  {{ row.user.subToken ? row.user.subToken.substring(0, 8) + '...' : '未生成' }}
-                </span>
-              </div>
-            </TableCell>
+                {{ row.flowBadge.label }}
+              </Badge>
+            </div>
+            <div
+              v-if="row.user.remark"
+              class="text-[10px] text-neutral-300 truncate mt-0.5"
+              :class="isDesktop ? 'max-w-[220px]' : ''"
+              :title="row.user.remark"
+            >
+              {{ row.user.remark }}
+            </div>
+            <div
+              class="text-[10px] text-muted-foreground font-mono flex items-center gap-1.5 mt-0.5"
+            >
+              <span v-if="row.user.ipLimit > 0" class="text-amber-400 font-semibold">
+                限 {{ row.user.ipLimit }} IP
+              </span>
+              <span v-else>无 IP 限制</span>
+              <span>•</span>
+              <span
+                class="truncate"
+                :class="isDesktop ? 'max-w-[120px]' : 'max-w-[100px]'"
+                :title="row.user.subToken || '未生成'"
+              >
+                Token: {{ row.tokenPreview }}
+              </span>
+            </div>
+          </template>
 
-            <!-- Inbound Tags -->
-            <TableCell>
-              <div class="flex flex-wrap gap-1 max-w-[200px]">
-                <Badge
-                  v-for="tagItem in row.visibleTags"
-                  :key="tagItem.tag"
-                  variant="outline"
-                  class="text-[10px] px-1.5 py-0 font-mono"
-                >
-                  <span>{{ tagItem.tag }}</span>
-                  <span v-if="tagItem.routesCount" class="text-cyan-400 font-bold ml-0.5"
-                    >({{ tagItem.routesCount }}线)</span
-                  >
-                </Badge>
-                <Badge
-                  v-if="row.hiddenCount > 0"
-                  variant="secondary"
-                  class="text-[10px] px-1 py-0 font-mono"
-                  :title="row.hiddenTitle"
-                >
-                  +{{ row.hiddenCount }}
-                </Badge>
-                <span v-if="!row.totalTagCount" class="text-[11px] text-muted-foreground font-mono">
-                  未分配节点
+          <template #tags>
+            <div
+              class="flex flex-wrap gap-1"
+              :class="isDesktop ? 'max-w-[200px]' : 'justify-end min-w-0'"
+            >
+              <Badge
+                v-for="tagItem in row.visibleTags"
+                :key="tagItem.tag"
+                variant="outline"
+                class="text-[10px] px-1.5 py-0 font-mono"
+              >
+                <span>{{ tagItem.tag }}</span>
+                <span v-if="tagItem.routesCount" class="text-cyan-400 font-bold ml-0.5">
+                  ({{ tagItem.routesCount }}线)
                 </span>
-              </div>
-            </TableCell>
+              </Badge>
+              <Badge
+                v-if="row.hiddenCount > 0"
+                variant="secondary"
+                class="text-[10px] px-1 py-0 font-mono"
+                :title="row.hiddenTitle"
+              >
+                +{{ row.hiddenCount }}
+              </Badge>
+              <span v-if="!row.totalTagCount" class="text-[11px] text-muted-foreground font-mono">
+                未分配节点
+              </span>
+            </div>
+          </template>
 
-            <!-- Traffic Usage & Progress -->
-            <TableCell class="font-mono">
-              <div class="space-y-1">
-                <div class="text-xs text-foreground flex items-center justify-between">
-                  <span>{{ formatBytes(row.user.upBytes + row.user.downBytes) }}</span>
-                  <span class="text-muted-foreground text-[11px]"
-                    >/
-                    {{
-                      row.user.totalBytes > 0 ? formatBytes(row.user.totalBytes) : '无限制'
-                    }}</span
-                  >
-                </div>
+          <template #quota>
+            <div class="space-y-1">
+              <div class="text-xs flex items-center justify-between">
+                <span v-if="!isDesktop" class="text-muted-foreground text-[11px]">流量配额：</span>
                 <div
-                  v-if="row.user.totalBytes > 0"
-                  class="w-full max-w-[140px] h-1.5 bg-neutral-900 rounded-full overflow-hidden border border-border/40"
+                  class="flex items-center gap-1"
+                  :class="isDesktop ? 'w-full justify-between' : ''"
                 >
-                  <div
-                    class="h-full rounded-full transition-all"
-                    :class="getTrafficProgressClass(row.user)"
-                    :style="{ width: `${Math.min(100, getTrafficPercent(row.user))}%` }"
-                  />
+                  <span class="text-foreground">{{ row.usedText }}</span>
+                  <span class="text-muted-foreground text-[11px]">/ {{ row.totalText }}</span>
                 </div>
               </div>
-            </TableCell>
-
-            <!-- Expire Date & Reset -->
-            <TableCell class="font-mono text-[11px]">
               <div
-                :class="
-                  isUserExpired(row.user) ? 'text-amber-400 font-semibold' : 'text-foreground'
-                "
+                v-if="row.user.totalBytes > 0"
+                class="w-full h-1.5 bg-neutral-900 rounded-full overflow-hidden border border-border/40"
+                :class="isDesktop ? 'max-w-[140px]' : ''"
               >
-                {{ row.user.expireTime > 0 ? formatDate(row.user.expireTime) : '永久有效' }}
-                <span v-if="isUserExpired(row.user)" class="text-[10px] text-rose-400 ml-1"
-                  >(已到期)</span
-                >
+                <div
+                  class="h-full rounded-full transition-all"
+                  :class="row.trafficBarClass"
+                  :style="{ width: `${row.trafficPct}%` }"
+                />
               </div>
-              <div v-if="row.user.resetDay > 0" class="text-[10px] text-cyan-400/90 mt-0.5">
-                每月 {{ row.user.resetDay }} 日自动重置
+            </div>
+          </template>
+
+          <template #expiry>
+            <div :class="isDesktop ? '' : 'text-right'">
+              <div
+                :class="[
+                  row.expired ? 'text-amber-400 font-semibold' : 'text-foreground',
+                  isDesktop ? '' : 'inline',
+                ]"
+              >
+                {{ row.expireText }}
+                <span v-if="row.expired" class="text-[10px] text-rose-400 ml-1">(已到期)</span>
               </div>
-            </TableCell>
+              <span
+                v-if="row.user.resetDay > 0"
+                class="text-[10px] text-cyan-400/90"
+                :class="isDesktop ? 'block mt-0.5' : 'ml-1.5'"
+              >
+                {{
+                  isDesktop
+                    ? `每月 ${row.user.resetDay} 日自动重置`
+                    : `(每月${row.user.resetDay}日重置)`
+                }}
+              </span>
+            </div>
+          </template>
 
-            <!-- Status, Online IPs & Live Speeds -->
-            <TableCell>
-              <UserLiveStatusCell
-                :user="row.user"
-                :speed="getUserSpeed(row.user)"
-                :status-variant="getUserBadgeVariant(row.user)"
-                :status-text="getUserStatusText(row.user)"
-                :unsuspending="unsuspendingUserId === row.user.id"
-                @unsuspend="emit('unsuspend', $event)"
-              />
-            </TableCell>
+          <template #status>
+            <UserLiveStatusCell
+              :user="row.user"
+              :speed="row.speed"
+              :status-variant="row.statusVariant"
+              :status-text="row.statusText"
+              :unsuspending="unsuspendingUserId === row.user.id"
+              :align="isDesktop ? 'left' : 'right'"
+              @unsuspend="emit('unsuspend', $event)"
+            />
+          </template>
 
-            <!-- Quick Action Buttons -->
-            <TableCell class="text-right" @click.stop>
-              <div class="flex items-center justify-end gap-1">
+          <template #actions>
+            <div v-if="isDesktop" class="flex items-center justify-end gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                title="打开巡检抽屉"
+                @click="emit('inspect', row.user)"
+              >
+                <SlidersHorizontal class="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                title="复制聚合订阅链接"
+                @click="copyUserSub(row.user)"
+              >
+                <Copy class="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                title="二维码与安全提取码"
+                @click="emit('share', row.user)"
+              >
+                <QrCode class="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                title="查看流量历史趋势"
+                @click="emit('history', row.user)"
+              >
+                <BarChart2 class="w-3.5 h-3.5 text-cyan-400" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                title="编辑用户配置"
+                @click="emit('edit', row.user)"
+              >
+                <Edit class="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
+                title="删除用户"
+                @click="emit('delete', row.user.id)"
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </Button>
+            </div>
+            <template v-else>
+              <div class="flex items-center gap-1">
                 <Button
-                  variant="ghost"
-                  size="icon"
+                  variant="outline"
+                  size="sm"
+                  class="h-7 px-2 text-[11px]"
                   @click="emit('inspect', row.user)"
-                  title="打开巡检抽屉"
                 >
-                  <SlidersHorizontal class="w-3.5 h-3.5" />
+                  <SlidersHorizontal class="w-3 h-3 mr-1" />详情
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  class="h-7 px-2 text-[11px]"
+                  @click="emit('share', row.user)"
+                >
+                  <QrCode class="w-3 h-3 mr-1" />分享
                 </Button>
                 <Button
                   variant="ghost"
                   size="icon"
-                  @click="copyText(UserSubscriptionService.getDirectTokenSubUrl(row.user))"
+                  class="h-7 w-7 text-muted-foreground hover:text-foreground"
                   title="复制聚合订阅链接"
+                  @click="copyUserSub(row.user)"
                 >
                   <Copy class="w-3.5 h-3.5" />
                 </Button>
                 <Button
                   variant="ghost"
                   size="icon"
-                  @click="emit('share', row.user)"
-                  title="二维码与安全提取码"
-                >
-                  <QrCode class="w-3.5 h-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  @click="emit('history', row.user)"
+                  class="h-7 w-7 text-cyan-400 hover:text-cyan-300"
                   title="查看流量历史趋势"
+                  @click="emit('history', row.user)"
                 >
-                  <BarChart2 class="w-3.5 h-3.5 text-cyan-400" />
+                  <BarChart2 class="w-3.5 h-3.5" />
                 </Button>
+              </div>
+              <div class="flex items-center gap-1">
                 <Button
-                  variant="ghost"
-                  size="icon"
+                  variant="secondary"
+                  size="sm"
+                  class="h-7 px-2 text-[11px]"
                   @click="emit('edit', row.user)"
-                  title="编辑用户配置"
                 >
-                  <Edit class="w-3.5 h-3.5" />
+                  <Edit class="w-3 h-3 mr-1" />编辑
                 </Button>
                 <Button
                   variant="ghost"
                   size="icon"
-                  class="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
-                  @click="emit('delete', row.user.id)"
+                  class="h-7 w-7 text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
                   title="删除用户"
+                  @click="emit('delete', row.user.id)"
                 >
                   <Trash2 class="w-3.5 h-3.5" />
                 </Button>
               </div>
-            </TableCell>
-          </TableRow>
+            </template>
+          </template>
+        </UserRowShell>
 
-          <!-- Empty State -->
-          <TableRow v-if="!filteredUsers.length" class="hover:bg-transparent">
-            <TableCell colspan="7" class="p-10 text-center text-muted-foreground">
-              <div class="flex flex-col items-center justify-center gap-2">
-                <Users class="w-8 h-8 text-neutral-600 mb-1" />
-                <p class="text-xs font-medium text-neutral-300">没有匹配的用户记录</p>
-                <p class="text-[11px] text-muted-foreground">
-                  可尝试调整搜索关键字或筛选条件，或点击右上角添加新用户
-                </p>
-              </div>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </div>
-
-    <!-- Mobile Card Stream View (< md) -->
-    <div v-else class="space-y-2.5">
-      <div
-        v-for="(row, idx) in userDisplayRows"
-        :key="row.user.id"
-        @click="emit('inspect', row.user)"
-        class="rounded-lg border bg-neutral-950 p-3 space-y-2.5 transition-all cursor-pointer"
-        :class="[
-          selectedIdSet.has(row.user.id)
-            ? 'border-indigo-500/70 bg-indigo-500/5'
-            : currentInspectorUserId === row.user.id
-              ? 'border-border bg-muted/20'
-              : 'border-border hover:border-border/80',
-          idx >= 6 ? 'cv-auto-card' : '',
-        ]"
-      >
-        <!-- Card Top Bar: Checkbox + Email + Status & Speed -->
-        <div class="flex items-start justify-between gap-2 pb-2 border-b border-border/50">
-          <div class="flex items-start gap-2 min-w-0 flex-1">
-            <input
-              type="checkbox"
-              :checked="selectedIdSet.has(row.user.id)"
-              @click.stop
-              @change="onUserCheck(row.user.id)"
-              class="mt-0.5 rounded bg-neutral-900 border-border text-foreground focus:ring-0 cursor-pointer shrink-0"
-            />
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-1.5">
-                <span
-                  class="font-mono font-medium text-foreground text-xs truncate"
-                  :title="row.user.email"
-                >
-                  {{ row.user.email }}
-                </span>
-                <Badge
-                  v-if="row.user.flow === 'xtls-rprx-vision'"
-                  variant="outline"
-                  class="text-[9px] px-1 py-0 text-cyan-400 border-cyan-500/30 font-mono shrink-0"
-                  >Vision</Badge
-                >
-                <Badge
-                  v-else-if="row.user.flow === 'none'"
-                  variant="outline"
-                  class="text-[9px] px-1 py-0 text-neutral-400 border-neutral-700 font-mono shrink-0"
-                  >无流控</Badge
-                >
-                <Badge
-                  v-else-if="row.user.flow"
-                  variant="outline"
-                  class="text-[9px] px-1 py-0 font-mono shrink-0"
-                  >{{ row.user.flow }}</Badge
-                >
-              </div>
-              <div
-                v-if="row.user.remark"
-                class="text-[10px] text-neutral-300 truncate mt-0.5"
-                :title="row.user.remark"
-              >
-                {{ row.user.remark }}
-              </div>
-              <div
-                class="text-[10px] text-muted-foreground font-mono flex items-center gap-1.5 mt-0.5"
-              >
-                <span v-if="row.user.ipLimit > 0" class="text-amber-400 font-semibold"
-                  >限 {{ row.user.ipLimit }} IP</span
-                >
-                <span v-else>无IP限制</span>
-                <span>•</span>
-                <span class="truncate max-w-[100px]" :title="row.user.subToken || '未生成'">
-                  Token:
-                  {{ row.user.subToken ? row.user.subToken.substring(0, 8) + '...' : '未生成' }}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div class="shrink-0">
-            <UserLiveStatusCell
-              :user="row.user"
-              :speed="getUserSpeed(row.user)"
-              :status-variant="getUserBadgeVariant(row.user)"
-              :status-text="getUserStatusText(row.user)"
-              :unsuspending="unsuspendingUserId === row.user.id"
-              align="right"
-              @unsuspend="emit('unsuspend', $event)"
-            />
-          </div>
-        </div>
-
-        <!-- Authorized Nodes row -->
-        <div class="flex items-center justify-between text-xs font-mono">
-          <span class="text-muted-foreground text-[11px] shrink-0">授权节点:</span>
-          <div class="flex flex-wrap justify-end gap-1 min-w-0">
-            <Badge
-              v-for="tagItem in row.visibleTags"
-              :key="tagItem.tag"
-              variant="outline"
-              class="text-[10px] px-1.5 py-0 font-mono"
-            >
-              <span>{{ tagItem.tag }}</span>
-              <span v-if="tagItem.routesCount" class="text-cyan-400 font-bold ml-0.5"
-                >({{ tagItem.routesCount }}线)</span
-              >
-            </Badge>
-            <Badge
-              v-if="row.hiddenCount > 0"
-              variant="secondary"
-              class="text-[10px] px-1 py-0 font-mono"
-              :title="row.hiddenTitle"
-            >
-              +{{ row.hiddenCount }}
-            </Badge>
-            <span v-if="!row.totalTagCount" class="text-[11px] text-muted-foreground font-mono">
-              未分配节点
-            </span>
-          </div>
-        </div>
-
-        <!-- Traffic Usage row & Progress bar -->
-        <div class="space-y-1 font-mono text-xs">
-          <div class="flex items-center justify-between">
-            <span class="text-muted-foreground text-[11px]">流量配额:</span>
-            <div class="flex items-center gap-1">
-              <span class="text-foreground">{{
-                formatBytes(row.user.upBytes + row.user.downBytes)
-              }}</span>
-              <span class="text-muted-foreground text-[11px]"
-                >/ {{ row.user.totalBytes > 0 ? formatBytes(row.user.totalBytes) : '无限制' }}</span
-              >
-            </div>
-          </div>
-          <div
-            v-if="row.user.totalBytes > 0"
-            class="w-full h-1.5 bg-neutral-900 rounded-full overflow-hidden border border-border/40"
-          >
-            <div
-              class="h-full rounded-full transition-all"
-              :class="getTrafficProgressClass(row.user)"
-              :style="{ width: `${Math.min(100, getTrafficPercent(row.user))}%` }"
-            />
-          </div>
-        </div>
-
-        <!-- Expire Date & Reset -->
-        <div class="flex items-center justify-between text-[11px] font-mono">
-          <span class="text-muted-foreground">有效期:</span>
-          <div class="text-right">
-            <span
-              :class="isUserExpired(row.user) ? 'text-amber-400 font-semibold' : 'text-foreground'"
-            >
-              {{ row.user.expireTime > 0 ? formatDate(row.user.expireTime) : '永久有效' }}
-              <span v-if="isUserExpired(row.user)" class="text-[10px] text-rose-400 ml-1"
-                >(已到期)</span
-              >
-            </span>
-            <span v-if="row.user.resetDay > 0" class="text-[10px] text-cyan-400/90 ml-1.5">
-              (每月{{ row.user.resetDay }}日重置)
-            </span>
-          </div>
-        </div>
-
-        <!-- Card Action Buttons -->
+        <!-- Empty State -->
+        <tr v-if="!filteredUsers.length && isDesktop" class="hover:bg-transparent">
+          <td colspan="7" class="p-10 text-center text-muted-foreground">
+            <Users class="w-8 h-8 text-neutral-600 mx-auto mb-1.5" />
+            <p class="text-xs font-medium text-neutral-300">没有匹配的用户记录</p>
+            <p class="text-[11px] text-muted-foreground mt-0.5">
+              可尝试调整搜索关键字或筛选条件，或点击右上角添加新用户
+            </p>
+          </td>
+        </tr>
         <div
-          class="pt-2 border-t border-border/40 flex flex-wrap items-center justify-between gap-1"
-          @click.stop
+          v-if="!filteredUsers.length && !isDesktop"
+          class="p-8 text-center rounded-lg border border-border bg-neutral-950 text-muted-foreground"
         >
-          <div class="flex items-center gap-1">
-            <Button
-              variant="outline"
-              size="sm"
-              class="h-7 px-2 text-[11px]"
-              @click="emit('inspect', row.user)"
-            >
-              <SlidersHorizontal class="w-3 h-3 mr-1" />
-              <span>详情</span>
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              class="h-7 px-2 text-[11px]"
-              @click="emit('share', row.user)"
-            >
-              <QrCode class="w-3 h-3 mr-1" />
-              <span>分享</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-7 w-7 text-muted-foreground hover:text-foreground"
-              @click="copyText(UserSubscriptionService.getDirectTokenSubUrl(row.user))"
-              title="复制聚合订阅链接"
-            >
-              <Copy class="w-3.5 h-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-7 w-7 text-cyan-400 hover:text-cyan-300"
-              @click="emit('history', row.user)"
-              title="查看流量历史趋势"
-            >
-              <BarChart2 class="w-3.5 h-3.5" />
-            </Button>
-          </div>
-          <div class="flex items-center gap-1">
-            <Button
-              variant="secondary"
-              size="sm"
-              class="h-7 px-2 text-[11px]"
-              @click="emit('edit', row.user)"
-            >
-              <Edit class="w-3 h-3 mr-1" />
-              <span>编辑</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-7 w-7 text-rose-400 hover:text-rose-300 hover:bg-rose-500/10"
-              @click="emit('delete', row.user.id)"
-              title="删除用户"
-            >
-              <Trash2 class="w-3.5 h-3.5" />
-            </Button>
-          </div>
+          <Users class="w-8 h-8 text-neutral-600 mx-auto mb-1.5" />
+          <p class="text-xs font-medium text-neutral-300">没有匹配的用户记录</p>
+          <p class="text-[11px] text-muted-foreground mt-0.5">
+            可尝试调整搜索关键字或筛选条件，或点击右上角添加新用户
+          </p>
         </div>
-      </div>
-
-      <!-- Empty State for Mobile -->
-      <div
-        v-if="!filteredUsers.length"
-        class="p-8 text-center rounded-lg border border-border bg-neutral-950 text-muted-foreground"
-      >
-        <Users class="w-8 h-8 text-neutral-600 mx-auto mb-1.5" />
-        <p class="text-xs font-medium text-neutral-300">没有匹配的用户记录</p>
-        <p class="text-[11px] text-muted-foreground mt-0.5">
-          可尝试调整搜索关键字或筛选条件，或点击右上角添加新用户
-        </p>
-      </div>
-    </div>
+      </component>
+    </component>
   </div>
 </template>
 
@@ -719,10 +494,11 @@ import TableHeader from '../../../components/ui/TableHeader.vue'
 import TableBody from '../../../components/ui/TableBody.vue'
 import TableHead from '../../../components/ui/TableHead.vue'
 import TableRow from '../../../components/ui/TableRow.vue'
-import TableCell from '../../../components/ui/TableCell.vue'
 import Button from '../../../components/ui/Button.vue'
 import Badge from '../../../components/ui/Badge.vue'
+import Select, { type SelectOption } from '../../../components/ui/Select.vue'
 import UserLiveStatusCell from './UserLiveStatusCell.vue'
+import UserRowShell from './UserRowShell.vue'
 
 interface Props {
   users: UserItem[]
@@ -771,30 +547,50 @@ const emit = defineEmits<{
   (e: 'batch-delete'): void
 }>()
 
-const selectedIdSet = computed(() => props.selectedUserIdSet ?? new Set(props.selectedUserIds))
+const STATUS_FILTER_OPTIONS: SelectOption[] = [
+  ['all', '全部状态'],
+  ['online', '在线传输'],
+  ['suspended', '限流冷却中'],
+  ['enabled', '已启用'],
+  ['disabled', '已停用'],
+  ['expired', '已到期'],
+  ['overquota', '已超额'],
+].map(([value, label]) => ({ value, label }))
 
+const TABLE_COLS: Array<[string, string]> = [
+  ['用户名 / 标识', 'min-w-[180px]'],
+  ['授权入站节点', 'min-w-[140px]'],
+  ['流量配额', 'min-w-[160px]'],
+  ['有效期与重置', 'min-w-[130px]'],
+  ['状态与实时速率', 'min-w-[120px]'],
+  ['操作', 'text-right min-w-[170px]'],
+]
+
+const kpiCards = computed(() => [
+  { label: '总用户数', value: props.users.length, icon: Users, cls: '' },
+  { label: '在线传输', value: props.onlineUsersCount, icon: Activity, cls: 'text-emerald-400' },
+  { label: '正常启用', value: props.enabledUsersCount, icon: Check, cls: 'text-foreground' },
+  {
+    label: '到期/超额/停用/限流',
+    value: props.attentionUsersCount,
+    icon: AlertCircle,
+    cls: 'text-amber-400',
+  },
+])
+
+const copyUserSub = (user: UserItem) => copyText(UserSubscriptionService.getDirectTokenSubUrl(user))
+const selectedIdSet = computed(() => props.selectedUserIdSet ?? new Set(props.selectedUserIds))
 const resolvedInboundMap = computed(
   () => props.inboundMetaMap ?? UserSubscriptionService.buildInboundMetaMap(props.availableInbounds)
 )
 
-const userDisplayRows = computed(() => {
-  const inbMap = resolvedInboundMap.value
-  return props.filteredUsers.map((user) => {
-    const tags = UserSubscriptionService.getNodeTags(user, inbMap)
-    const visibleTags = tags.slice(0, 3).map((tag) => ({
-      tag,
-      routesCount: UserSubscriptionService.getSubRoutesCount(tag, inbMap, user),
-    }))
-    const hiddenCount = Math.max(0, tags.length - 3)
-    return {
-      user,
-      visibleTags,
-      hiddenCount,
-      hiddenTitle: hiddenCount > 0 ? tags.slice(3).join(', ') : '',
-      totalTagCount: tags.length,
-    }
-  })
-})
+const getFlowBadge = (flow?: string) => {
+  if (!flow) return null
+  if (flow === 'xtls-rprx-vision')
+    return { label: 'Vision', cls: 'text-cyan-400 border-cyan-500/30' }
+  if (flow === 'none') return { label: '无流控', cls: 'text-neutral-400 border-neutral-700' }
+  return { label: flow, cls: '' }
+}
 
 const getUserSpeed = (user: UserItem): UserSpeedState => {
   const live = props.userSpeeds?.[user.email]
@@ -812,23 +608,39 @@ const getUserSpeed = (user: UserItem): UserSpeedState => {
   }
 }
 
-const onSearchInput = (e: Event) => {
-  const target = e.target as HTMLInputElement
-  emit('update:searchQuery', target.value)
-}
-
-const onStatusFilterChange = (e: Event) => {
-  const target = e.target as HTMLSelectElement
-  emit('update:statusFilter', target.value as StatusFilterType)
-}
+const userDisplayRows = computed(() => {
+  const inbMap = resolvedInboundMap.value
+  return props.filteredUsers.map((user) => {
+    const tags = UserSubscriptionService.getNodeTags(user, inbMap)
+    const hiddenCount = Math.max(0, tags.length - 3)
+    return {
+      user,
+      visibleTags: tags.slice(0, 3).map((tag) => ({
+        tag,
+        routesCount: UserSubscriptionService.getSubRoutesCount(tag, inbMap, user),
+      })),
+      hiddenCount,
+      hiddenTitle: hiddenCount > 0 ? tags.slice(3).join(', ') : '',
+      totalTagCount: tags.length,
+      flowBadge: getFlowBadge(user.flow),
+      tokenPreview: user.subToken ? `${user.subToken.substring(0, 8)}...` : '未生成',
+      usedText: formatBytes(user.upBytes + user.downBytes),
+      totalText: user.totalBytes > 0 ? formatBytes(user.totalBytes) : '无限制',
+      trafficPct: Math.min(100, props.getTrafficPercent(user)),
+      trafficBarClass: props.getTrafficProgressClass(user),
+      expired: props.isUserExpired(user),
+      expireText: user.expireTime > 0 ? formatDate(user.expireTime) : '永久有效',
+      speed: getUserSpeed(user),
+      statusVariant: props.getUserBadgeVariant(user),
+      statusText: props.getUserStatusText(user),
+    }
+  })
+})
 
 const onUserCheck = (userId: number) => {
   const next = new Set(selectedIdSet.value)
-  if (next.has(userId)) {
-    next.delete(userId)
-  } else {
-    next.add(userId)
-  }
+  if (next.has(userId)) next.delete(userId)
+  else next.add(userId)
   emit('update:selectedUserIds', Array.from(next))
 }
 </script>

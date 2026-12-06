@@ -1,6 +1,9 @@
 import { computed, onUnmounted, ref, shallowRef, type Ref } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
-import api from '../../../api'
+import { clearLogs, getInbounds, getLogs, getOutbounds, getUsers } from '../../../api'
+import { runAsyncAction } from '../../../composables/useConfirmedAction'
+import { useVisibilityPoll } from '../../../composables/useVisibilityPoll'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { createLogsContextActions } from './useLogsRouteContext'
 import { highlightLogLine, withStableKeys } from './useRemoteLogs'
@@ -42,15 +45,6 @@ export function useMasterLogs(options: UseMasterLogsOptions) {
 
   let currentRequestId = 0
   let isUnmounted = false
-  let timer: ReturnType<typeof setInterval> | null = null
-  let pollInFlight = false
-
-  const stopTimer = () => {
-    if (timer) {
-      clearInterval(timer)
-      timer = null
-    }
-  }
 
   const clearEntries = () => {
     rawAccessEntries.value = []
@@ -63,28 +57,28 @@ export function useMasterLogs(options: UseMasterLogsOptions) {
     const requestId = ++currentRequestId
     loading.value = true
     try {
-      const params = new URLSearchParams()
-      params.append('type', logType.value)
-      params.append('lines', maxLines.value.toString())
-      if (logType.value === 'access') {
-        if (selectedInbound.value) params.append('inbound', selectedInbound.value)
-        if (selectedOutbound.value) params.append('outbound', selectedOutbound.value)
-      } else if (logType.value === 'error' && selectedLevel.value) {
-        params.append('level', selectedLevel.value)
-      }
-      if (searchKeyword.value) params.append('keyword', searchKeyword.value)
-
-      const res: any = await api.get(`/logs?${params.toString()}`)
+      const res = await getLogs({
+        type: logType.value,
+        lines: maxLines.value,
+        ...(logType.value === 'access'
+          ? {
+              inbound: selectedInbound.value || undefined,
+              outbound: selectedOutbound.value || undefined,
+            }
+          : {}),
+        ...(logType.value === 'error' && selectedLevel.value ? { level: selectedLevel.value } : {}),
+        ...(searchKeyword.value ? { keyword: searchKeyword.value } : {}),
+      })
       if (isUnmounted || requestId !== currentRequestId) return
       if (res) {
         rawAccessEntries.value = res.access || []
         rawErrorEntries.value = res.errors || []
         rawLines.value = res.lines || []
       }
-    } catch (err: any) {
+    } catch (err) {
       if (isUnmounted || requestId !== currentRequestId) return
       console.error('Failed to fetch logs', err)
-      toast.error('获取日志失败：' + (err?.message || err))
+      toast.error('获取日志失败：' + getErrorMessage(err))
     } finally {
       if (!isUnmounted && requestId === currentRequestId) loading.value = false
     }
@@ -92,60 +86,76 @@ export function useMasterLogs(options: UseMasterLogsOptions) {
 
   const fetchMasterOptions = async () => {
     try {
-      const [uList, inbounds, outbounds]: any = await Promise.all([
-        api.get('/users').catch((e) => (console.error(e), [])),
-        api.get('/inbounds').catch((e) => (console.error(e), [])),
-        api.get('/outbounds').catch((e) => (console.error(e), [])),
+      const [usersRes, inboundsRes, outboundsRes] = await Promise.allSettled([
+        getUsers(),
+        getInbounds(),
+        getOutbounds(),
       ])
       if (isUnmounted) return
-      knownUsers.value = uList || []
-      knownInbounds.value = inbounds || []
-      knownOutbounds.value = outbounds || []
-    } catch (e) {
-      console.error(e)
+
+      const failedParts: string[] = []
+      if (usersRes.status === 'fulfilled') {
+        knownUsers.value = Array.isArray(usersRes.value) ? usersRes.value : []
+      } else {
+        console.error(usersRes.reason)
+        failedParts.push(`用户列表（${getErrorMessage(usersRes.reason)}）`)
+      }
+      if (inboundsRes.status === 'fulfilled') {
+        knownInbounds.value = Array.isArray(inboundsRes.value) ? inboundsRes.value : []
+      } else {
+        console.error(inboundsRes.reason)
+        failedParts.push(`入站列表（${getErrorMessage(inboundsRes.reason)}）`)
+      }
+      if (outboundsRes.status === 'fulfilled') {
+        knownOutbounds.value = Array.isArray(outboundsRes.value) ? outboundsRes.value : []
+      } else {
+        console.error(outboundsRes.reason)
+        failedParts.push(`出站列表（${getErrorMessage(outboundsRes.reason)}）`)
+      }
+
+      if (failedParts.length > 0) {
+        toast.error('加载日志筛选项失败：' + failedParts.join('；'))
+      }
+    } catch (err) {
+      if (isUnmounted) return
+      console.error(err)
+      toast.error('加载日志筛选项失败：' + getErrorMessage(err))
     }
   }
 
-  const pollLogs = async () => {
-    if (pollInFlight || loading.value || logType.value === 'audit' || isEffectiveRemoteNode.value) {
-      return
-    }
-    pollInFlight = true
-    try {
+  const logsPoll = useVisibilityPoll(
+    async () => {
       await fetchLogs()
-    } finally {
-      pollInFlight = false
+    },
+    {
+      intervalMs: 5000,
+      canRun: () =>
+        autoRefresh.value &&
+        !loading.value &&
+        logType.value !== 'audit' &&
+        !isEffectiveRemoteNode.value,
+      runOnVisible: true,
     }
-  }
+  )
 
   const toggleAutoRefresh = () => {
     autoRefresh.value = !autoRefresh.value
-    stopTimer()
-    if (autoRefresh.value) timer = setInterval(pollLogs, 5000)
-  }
-
-  const handleVisibilityChange = () => {
-    if (document.hidden) {
-      stopTimer()
-    } else if (autoRefresh.value) {
-      void pollLogs()
-      if (!timer) timer = setInterval(pollLogs, 5000)
-    }
+    if (autoRefresh.value) logsPoll.start()
+    else logsPoll.stop()
   }
 
   const handleClearConfirm = async () => {
     if (logType.value === 'audit') return
-    clearing.value = true
-    try {
-      await api.post(`/logs/clear?type=${logType.value}`)
-      toast.success(`Xray ${logType.value === 'access' ? '访问' : '错误'}日志已清空`)
-      showClearModal.value = false
-      await fetchLogs()
-    } catch (err: any) {
-      toast.error('清空失败：' + (err?.message || err))
-    } finally {
-      clearing.value = false
-    }
+    await runAsyncAction({
+      loading: clearing,
+      action: () => clearLogs(logType.value),
+      successMessage: `Xray ${logType.value === 'access' ? '访问' : '错误'}日志已清空`,
+      errorPrefix: '清空失败',
+      onSuccess: async () => {
+        showClearModal.value = false
+        await fetchLogs()
+      },
+    })
   }
 
   const searchPlaceholder = computed(() =>
@@ -284,7 +294,7 @@ export function useMasterLogs(options: UseMasterLogsOptions) {
     loading.value = false
     clearEntries()
     if (isRemote) {
-      stopTimer()
+      logsPoll.stop()
       autoRefresh.value = false
     } else if (
       !knownUsers.value.length ||
@@ -298,7 +308,7 @@ export function useMasterLogs(options: UseMasterLogsOptions) {
   onUnmounted(() => {
     isUnmounted = true
     currentRequestId += 1
-    stopTimer()
+    logsPoll.stop()
   })
 
   const contextActions = createLogsContextActions({
@@ -340,7 +350,6 @@ export function useMasterLogs(options: UseMasterLogsOptions) {
     fetchLogs,
     fetchMasterOptions,
     toggleAutoRefresh,
-    handleVisibilityChange,
     handleClearConfirm,
     resetForNodeSwitch,
   }

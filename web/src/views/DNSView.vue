@@ -33,9 +33,32 @@
         </p>
       </div>
 
-      <Button variant="default" size="sm" :loading="saving" @click="saveDNS">
+      <Button
+        variant="default"
+        size="sm"
+        :loading="saving"
+        :disabled="!loaded || saving"
+        @click="saveDNS"
+      >
         <Check class="w-3.5 h-3.5 mr-1" />
         <span>{{ saving ? '保存中...' : '保存并应用' }}</span>
+      </Button>
+    </div>
+
+    <!-- Load Error Banner -->
+    <div
+      v-if="loadError"
+      class="px-3 py-2.5 rounded-lg bg-rose-950/20 border border-rose-800/40 text-rose-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+    >
+      <div class="flex items-center gap-2 min-w-0">
+        <AlertCircle class="w-4 h-4 text-rose-400 shrink-0" />
+        <span class="truncate"
+          >加载 DNS 配置失败：{{ loadError }}（已禁用保存以防止覆盖原配置）</span
+        >
+      </div>
+      <Button variant="secondary" size="sm" :loading="loading" @click="fetchDNS">
+        <RefreshCw class="w-3.5 h-3.5 mr-1" />
+        <span>重试</span>
       </Button>
     </div>
 
@@ -72,14 +95,11 @@
           <label class="block text-muted-foreground mb-1 font-medium"
             >查询策略 (queryStrategy)</label
           >
-          <select
-            v-model="dnsConfig.queryStrategy"
-            class="w-full bg-neutral-950 border border-border rounded-md px-2.5 py-1.5 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-          >
+          <Select v-model="dnsConfig.queryStrategy" size="sm" class="font-mono">
             <option value="UseIP">UseIP (双栈同时查询 A/AAAA - 双栈优先回退必选)</option>
             <option value="UseIPv4">UseIPv4 (仅查询 IPv4 A 记录 - 推荐)</option>
             <option value="UseIPv6">UseIPv6 (仅查询 IPv6 AAAA 记录)</option>
-          </select>
+          </Select>
         </div>
 
         <div>
@@ -250,15 +270,29 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onActivated, onDeactivated, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 
 defineOptions({ name: 'DNSView' })
-import { Globe, Server, Layers, Check, Plus, ArrowUp, ArrowDown, Trash2 } from 'lucide-vue-next'
+import {
+  Globe,
+  Server,
+  Layers,
+  Check,
+  Plus,
+  ArrowUp,
+  ArrowDown,
+  Trash2,
+  AlertCircle,
+  RefreshCw,
+} from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
+import Select from '../components/ui/Select.vue'
 import { toast } from '../utils/toast'
-import api from '../api'
+import { getErrorMessage } from '../utils/error'
+import { getDNS, saveDNS as saveDNSApi } from '../api/dns'
 import { useActiveNode } from '../composables/useActiveNode'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
 
 const props = defineProps<{
   nodeId?: number
@@ -282,14 +316,19 @@ const dnsConfig = ref<any>({
 })
 
 const hostsText = ref('')
+const loading = ref(false)
+const loaded = ref(false)
+const loadError = ref('')
 const saving = ref(false)
 let fetchDnsSeq = 0
 
 const fetchDNS = async () => {
   const seq = ++fetchDnsSeq
   const nodeId = effectiveNodeId.value
+  loading.value = true
+  loadError.value = ''
   try {
-    const res: any = await api.get(`/dns?nodeId=${nodeId}`)
+    const res = await getDNS(nodeId)
     if (seq !== fetchDnsSeq) return
     if (res) {
       dnsConfig.value = {
@@ -312,8 +351,18 @@ const fetchDNS = async () => {
         hostsText.value = ''
       }
     }
+    loaded.value = true
+    loadError.value = ''
   } catch (err) {
+    if (seq !== fetchDnsSeq) return
+    const msg = getErrorMessage(err)
+    loadError.value = msg
     console.error(err)
+    toast.error('加载 DNS 配置失败：' + msg)
+  } finally {
+    if (seq === fetchDnsSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -340,6 +389,10 @@ const moveServer = (idx: number, step: number) => {
 }
 
 const saveDNS = async () => {
+  if (!loaded.value) {
+    toast.error('DNS 配置尚未加载完成，请先重试')
+    return
+  }
   saving.value = true
   try {
     // 解析 hostsText 为 map
@@ -386,35 +439,29 @@ const saveDNS = async () => {
     }
     dnsConfig.value.hosts = hostsMap
 
-    await api.post(`/dns?nodeId=${effectiveNodeId.value}`, dnsConfig.value)
+    await saveDNSApi(dnsConfig.value, effectiveNodeId.value)
     toast.success(
       isEffectiveRemoteNode.value ? '远端节点 DNS 配置已保存' : 'DNS 模块配置已保存并生效'
     )
     await fetchDNS()
   } catch (err: any) {
-    toast.error('保存失败：' + err)
+    toast.error('保存失败：' + getErrorMessage(err))
   } finally {
     saving.value = false
   }
 }
 
 watch(effectiveNodeId, () => {
+  loaded.value = false
+  loadError.value = ''
   fetchDNS()
 })
-
-let isDeactivated = false
 
 onMounted(() => {
   fetchDNS()
 })
 
-onActivated(() => {
-  if (!isDeactivated) return
-  isDeactivated = false
+useKeepAliveRefresh(() => {
   fetchDNS()
-})
-
-onDeactivated(() => {
-  isDeactivated = true
 })
 </script>

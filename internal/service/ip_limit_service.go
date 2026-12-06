@@ -379,7 +379,12 @@ func (s *IPLimitService) Evaluate(ctx context.Context) error {
 
 		s.recordAudit(ctx, domain.ActionIPLimitRecover, u.Email, "IP 并发超限临时限流冷却期满，已自动恢复访问")
 		if s.alertNotifier != nil {
-			_ = s.alertNotifier.NotifyIPLimitRecovered(ctx, u.Email)
+			if err := s.alertNotifier.NotifyIPLimitRecovered(ctx, u.Email); err != nil {
+				slog.Warn("Failed to send IP limit recovery notification",
+					slog.String("email", u.Email),
+					slog.String("error", err.Error()),
+				)
+			}
 		}
 	}
 
@@ -435,7 +440,12 @@ func (s *IPLimitService) Evaluate(ctx context.Context) error {
 		}
 
 		if s.alertNotifier != nil {
-			_ = s.alertNotifier.NotifyIPLimitViolation(ctx, alert, policy.alertCooldown)
+			if err := s.alertNotifier.NotifyIPLimitViolation(ctx, alert, policy.alertCooldown); err != nil {
+				slog.Warn("Failed to send IP limit violation notification",
+					slog.String("email", u.Email),
+					slog.String("error", err.Error()),
+				)
+			}
 		}
 	}
 

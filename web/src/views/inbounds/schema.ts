@@ -1,6 +1,21 @@
 import { generateSubToken } from '../../utils/crypto'
+import { safeJsonParse } from '../../utils/json'
 import { nextUid } from '../../utils/uid'
+import {
+  applyTransportSettings,
+  createJsonCorruptWarner,
+  extractRawSockopt,
+  mergeRawSockopt,
+  parseAlpnString,
+  parseInboundStream,
+  parseJsonObject,
+  splitDelimitedList,
+} from '../../utils/xrayStream'
 import type { InboundFormData, InboundItem, InboundPayload, SubRouteItem } from './types'
+
+const NON_STREAM_PROTOCOLS = ['socks', 'http', 'dokodemo-door', 'shadowsocks']
+const NO_STREAM_JSON_PROTOCOLS = ['socks', 'http', 'dokodemo-door']
+const DEFAULT_SNIFF_DEST = ['http', 'tls', 'quic']
 
 export function getDefaultInboundFormData(
   usersList: any[] = [],
@@ -65,7 +80,7 @@ export function getDefaultInboundFormData(
     ssPassword: '',
     sniffingEnabled: true,
     sniffingRouteOnly: true,
-    sniffingDestOverride: ['http', 'tls', 'quic'],
+    sniffingDestOverride: [...DEFAULT_SNIFF_DEST],
     sniffingMetadataOnly: false,
     sniffingDomainsExcluded: '',
     sniffingIpsExcluded: '',
@@ -87,6 +102,7 @@ export function getDefaultInboundFormData(
 
 export function populateInboundForm(inb: InboundItem, usersList: any[] = []): InboundFormData {
   const form = getDefaultInboundFormData(usersList, inb.subExposed !== false)
+  const onJsonError = createJsonCorruptWarner(`inbound ${inb.tag}`)
 
   form.id = inb.id
   form.nodeId = Number(inb.nodeId || 0)
@@ -102,36 +118,19 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
   form.subExposed = inb.subExposed !== false
   form.protocol = inb.protocol
 
-  let srs: SubRouteItem[] = []
-  try {
-    srs = JSON.parse(inb.subRoutesJson || '[]')
-  } catch {
-    /* ignore */
-  }
-  form.subRoutes =
-    srs.length > 0
-      ? srs.map((r: any) => ({
-          ...r,
-          name: r.name || r.remark || '',
-          sortOrder: Number(r.sortOrder || 0),
-          allowedUsers: Array.isArray(r.allowedUsers) ? r.allowedUsers : [],
-        }))
-      : []
+  const parsedSubRoutes = safeJsonParse<unknown>(inb.subRoutesJson, [], (err) =>
+    onJsonError('subRoutesJson', err)
+  )
+  const srs: SubRouteItem[] = Array.isArray(parsedSubRoutes) ? parsedSubRoutes : []
+  form.subRoutes = srs.map((r: any) => ({
+    ...r,
+    name: r.name || r.remark || '',
+    sortOrder: Number(r.sortOrder || 0),
+    allowedUsers: Array.isArray(r.allowedUsers) ? r.allowedUsers : [],
+  }))
 
-  let settings: any = {}
-  try {
-    settings = JSON.parse(inb.settingsJson || '{}')
-  } catch {
-    /* ignore */
-  }
-
-  let stream: any = {}
-  try {
-    const rawStream = inb.streamSettingsJson || inb.streamSettings
-    stream = typeof rawStream === 'string' ? JSON.parse(rawStream || '{}') : rawStream || {}
-  } catch {
-    /* ignore */
-  }
+  const settings = parseJsonObject(inb.settingsJson, (err) => onJsonError('settingsJson', err))
+  const stream = parseInboundStream(inb, (err) => onJsonError('streamSettings', err))
 
   const isTcp = (stream.network || (inb.protocol === 'vless' ? 'tcp' : '')) === 'tcp'
   const isTlsOrReality = ['reality', 'tls'].includes(stream.security || 'none')
@@ -146,13 +145,11 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
   }
 
   const assignedEmails: string[] = []
-  if (settings.clients?.length > 0) {
-    for (const c of settings.clients) {
-      if (c.email) assignedEmails.push(c.email)
-    }
+  for (const c of settings.clients || []) {
+    if (c.email) assignedEmails.push(c.email)
   }
   for (const u of usersList) {
-    const tags = (u.inboundTags || u.inboundTag || '').split(',').map((s: string) => s.trim())
+    const tags = splitDelimitedList(u.inboundTags || u.inboundTag)
     if (tags.includes(inb.tag) && !assignedEmails.includes(u.email)) {
       assignedEmails.push(u.email)
     }
@@ -160,80 +157,36 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
   form.selectedUserEmails = assignedEmails
 
   if (settings.fallbacks?.length > 0) {
+    const fb = settings.fallbacks[0]
     form.fallbacksEnabled = true
-    form.fallbackDest = settings.fallbacks[0].dest || '80'
-    form.fallbackXver = settings.fallbacks[0].xver || 0
-    form.fallbackAlpn = settings.fallbacks[0].alpn || ''
-    form.fallbackPath = settings.fallbacks[0].path || ''
-  } else {
-    form.fallbacksEnabled = false
-    form.fallbackDest = '80'
-    form.fallbackXver = 0
-    form.fallbackAlpn = ''
-    form.fallbackPath = ''
+    form.fallbackDest = fb.dest || '80'
+    form.fallbackXver = fb.xver || 0
+    form.fallbackAlpn = fb.alpn || ''
+    form.fallbackPath = fb.path || ''
   }
 
   if (inb.protocol === 'socks') {
     form.socksAuth = settings.auth || 'noauth'
     form.socksUdp = settings.udp !== false
     form.socksIp = settings.ip || '127.0.0.1'
-    if (settings.accounts?.length > 0) {
-      form.socksUsername = settings.accounts[0].user || ''
-      form.socksPassword = settings.accounts[0].pass || ''
-    } else {
-      form.socksUsername = ''
-      form.socksPassword = ''
-    }
-  } else {
-    form.socksAuth = 'noauth'
-    form.socksUdp = true
-    form.socksUsername = ''
-    form.socksPassword = ''
-    form.socksIp = '127.0.0.1'
-  }
-
-  if (inb.protocol === 'http') {
+    form.socksUsername = settings.accounts?.[0]?.user || ''
+    form.socksPassword = settings.accounts?.[0]?.pass || ''
+  } else if (inb.protocol === 'http') {
     form.httpAllowTransparent = settings.allowTransparent === true
     form.httpTimeout = settings.timeout !== undefined ? Number(settings.timeout) : 300
-    if (settings.accounts?.length > 0) {
-      form.httpUsername = settings.accounts[0].user || ''
-      form.httpPassword = settings.accounts[0].pass || ''
-    } else {
-      form.httpUsername = ''
-      form.httpPassword = ''
-    }
-  } else {
-    form.httpUsername = ''
-    form.httpPassword = ''
-    form.httpAllowTransparent = false
-    form.httpTimeout = 300
-  }
-
-  if (inb.protocol === 'shadowsocks') {
+    form.httpUsername = settings.accounts?.[0]?.user || ''
+    form.httpPassword = settings.accounts?.[0]?.pass || ''
+  } else if (inb.protocol === 'shadowsocks') {
     form.ssMethod = settings.method || '2022-blake3-aes-128-gcm'
     form.ssPassword = settings.password || ''
     form.ssNetwork = settings.network || 'tcp,udp'
     form.ssIvCheck = settings.ivCheck === true
-  } else {
-    form.ssMethod = '2022-blake3-aes-128-gcm'
-    form.ssPassword = ''
-    form.ssNetwork = 'tcp,udp'
-    form.ssIvCheck = false
-  }
-
-  if (inb.protocol === 'vmess') {
+  } else if (inb.protocol === 'vmess') {
     form.vmessAlterId =
       settings.default?.alterId !== undefined ? Number(settings.default.alterId) : 0
     form.vmessDisableInsecure = settings.disableInsecureEncryption === true
-  } else {
-    form.vmessAlterId = 0
-    form.vmessDisableInsecure = false
-  }
-
-  if (inb.protocol === 'trojan') {
+  } else if (inb.protocol === 'trojan') {
     form.trojanPassword = settings.password || ''
-  } else {
-    form.trojanPassword = ''
   }
 
   form.dokoAddress = settings.address || '127.0.0.1'
@@ -257,9 +210,6 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
   if (stream.httpupgradeSettings) {
     form.httpupgradePath = stream.httpupgradeSettings.path || '/httpupgrade'
     form.httpupgradeHost = stream.httpupgradeSettings.host || ''
-  } else {
-    form.httpupgradePath = '/httpupgrade'
-    form.httpupgradeHost = ''
   }
   if (stream.kcpSettings) {
     form.kcpHeaderType = stream.kcpSettings.header?.type || 'none'
@@ -269,14 +219,6 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
     form.kcpUplinkCapacity = stream.kcpSettings.uplinkCapacity || 5
     form.kcpDownlinkCapacity = stream.kcpSettings.downlinkCapacity || 20
     form.kcpCongestion = stream.kcpSettings.congestion === true
-  } else {
-    form.kcpHeaderType = 'none'
-    form.kcpSeed = ''
-    form.kcpMtu = 1350
-    form.kcpTti = 50
-    form.kcpUplinkCapacity = 5
-    form.kcpDownlinkCapacity = 20
-    form.kcpCongestion = false
   }
   if (stream.realitySettings) {
     form.realityTarget = stream.realitySettings.dest || stream.realitySettings.target || ''
@@ -289,43 +231,25 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
     stream.realitySettings?.fingerprint || stream.tlsSettings?.fingerprint || ''
   if (stream.tlsSettings) {
     form.tlsServerName = stream.tlsSettings.serverName || ''
-    form.tlsAlpn = Array.isArray(stream.tlsSettings.alpn) ? stream.tlsSettings.alpn.join(', ') : ''
-    if (stream.tlsSettings.certificates?.length > 0) {
-      form.tlsCertFile = stream.tlsSettings.certificates[0].certificateFile || ''
-      form.tlsKeyFile = stream.tlsSettings.certificates[0].keyFile || ''
-    } else {
-      form.tlsCertFile = ''
-      form.tlsKeyFile = ''
-    }
-  } else {
-    form.tlsServerName = ''
-    form.tlsAlpn = ''
-    form.tlsCertFile = ''
-    form.tlsKeyFile = ''
+    form.tlsAlpn = parseAlpnString(stream.tlsSettings.alpn, ', ')
+    form.tlsCertFile = stream.tlsSettings.certificates?.[0]?.certificateFile || ''
+    form.tlsKeyFile = stream.tlsSettings.certificates?.[0]?.keyFile || ''
   }
 
   if (stream.sockopt) {
     form.acceptProxyProtocol = stream.sockopt.acceptProxyProtocol === true
-    const { acceptProxyProtocol: _acceptProxyProtocol, ...restSockopt } = stream.sockopt
-    form.rawSockopt = Object.keys(restSockopt).length > 0 ? restSockopt : undefined
-  } else {
-    form.acceptProxyProtocol = false
-    form.rawSockopt = undefined
+    form.rawSockopt = extractRawSockopt(stream.sockopt, ['acceptProxyProtocol'])
   }
 
-  let sniff: any = {}
-  try {
-    const rawSniff = inb.sniffingJson || inb.sniffing
-    sniff = typeof rawSniff === 'string' ? JSON.parse(rawSniff || '{}') : rawSniff || {}
-  } catch {
-    /* ignore */
-  }
+  const sniff = parseJsonObject(inb.sniffingJson || inb.sniffing, (err) =>
+    onJsonError('sniffing', err)
+  )
   form.sniffingEnabled = sniff.enabled !== false
   form.sniffingRouteOnly = sniff.routeOnly === true
   form.sniffingDestOverride =
     Array.isArray(sniff.destOverride) && sniff.destOverride.length > 0
       ? sniff.destOverride
-      : ['http', 'tls', 'quic']
+      : [...DEFAULT_SNIFF_DEST]
   form.sniffingMetadataOnly = sniff.metadataOnly === true
   form.sniffingDomainsExcluded = Array.isArray(sniff.domainsExcluded)
     ? sniff.domainsExcluded.join(', ')
@@ -340,6 +264,7 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
  */
 export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
   const clean: InboundFormData = {
+    ...getDefaultInboundFormData([], raw.subExposed !== false),
     id: raw.id,
     nodeId: Number(raw.nodeId) || 0,
     tag: (raw.tag || '').trim(),
@@ -351,7 +276,6 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     routeId: raw.routeId || 0,
     sortOrder: Number(raw.sortOrder || 0),
     boundUserEmail: (raw.boundUserEmail || '').trim(),
-    subExposed: raw.subExposed !== false,
     protocol: raw.protocol || 'vless',
     network: raw.network || 'tcp',
     security: raw.security || 'none',
@@ -360,64 +284,30 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     sniffingDestOverride:
       Array.isArray(raw.sniffingDestOverride) && raw.sniffingDestOverride.length > 0
         ? [...raw.sniffingDestOverride]
-        : ['http', 'tls', 'quic'],
+        : [...DEFAULT_SNIFF_DEST],
     sniffingMetadataOnly: Boolean(raw.sniffingMetadataOnly),
     sniffingDomainsExcluded: (raw.sniffingDomainsExcluded || '').trim(),
     sniffingIpsExcluded: (raw.sniffingIpsExcluded || '').trim(),
     acceptProxyProtocol: Boolean(raw.acceptProxyProtocol),
     rawSockopt: raw.rawSockopt ? { ...raw.rawSockopt } : undefined,
-    subRoutes: [],
     vlessFlow: '',
     selectedUserEmails: [],
     xhttpPath: '',
-    xhttpMode: 'auto',
     wsPath: '',
     grpcService: '',
     httpupgradePath: '',
-    httpupgradeHost: '',
-    kcpHeaderType: 'none',
-    kcpSeed: '',
-    kcpMtu: 1350,
-    kcpTti: 50,
-    kcpUplinkCapacity: 5,
-    kcpDownlinkCapacity: 20,
-    kcpCongestion: false,
-    realityTarget: '',
-    realityServerNames: '',
-    realityPrivateKey: '',
-    realityPublicKey: '',
     realityShortIds: '',
-    tlsServerName: '',
-    tlsCertFile: '',
-    tlsKeyFile: '',
-    tlsAlpn: '',
-    fallbacksEnabled: false,
     fallbackDest: '',
-    fallbackXver: 0,
-    fallbackAlpn: '',
-    fallbackPath: '',
-    socksAuth: 'noauth',
-    socksUdp: true,
-    socksUsername: '',
-    socksPassword: '',
-    httpUsername: '',
-    httpPassword: '',
-    dokoAddress: '127.0.0.1',
-    dokoPort: 53,
-    dokoNetwork: 'tcp,udp',
-    ssMethod: '2022-blake3-aes-128-gcm',
-    ssPassword: '',
-    clientFingerprint: '',
-    vmessAlterId: 0,
-    vmessDisableInsecure: false,
-    trojanPassword: '',
-    ssNetwork: 'tcp,udp',
-    ssIvCheck: false,
-    socksIp: '127.0.0.1',
-    httpAllowTransparent: false,
-    httpTimeout: 300,
-    dokoFollowRedirect: false,
-    dokoTimeout: 300,
+  }
+
+  const copyFallbacks = () => {
+    clean.fallbacksEnabled = Boolean(raw.fallbacksEnabled)
+    clean.fallbackDest = raw.fallbackDest || '80'
+    clean.fallbackXver = raw.fallbackXver || 0
+    if (clean.fallbacksEnabled) {
+      clean.fallbackAlpn = (raw.fallbackAlpn || '').trim()
+      clean.fallbackPath = (raw.fallbackPath || '').trim()
+    }
   }
 
   // 1. 协议特定清洗与安全/传输约束
@@ -429,47 +319,23 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     clean.selectedUserEmails = Array.isArray(raw.selectedUserEmails)
       ? [...raw.selectedUserEmails]
       : []
-    clean.fallbacksEnabled = Boolean(raw.fallbacksEnabled)
-    clean.fallbackDest = raw.fallbackDest || '80'
-    clean.fallbackXver = raw.fallbackXver || 0
-    if (clean.fallbacksEnabled) {
-      clean.fallbackAlpn = (raw.fallbackAlpn || '').trim()
-      clean.fallbackPath = (raw.fallbackPath || '').trim()
-    }
+    copyFallbacks()
     if (clean.network === 'tcp' && ['reality', 'tls'].includes(clean.security)) {
-      if (raw.vlessFlow === 'none') {
-        clean.vlessFlow = 'none'
-      } else if (raw.vlessFlow) {
-        clean.vlessFlow = raw.vlessFlow
-      } else {
-        clean.vlessFlow = 'xtls-rprx-vision'
-      }
-    } else {
-      clean.vlessFlow = ''
+      clean.vlessFlow = raw.vlessFlow === 'none' ? 'none' : raw.vlessFlow || 'xtls-rprx-vision'
     }
   } else if (clean.protocol === 'vmess') {
     clean.selectedUserEmails = Array.isArray(raw.selectedUserEmails)
       ? [...raw.selectedUserEmails]
       : []
-    clean.vlessFlow = ''
     clean.vmessAlterId = Number(raw.vmessAlterId) || 0
     clean.vmessDisableInsecure = Boolean(raw.vmessDisableInsecure)
-    if (clean.security === 'reality') {
-      clean.security = 'tls'
-    }
+    if (clean.security === 'reality') clean.security = 'tls'
   } else if (clean.protocol === 'trojan') {
     clean.selectedUserEmails = Array.isArray(raw.selectedUserEmails)
       ? [...raw.selectedUserEmails]
       : []
     clean.trojanPassword = (raw.trojanPassword || '').trim()
-    clean.fallbacksEnabled = Boolean(raw.fallbacksEnabled)
-    clean.fallbackDest = raw.fallbackDest || '80'
-    clean.fallbackXver = raw.fallbackXver || 0
-    if (clean.fallbacksEnabled) {
-      clean.fallbackAlpn = (raw.fallbackAlpn || '').trim()
-      clean.fallbackPath = (raw.fallbackPath || '').trim()
-    }
-    clean.vlessFlow = ''
+    copyFallbacks()
   } else if (clean.protocol === 'shadowsocks') {
     clean.ssMethod = raw.ssMethod || '2022-blake3-aes-128-gcm'
     clean.ssPassword = raw.ssPassword || ''
@@ -479,7 +345,6 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
       ? [...raw.selectedUserEmails]
       : []
     clean.security = 'none'
-    clean.vlessFlow = ''
   } else if (clean.protocol === 'socks') {
     clean.socksAuth = raw.socksAuth || 'noauth'
     clean.socksUdp = raw.socksUdp !== false
@@ -488,7 +353,6 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     clean.socksIp = (raw.socksIp || '127.0.0.1').trim()
     clean.network = 'tcp'
     clean.security = 'none'
-    clean.vlessFlow = ''
   } else if (clean.protocol === 'http') {
     clean.httpUsername = raw.httpUsername || ''
     clean.httpPassword = raw.httpPassword || ''
@@ -496,7 +360,6 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     clean.httpTimeout = Number(raw.httpTimeout) || 300
     clean.network = 'tcp'
     clean.security = 'none'
-    clean.vlessFlow = ''
   } else if (clean.protocol === 'dokodemo-door') {
     clean.dokoAddress = raw.dokoAddress || '127.0.0.1'
     clean.dokoPort = raw.dokoPort || 53
@@ -505,11 +368,10 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     clean.dokoTimeout = Number(raw.dokoTimeout) || 300
     clean.network = 'tcp'
     clean.security = 'none'
-    clean.vlessFlow = ''
   }
 
-  // 2. 传输层网络清洗 (仅在支持流传输的协议下生效)
-  if (!['socks', 'http', 'dokodemo-door', 'shadowsocks'].includes(clean.protocol)) {
+  // 2. 传输层与安全协议清洗 (仅在支持流传输的协议下生效)
+  if (!NON_STREAM_PROTOCOLS.includes(clean.protocol)) {
     if (clean.network === 'xhttp') {
       clean.xhttpPath = raw.xhttpPath || '/split'
       clean.xhttpMode = raw.xhttpMode || 'auto'
@@ -529,10 +391,7 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
       clean.kcpDownlinkCapacity = raw.kcpDownlinkCapacity || 20
       clean.kcpCongestion = Boolean(raw.kcpCongestion)
     }
-  }
 
-  // 3. 安全协议清洗 (仅在支持安全层的协议下生效)
-  if (!['socks', 'http', 'dokodemo-door', 'shadowsocks'].includes(clean.protocol)) {
     if (clean.security === 'reality') {
       clean.realityTarget = raw.realityTarget || ''
       clean.realityServerNames = raw.realityServerNames || ''
@@ -552,275 +411,172 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
   return clean
 }
 
+function mapSelectedClients(
+  emails: string[],
+  usersList: any[],
+  mapper: (user: any) => Record<string, any>
+): Record<string, any>[] {
+  const clients: Record<string, any>[] = []
+  for (const email of emails) {
+    const userObj = usersList.find((u: any) => u.email === email)
+    if (userObj) clients.push(mapper(userObj))
+  }
+  return clients
+}
+
+function buildFallbackEntries(clean: InboundFormData): Record<string, any>[] | undefined {
+  if (!clean.fallbacksEnabled || !clean.fallbackDest) return undefined
+  const fb: Record<string, any> = {
+    dest: clean.fallbackDest,
+    xver: clean.fallbackXver || 0,
+  }
+  if (clean.fallbackAlpn) fb.alpn = clean.fallbackAlpn
+  if (clean.fallbackPath) fb.path = clean.fallbackPath
+  return [fb]
+}
+
 export function buildSettingsJSON(clean: InboundFormData, usersList: any[] = []): string {
-  const settings: any = {}
+  const settings: Record<string, any> = {}
 
   if (clean.protocol === 'socks') {
     settings.auth = clean.socksAuth || 'noauth'
     settings.udp = clean.socksUdp !== false
     settings.ip = (clean.socksIp || '').trim() || '127.0.0.1'
     if (clean.socksAuth === 'password' && (clean.socksUsername || clean.socksPassword)) {
-      settings.accounts = [
-        {
-          user: clean.socksUsername || '',
-          pass: clean.socksPassword || '',
-        },
-      ]
+      settings.accounts = [{ user: clean.socksUsername || '', pass: clean.socksPassword || '' }]
     }
-    return JSON.stringify(settings, null, 2)
-  }
-
-  if (clean.protocol === 'http') {
+  } else if (clean.protocol === 'http') {
     settings.allowTransparent = !!clean.httpAllowTransparent
     settings.timeout = Number(clean.httpTimeout) || 300
     if (clean.httpUsername || clean.httpPassword) {
-      settings.accounts = [
-        {
-          user: clean.httpUsername || '',
-          pass: clean.httpPassword || '',
-        },
-      ]
+      settings.accounts = [{ user: clean.httpUsername || '', pass: clean.httpPassword || '' }]
     }
-    return JSON.stringify(settings, null, 2)
-  }
-
-  if (clean.protocol === 'dokodemo-door') {
+  } else if (clean.protocol === 'dokodemo-door') {
     settings.address = clean.dokoAddress || '127.0.0.1'
     settings.port = clean.dokoPort || 53
     settings.network = clean.dokoNetwork || 'tcp,udp'
     settings.followRedirect = !!clean.dokoFollowRedirect
     settings.timeout = Number(clean.dokoTimeout) || 300
-    return JSON.stringify(settings, null, 2)
-  }
-
-  if (clean.protocol === 'shadowsocks') {
+  } else if (clean.protocol === 'shadowsocks') {
     settings.method = clean.ssMethod || '2022-blake3-aes-128-gcm'
     settings.network = clean.ssNetwork || 'tcp,udp'
     settings.ivCheck = !!clean.ssIvCheck
-    if (clean.ssPassword) {
-      settings.password = clean.ssPassword
-    }
+    if (clean.ssPassword) settings.password = clean.ssPassword
     const is2022 = (clean.ssMethod || '').includes('2022-blake3')
-    const clients: any[] = []
-    for (const email of clean.selectedUserEmails) {
-      const userObj = usersList.find((u: any) => u.email === email)
-      if (userObj) {
-        const c: any = {
-          password: userObj.uuid,
-          email: userObj.email,
-          level: 0,
-        }
-        if (!is2022) {
-          c.method = clean.ssMethod || 'aes-128-gcm'
-        }
-        clients.push(c)
-      }
-    }
-    if (clients.length > 0) {
-      settings.clients = clients
-    }
-    return JSON.stringify(settings, null, 2)
-  }
-
-  if (clean.protocol === 'trojan') {
-    if (clean.trojanPassword?.trim()) {
-      settings.password = clean.trojanPassword.trim()
-    }
-    const clients: any[] = []
-    for (const email of clean.selectedUserEmails) {
-      const userObj = usersList.find((u: any) => u.email === email)
-      if (userObj) {
-        clients.push({
-          password: userObj.uuid,
-          email: userObj.email,
-          level: 0,
-        })
-      }
-    }
-    settings.clients = clients
-    if (clean.fallbacksEnabled && clean.fallbackDest) {
-      const fb: any = {
-        dest: clean.fallbackDest,
-        xver: clean.fallbackXver || 0,
-      }
-      if (clean.fallbackAlpn) {
-        fb.alpn = clean.fallbackAlpn
-      }
-      if (clean.fallbackPath) {
-        fb.path = clean.fallbackPath
-      }
-      settings.fallbacks = [fb]
-    }
-    return JSON.stringify(settings, null, 2)
-  }
-
-  if (clean.protocol === 'vmess') {
+    const clients = mapSelectedClients(clean.selectedUserEmails, usersList, (u) => ({
+      password: u.uuid,
+      email: u.email,
+      level: 0,
+      ...(is2022 ? {} : { method: clean.ssMethod || 'aes-128-gcm' }),
+    }))
+    if (clients.length > 0) settings.clients = clients
+  } else if (clean.protocol === 'trojan') {
+    if (clean.trojanPassword?.trim()) settings.password = clean.trojanPassword.trim()
+    settings.clients = mapSelectedClients(clean.selectedUserEmails, usersList, (u) => ({
+      password: u.uuid,
+      email: u.email,
+      level: 0,
+    }))
+    const fallbacks = buildFallbackEntries(clean)
+    if (fallbacks) settings.fallbacks = fallbacks
+  } else if (clean.protocol === 'vmess') {
     settings.default = { alterId: Number(clean.vmessAlterId) || 0 }
     settings.disableInsecureEncryption = !!clean.vmessDisableInsecure
-    const clients: any[] = []
-    for (const email of clean.selectedUserEmails) {
-      const userObj = usersList.find((u: any) => u.email === email)
-      if (userObj) {
-        clients.push({
-          id: userObj.uuid,
-          email: userObj.email,
-          level: 0,
-        })
-      }
-    }
-    settings.clients = clients
-    return JSON.stringify(settings, null, 2)
-  }
-
-  // VLESS
-  const isTcp = clean.network === 'tcp'
-  const isTlsOrReality = clean.security === 'reality' || clean.security === 'tls'
-  const flowVal = isTcp && isTlsOrReality ? clean.vlessFlow || '' : ''
-  settings.decryption = 'none'
-  if (flowVal) {
-    settings.flow = flowVal
-  }
-
-  const clients: any[] = []
-  for (const email of clean.selectedUserEmails) {
-    const userObj = usersList.find((u: any) => u.email === email)
-    if (userObj) {
-      const c: any = {
-        id: userObj.uuid,
-        email: userObj.email,
-        level: 0,
-      }
-      const userFlow = typeof userObj.flow === 'string' ? userObj.flow.trim() : ''
+    settings.clients = mapSelectedClients(clean.selectedUserEmails, usersList, (u) => ({
+      id: u.uuid,
+      email: u.email,
+      level: 0,
+    }))
+  } else {
+    // VLESS
+    const isTcp = clean.network === 'tcp'
+    const isTlsOrReality = clean.security === 'reality' || clean.security === 'tls'
+    const flowVal = isTcp && isTlsOrReality ? clean.vlessFlow || '' : ''
+    settings.decryption = 'none'
+    if (flowVal) settings.flow = flowVal
+    settings.clients = mapSelectedClients(clean.selectedUserEmails, usersList, (u) => {
+      const userFlow = typeof u.flow === 'string' ? u.flow.trim() : ''
       const effectiveClientFlow =
         userFlow.toLowerCase() === 'none'
           ? ''
           : userFlow || (flowVal && flowVal !== 'none' ? flowVal : '')
-      if (effectiveClientFlow && isTcp && isTlsOrReality) {
-        c.flow = effectiveClientFlow
+      return {
+        id: u.uuid,
+        email: u.email,
+        level: 0,
+        ...(effectiveClientFlow && isTcp && isTlsOrReality ? { flow: effectiveClientFlow } : {}),
       }
-      clients.push(c)
-    }
-  }
-  settings.clients = clients
-
-  if (clean.fallbacksEnabled && clean.fallbackDest) {
-    const fb: any = {
-      dest: clean.fallbackDest,
-      xver: clean.fallbackXver || 0,
-    }
-    if (clean.fallbackAlpn) {
-      fb.alpn = clean.fallbackAlpn
-    }
-    if (clean.fallbackPath) {
-      fb.path = clean.fallbackPath
-    }
-    settings.fallbacks = [fb]
+    })
+    const fallbacks = buildFallbackEntries(clean)
+    if (fallbacks) settings.fallbacks = fallbacks
   }
 
   return JSON.stringify(settings, null, 2)
 }
 
 export function buildStreamSettingsJSON(clean: InboundFormData): string {
-  if (['socks', 'http', 'dokodemo-door'].includes(clean.protocol)) {
+  if (NO_STREAM_JSON_PROTOCOLS.includes(clean.protocol)) {
     return ''
   }
 
-  const stream: any = {
+  const stream: Record<string, any> = {
     network: clean.network,
     security: clean.security,
   }
 
-  if (clean.network === 'xhttp') {
-    stream.xhttpSettings = {
-      path: clean.xhttpPath || '/',
-      mode: clean.xhttpMode || 'auto',
-      extra: {
-        xPaddingBytes: '100-1000',
-        scMaxEachPostBytes: '500000-1000000',
-        scStreamUpServerSecs: '20-80',
-      },
-    }
-  } else if (clean.network === 'ws') {
-    stream.wsSettings = {
-      path: clean.wsPath || '/',
-    }
-  } else if (clean.network === 'grpc') {
-    stream.grpcSettings = {
-      serviceName: clean.grpcService || 'xray-grpc',
-    }
-  } else if (clean.network === 'httpupgrade') {
-    const hu: any = {
-      path: clean.httpupgradePath || '/httpupgrade',
-    }
-    if (clean.httpupgradeHost) {
-      hu.host = clean.httpupgradeHost
-    }
-    stream.httpupgradeSettings = hu
-  } else if (clean.network === 'mkcp') {
-    const kcp: any = {
-      mtu: clean.kcpMtu || 1350,
-      tti: clean.kcpTti || 50,
-      uplinkCapacity: clean.kcpUplinkCapacity || 5,
-      downlinkCapacity: clean.kcpDownlinkCapacity || 20,
-      congestion: Boolean(clean.kcpCongestion),
-      header: {
-        type: clean.kcpHeaderType || 'none',
-      },
-    }
-    if (clean.kcpSeed) {
-      kcp.seed = clean.kcpSeed
-    }
-    stream.kcpSettings = kcp
-  }
+  applyTransportSettings(stream, {
+    network: clean.network,
+    xhttpPath: clean.xhttpPath,
+    xhttpMode: clean.xhttpMode,
+    xhttpExtra: {
+      xPaddingBytes: '100-1000',
+      scMaxEachPostBytes: '500000-1000000',
+      scStreamUpServerSecs: '20-80',
+    },
+    wsPath: clean.wsPath,
+    grpcServiceName: clean.grpcService,
+    httpupgradePath: clean.httpupgradePath,
+    httpupgradeHost: clean.httpupgradeHost,
+    kcp: {
+      mtu: clean.kcpMtu,
+      tti: clean.kcpTti,
+      uplinkCapacity: clean.kcpUplinkCapacity,
+      downlinkCapacity: clean.kcpDownlinkCapacity,
+      congestion: clean.kcpCongestion,
+      headerType: clean.kcpHeaderType,
+      seed: clean.kcpSeed,
+    },
+  })
 
   if (clean.security === 'reality') {
-    const sNames = (clean.realityServerNames || '')
-      .split(',')
-      .map((s: string) => s.trim())
-      .filter((s: string) => s)
-    const sIds = (clean.realityShortIds || '').split(',').map((s: string) => s.trim())
-
     stream.realitySettings = {
       dest: clean.realityTarget || '',
-      serverNames: sNames,
+      serverNames: splitDelimitedList(clean.realityServerNames),
       privateKey: clean.realityPrivateKey,
-      shortIds: sIds,
+      shortIds: (clean.realityShortIds || '').split(',').map((s: string) => s.trim()),
       ...(clean.clientFingerprint ? { fingerprint: clean.clientFingerprint } : {}),
     }
   } else if (clean.security === 'tls') {
-    const certs: any[] = []
+    const certs: Record<string, string>[] = []
     if (clean.tlsCertFile?.trim() || clean.tlsKeyFile?.trim()) {
       certs.push({
         certificateFile: clean.tlsCertFile?.trim() || '',
         keyFile: clean.tlsKeyFile?.trim() || '',
       })
     }
-    const tlsObj: any = {
+    const alpnList = splitDelimitedList(clean.tlsAlpn)
+    stream.tlsSettings = {
       serverName: clean.tlsServerName || '',
       ...(certs.length > 0 ? { certificates: certs } : {}),
       ...(clean.clientFingerprint ? { fingerprint: clean.clientFingerprint } : {}),
+      ...(alpnList.length > 0 ? { alpn: alpnList } : {}),
     }
-    if (clean.tlsAlpn) {
-      const alpnList = clean.tlsAlpn
-        .split(',')
-        .map((s: string) => s.trim())
-        .filter(Boolean)
-      if (alpnList.length > 0) {
-        tlsObj.alpn = alpnList
-      }
-    }
-    stream.tlsSettings = tlsObj
   }
 
-  const sockopt: Record<string, any> = { ...(clean.rawSockopt || {}) }
-  if (clean.acceptProxyProtocol) {
-    sockopt.acceptProxyProtocol = true
-  } else {
-    delete sockopt.acceptProxyProtocol
-  }
-  if (Object.keys(sockopt).length > 0) {
-    stream.sockopt = sockopt
-  }
+  const sockopt = mergeRawSockopt(clean.rawSockopt, {
+    acceptProxyProtocol: clean.acceptProxyProtocol ? true : undefined,
+  })
+  if (sockopt) stream.sockopt = sockopt
 
   return JSON.stringify(stream, null, 2)
 }
@@ -829,28 +585,17 @@ export function buildSniffingJSON(clean: InboundFormData): string {
   const destOverride =
     clean.sniffingDestOverride && clean.sniffingDestOverride.length > 0
       ? clean.sniffingDestOverride
-      : ['http', 'tls', 'quic']
-  const sniffingObj: any = {
+      : [...DEFAULT_SNIFF_DEST]
+  const domainsExcluded = splitDelimitedList(clean.sniffingDomainsExcluded, /[\n,]/)
+  const ipsExcluded = splitDelimitedList(clean.sniffingIpsExcluded, /[\n,]/)
+
+  const sniffingObj: Record<string, any> = {
     enabled: clean.sniffingEnabled,
     destOverride,
     routeOnly: clean.sniffingRouteOnly,
-  }
-  if (clean.sniffingMetadataOnly) {
-    sniffingObj.metadataOnly = true
-  }
-  const domainsExcluded = (clean.sniffingDomainsExcluded || '')
-    .split(/[\n,]/)
-    .map((s: string) => s.trim())
-    .filter(Boolean)
-  if (domainsExcluded.length > 0) {
-    sniffingObj.domainsExcluded = domainsExcluded
-  }
-  const ipsExcluded = (clean.sniffingIpsExcluded || '')
-    .split(/[\n,]/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-  if (ipsExcluded.length > 0) {
-    sniffingObj.ipsExcluded = ipsExcluded
+    ...(clean.sniffingMetadataOnly ? { metadataOnly: true } : {}),
+    ...(domainsExcluded.length > 0 ? { domainsExcluded } : {}),
+    ...(ipsExcluded.length > 0 ? { ipsExcluded } : {}),
   }
   return JSON.stringify(sniffingObj, null, 2)
 }

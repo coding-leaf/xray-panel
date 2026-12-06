@@ -1,5 +1,6 @@
+import { ApiError } from '../utils/error'
 import { isMockMode } from './env'
-import { delay, loadMockState, resetMockState } from './state/storage'
+import { loadMockState, resetMockState } from './state/storage'
 import type { MockHandler, MockRequestContext } from './state/types'
 import { handleAuthMock } from './handlers/auth'
 import { handleDashboardMock } from './handlers/dashboard'
@@ -43,5 +44,5 @@ export async function handleMockRequest(url: string, method: string, data?: any)
     }
   }
 
-  return delay({ success: true })
+  throw new ApiError('route not found', { status: 404, code: 'NOT_FOUND' })
 }

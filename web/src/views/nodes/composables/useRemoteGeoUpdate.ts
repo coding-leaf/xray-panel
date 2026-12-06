@@ -1,7 +1,7 @@
 import { ref, type Ref } from 'vue'
-import api from '../../../api'
-import type { NodeItem, RemoteGeoUpdateResult } from '../../../api/nodes'
+import { triggerGeoDataUpdate, type NodeItem, type RemoteGeoUpdateResult } from '../../../api'
 import { useNodeCommandPoll } from '../../../composables/useNodeCommandPoll'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { confirmDialog } from '../../../utils/confirm'
 
@@ -39,7 +39,7 @@ export function useRemoteGeoUpdate(
     geoUpdating.value = true
     geoResult.value = null
     try {
-      const res = await api.post<RemoteGeoUpdateResult>(`/geodata/update?nodeId=${targetNodeId}`)
+      const res = await triggerGeoDataUpdate(targetNodeId)
       if (geoPoll.isStale(reqSeq, targetNodeId)) return
       geoResult.value = res
       if (res?.error) {
@@ -96,9 +96,9 @@ export function useRemoteGeoUpdate(
             toast.error(`远端 GeoData 更新失败：${errMsg}`)
             void refreshNodesNow()
           },
-          onError: (err: any, commandId) => {
+          onError: (err, commandId) => {
             geoUpdating.value = false
-            const errMsg = String(err?.message || err || '查询更新状态失败')
+            const errMsg = getErrorMessage(err, '查询更新状态失败')
             geoResult.value = {
               nodeId: targetNodeId,
               pending: false,
@@ -120,10 +120,10 @@ export function useRemoteGeoUpdate(
         )
         void refreshNodesNow()
       }
-    } catch (err: any) {
+    } catch (err) {
       if (geoPoll.isStale(reqSeq, targetNodeId)) return
       geoUpdating.value = false
-      const errMsg = String(err?.message || err || '请求失败')
+      const errMsg = getErrorMessage(err, '请求失败')
       geoResult.value = { nodeId: targetNodeId, pending: false, error: errMsg }
       toast.error('远端 GeoData 更新失败：' + errMsg)
     }

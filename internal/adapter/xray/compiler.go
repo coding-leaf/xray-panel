@@ -8,12 +8,13 @@ import (
 	"sync"
 
 	"panel/internal/domain"
+	"panel/internal/xrayrpc"
 )
 
 // XrayCompiler 强类型 Xray 配置单向编译器
 type XrayCompiler struct {
 	grpcPort int
-	registry *ProtocolRegistry
+	registry *xrayrpc.ProtocolRegistry
 	logLevel string
 	mu       sync.RWMutex
 }
@@ -25,7 +26,7 @@ func NewXrayCompiler(grpcPort ...int) *XrayCompiler {
 	}
 	return &XrayCompiler{
 		grpcPort: port,
-		registry: DefaultProtocolRegistry(),
+		registry: xrayrpc.DefaultProtocolRegistry(),
 		logLevel: "warning",
 	}
 }
@@ -62,16 +63,16 @@ func (c *XrayCompiler) GetLogLevel() string {
 }
 
 // WithProtocolRegistry 配置自定义协议适配器注册中心
-func (c *XrayCompiler) WithProtocolRegistry(reg *ProtocolRegistry) *XrayCompiler {
+func (c *XrayCompiler) WithProtocolRegistry(reg *xrayrpc.ProtocolRegistry) *XrayCompiler {
 	c.registry = reg
 	return c
 }
 
-func (c *XrayCompiler) getRegistry() *ProtocolRegistry {
+func (c *XrayCompiler) getRegistry() *xrayrpc.ProtocolRegistry {
 	if c != nil && c.registry != nil {
 		return c.registry
 	}
-	return DefaultProtocolRegistry()
+	return xrayrpc.DefaultProtocolRegistry()
 }
 
 func newBaseXrayConfig(logLevel string) *XrayConfigFile {
@@ -301,16 +302,16 @@ func (c *XrayCompiler) BuildRemoteNodeUsers(inbounds []domain.Inbound, users []d
 			continue
 		}
 		proto := strings.ToLower(strings.TrimSpace(inb.Protocol))
-		accessor := NewInboundStreamAccessorFromInbound(&inb)
+		accessor := xrayrpc.NewStreamAccessorFromInbound(&inb)
 		method := ""
 		switch proto {
 		case "shadowsocks", "shadowsocks-2022", "ss", "ss-2022", "ss2022":
 			method = accessor.ResolveShadowsocksMethod()
 		}
-		for _, u := range filterActiveUsersForInbound(&inb, sortedUsers) {
+		for _, u := range xrayrpc.FilterActiveUsersForInbound(&inb, sortedUsers) {
 			flow := ""
 			if proto == "vless" {
-				flow = resolveVLESSClientFlow(&inb, accessor, u.Flow)
+				flow = xrayrpc.ResolveVLESSClientFlow(&inb, accessor, u.Flow)
 			}
 			result = append(result, domain.AgentSyncUser{
 				InboundTag: inb.Tag,

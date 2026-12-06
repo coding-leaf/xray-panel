@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"panel/internal/app"
+	"panel/internal/pkg/safego"
 )
 
 var _ app.Service = (*Server)(nil)
@@ -96,15 +97,16 @@ func (s *Server) Start(ctx context.Context) error {
 
 	errCh := make(chan error, 1)
 
-	go func() {
-		slog.Info("Panel HTTP server listening", slog.String("addr", s.httpServer.Addr))
-		if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("HTTP server failed to listen or serve", slog.String("error", err.Error()))
-			errCh <- err
-			return
-		}
-		errCh <- nil
-	}()
+	safego.Go("http-server-listen", func() {
+		errCh <- safego.RunErr("http-server-listen", func() error {
+			slog.Info("Panel HTTP server listening", slog.String("addr", s.httpServer.Addr))
+			if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("HTTP server failed to listen or serve", slog.String("error", err.Error()))
+				return err
+			}
+			return nil
+		})
+	})
 
 	select {
 	case err := <-errCh:

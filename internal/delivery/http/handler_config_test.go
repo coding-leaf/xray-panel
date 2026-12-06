@@ -23,7 +23,8 @@ import (
 
 type faultConfigStorage struct {
 	service.ConfigStorage
-	readErr error
+	readErr  error
+	writeErr error
 }
 
 func (f *faultConfigStorage) ReadRawConfig() ([]byte, error) {
@@ -31,6 +32,13 @@ func (f *faultConfigStorage) ReadRawConfig() ([]byte, error) {
 		return nil, f.readErr
 	}
 	return f.ConfigStorage.ReadRawConfig()
+}
+
+func (f *faultConfigStorage) WriteConfig(ctx context.Context, rawJSON []byte) error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	return f.ConfigStorage.WriteConfig(ctx, rawJSON)
 }
 
 type faultSnapshotRepo struct {
@@ -168,8 +176,8 @@ func TestConfigHandler_Raw_Snapshots_Rollback_And_Errors(t *testing.T) {
 		t.Fatalf("expected 200 valid config, got %d: %s", valOK.Code, valOK.Body.String())
 	}
 	valBad := execConfigReq(t, router, http.MethodPost, "/api/config/validate", token, `{broken-json`)
-	if valBad.Code != http.StatusBadRequest || !strings.Contains(valBad.Body.String(), `"valid":false`) {
-		t.Fatalf("expected 400 invalid config, got %d: %s", valBad.Code, valBad.Body.String())
+	if valBad.Code != http.StatusBadRequest || !strings.Contains(valBad.Body.String(), `"valid":false`) || !strings.Contains(valBad.Body.String(), `"code":"INVALID_INPUT"`) {
+		t.Fatalf("expected 400 invalid config with code, got %d: %s", valBad.Code, valBad.Body.String())
 	}
 
 	// 3. SaveAndApply creates snapshot of previous config
@@ -193,9 +201,11 @@ func TestConfigHandler_Raw_Snapshots_Rollback_And_Errors(t *testing.T) {
 		t.Fatalf("expected >= 1 snapshot after SaveAndApply, got err=%v len=%d", err, len(snaps))
 	}
 
-	rbBadID := execConfigReq(t, router, http.MethodPost, "/api/config/snapshots/not-an-id/rollback", token, "")
-	if rbBadID.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on invalid snapshot id, got %d", rbBadID.Code)
+	for _, badSnapID := range []string{"not-an-id", "0", "-1", "12abc"} {
+		rbBadID := execConfigReq(t, router, http.MethodPost, "/api/config/snapshots/"+badSnapID+"/rollback", token, "")
+		if rbBadID.Code != http.StatusBadRequest || !strings.Contains(rbBadID.Body.String(), `"code":"INVALID_INPUT"`) {
+			t.Fatalf("expected 400 INVALID_INPUT on invalid snapshot id %q, got %d: %s", badSnapID, rbBadID.Code, rbBadID.Body.String())
+		}
 	}
 	rbMissing := execConfigReq(t, router, http.MethodPost, "/api/config/snapshots/99999/rollback", token, "")
 	if rbMissing.Code != http.StatusNotFound {
@@ -246,4 +256,12 @@ func TestConfigHandler_Raw_Snapshots_Rollback_And_Errors(t *testing.T) {
 	if restart500.Code != http.StatusInternalServerError || strings.Contains(restart500.Body.String(), secretErr.Error()) {
 		t.Fatalf("RestartService 500 leaked internal error or wrong status: %d %s", restart500.Code, restart500.Body.String())
 	}
+	sup.restartErr = nil
+
+	faultMgr.writeErr = secretErr
+	save500 := execConfigReq(t, router, http.MethodPost, "/api/config/save", token, updatedRaw)
+	if save500.Code != http.StatusInternalServerError || strings.Contains(save500.Body.String(), secretErr.Error()) || !strings.Contains(save500.Body.String(), `"code":"INTERNAL_ERROR"`) {
+		t.Fatalf("SaveAndApply 500 leaked internal error or wrong status: %d %s", save500.Code, save500.Body.String())
+	}
+	faultMgr.writeErr = nil
 }

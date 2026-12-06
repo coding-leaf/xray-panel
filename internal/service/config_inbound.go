@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -14,6 +15,7 @@ import (
 
 	"panel/internal/domain"
 	"panel/internal/pkg/crypto"
+	"panel/internal/pkg/safego"
 )
 
 func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, error) {
@@ -96,7 +98,7 @@ func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, err
 		var wg sync.WaitGroup
 		wg.Add(workers)
 		for w := 0; w < workers; w++ {
-			go func() {
+			safego.Go("inbound-tcp-probe", func() {
 				defer wg.Done()
 				for {
 					pos := int(next.Add(1) - 1)
@@ -114,7 +116,7 @@ func (s *ConfigService) ListInbounds(ctx context.Context) ([]domain.Inbound, err
 						isAlive:   isAlive,
 					}
 				}
-			}()
+			})
 		}
 		wg.Wait()
 
@@ -268,6 +270,12 @@ func (s *ConfigService) CreateInbound(ctx context.Context, inbound *domain.Inbou
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if existing, lookupErr := s.inboundRepo.GetByTag(ctx, inbound.Tag); lookupErr == nil && existing != nil {
+		return fmt.Errorf("%w: inbound tag %q already exists", domain.ErrAlreadyExists, inbound.Tag)
+	} else if lookupErr != nil && !errors.Is(lookupErr, domain.ErrNotFound) {
+		return fmt.Errorf("check existing inbound %q failed: %w", inbound.Tag, lookupErr)
+	}
 
 	if err := s.inboundRepo.Create(ctx, inbound); err != nil {
 		return err

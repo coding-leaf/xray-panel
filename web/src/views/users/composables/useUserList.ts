@@ -1,12 +1,21 @@
 import { ref, shallowRef, computed } from 'vue'
-import api from '../../../api'
 import {
   batchDeleteUsers as batchDeleteUsersApi,
+  batchRenewUsers,
+  batchResetUserTraffic,
+  batchUpdateUserStatus,
+  deleteUser as deleteUserApi,
+  getInbounds,
+  getUsers,
+  getUserSpeeds,
+  resetUserToken,
+  resetUserTraffic,
   unsuspendUser as unsuspendUserApi,
-} from '../../../api/users'
+} from '../../../api'
 import { useActiveNode } from '../../../composables/useActiveNode'
+import { runAsyncAction, runConfirmedAction } from '../../../composables/useConfirmedAction'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
-import { confirmDialog } from '../../../utils/confirm'
 import type { UserItem } from '../types'
 import { UserSubscriptionService } from '../services/subscription'
 
@@ -203,11 +212,7 @@ export function useUserList() {
   const fetchAll = async () => {
     loading.value = true
     try {
-      const [uRes, inbRes]: any = await Promise.all([
-        api.get('/users'),
-        api.get('/inbounds'),
-        loadNodes(),
-      ])
+      const [uRes, inbRes] = await Promise.all([getUsers(), getInbounds(), loadNodes()])
       const list: UserItem[] = uRes || []
       users.value = list
       availableInbounds.value = inbRes || []
@@ -232,6 +237,7 @@ export function useUserList() {
       userSpeeds.value = initialSpeeds
     } catch (err) {
       console.error(err)
+      toast.error('加载用户列表失败：' + getErrorMessage(err))
     } finally {
       loading.value = false
     }
@@ -243,7 +249,7 @@ export function useUserList() {
     if (document.hidden || speedsInFlight) return
     speedsInFlight = true
     try {
-      const res: any = await api.get('/users/speeds')
+      const res = await getUserSpeeds()
       if (res && typeof res === 'object') {
         const next: Record<string, UserSpeedState> = {}
         for (const email of Object.keys(res)) {
@@ -275,182 +281,149 @@ export function useUserList() {
   // Single / Batch Operations
   const batchRenew = async (days: number) => {
     if (!selectedUserIds.value.length) return
-    const confirmed = await confirmDialog({
+    await runConfirmedAction({
       title: '批量延期用户',
       message: `确定为选中的 ${selectedUserIds.value.length} 位用户统一延期 ${days} 天吗？`,
       confirmText: '确认延期',
       variant: 'default',
+      action: () => batchRenewUsers(selectedUserIds.value, days),
+      successMessage: `已为选中用户批量延期 ${days} 天`,
+      errorPrefix: '批量延期失败',
+      onSuccess: async () => {
+        selectedUserIds.value = []
+        await fetchAll()
+      },
     })
-    if (!confirmed) return
-    try {
-      await api.post('/users/batch-renew', {
-        ids: selectedUserIds.value,
-        days,
-      })
-      toast.success(`已为选中用户批量延期 ${days} 天`)
-      selectedUserIds.value = []
-      await fetchAll()
-    } catch (err: any) {
-      toast.error('批量延期失败：' + err)
-    }
   }
 
   const batchRenewOne = async (userId: number, days: number) => {
-    try {
-      await api.post('/users/batch-renew', {
-        ids: [userId],
-        days,
-      })
-      toast.success(`已延期 ${days} 天`)
-      await fetchAll()
-    } catch (err: any) {
-      toast.error('延期失败：' + err)
-    }
+    await runAsyncAction({
+      action: () => batchRenewUsers([userId], days),
+      successMessage: `已延期 ${days} 天`,
+      errorPrefix: '延期失败',
+      onSuccess: fetchAll,
+    })
   }
 
   const batchResetTraffic = async () => {
     if (!selectedUserIds.value.length) return
-    const confirmed = await confirmDialog({
+    await runConfirmedAction({
       title: '批量重置流量',
       message: `确定重置选中的 ${selectedUserIds.value.length} 位用户的已用上下行流量吗？`,
       confirmText: '确认重置',
       variant: 'warning',
+      action: () => batchResetUserTraffic(selectedUserIds.value),
+      successMessage: '已重置选中用户的已用流量',
+      errorPrefix: '批量重置流量失败',
+      onSuccess: async () => {
+        selectedUserIds.value = []
+        await fetchAll()
+      },
     })
-    if (!confirmed) return
-    try {
-      await api.post('/users/batch-reset-traffic', {
-        ids: selectedUserIds.value,
-      })
-      toast.success('已重置选中用户的已用流量')
-      selectedUserIds.value = []
-      await fetchAll()
-    } catch (err: any) {
-      toast.error('批量重置流量失败：' + err)
-    }
   }
 
   const batchSetStatus = async (enabled: boolean) => {
     if (!selectedUserIds.value.length) return
-    const action = enabled ? '启用' : '禁用'
-    const confirmed = await confirmDialog({
-      title: `批量${action}用户`,
-      message: `确定批量${action}选中的 ${selectedUserIds.value.length} 位用户吗？`,
-      confirmText: `确认${action}`,
+    const actionLabel = enabled ? '启用' : '禁用'
+    await runConfirmedAction({
+      title: `批量${actionLabel}用户`,
+      message: `确定批量${actionLabel}选中的 ${selectedUserIds.value.length} 位用户吗？`,
+      confirmText: `确认${actionLabel}`,
       variant: enabled ? 'default' : 'warning',
+      action: () => batchUpdateUserStatus(selectedUserIds.value, enabled),
+      successMessage: `已批量${actionLabel}选中用户`,
+      errorPrefix: `批量${actionLabel}失败`,
+      onSuccess: async () => {
+        selectedUserIds.value = []
+        await fetchAll()
+      },
     })
-    if (!confirmed) return
-    try {
-      await api.post('/users/batch-status', {
-        ids: selectedUserIds.value,
-        enabled,
-      })
-      toast.success(`已批量${action}选中用户`)
-      selectedUserIds.value = []
-      await fetchAll()
-    } catch (err: any) {
-      toast.error(`批量${action}失败：` + err)
-    }
   }
 
   const batchDeleteUsers = async () => {
     if (!selectedUserIds.value.length) return
-    const confirmed = await confirmDialog({
+    await runConfirmedAction({
       title: '批量删除用户',
       message: `确定批量删除选中的 ${selectedUserIds.value.length} 位用户吗？此操作不可逆。`,
       confirmText: '确认删除',
       variant: 'destructive',
+      action: () => batchDeleteUsersApi(selectedUserIds.value),
+      successMessage: '已批量删除选中用户',
+      errorPrefix: '批量删除失败',
+      onSuccess: async () => {
+        selectedUserIds.value = []
+        await fetchAll()
+      },
     })
-    if (!confirmed) return
-    try {
-      await batchDeleteUsersApi(selectedUserIds.value)
-      toast.success('已批量删除选中用户')
-      selectedUserIds.value = []
-      await fetchAll()
-    } catch (err: any) {
-      toast.error('批量删除失败：' + err)
-    }
   }
 
   const toggleUserEnabled = async (user: UserItem) => {
-    try {
-      await api.post('/users/batch-status', {
-        ids: [user.id],
-        enabled: !user.enabled,
-      })
-      toast.success(`用户已${!user.enabled ? '启用' : '停用'}`)
-      await fetchAll()
-    } catch (err: any) {
-      toast.error('切换状态失败：' + err)
-    }
+    await runAsyncAction({
+      action: () => batchUpdateUserStatus([user.id], !user.enabled),
+      successMessage: `用户已${!user.enabled ? '启用' : '停用'}`,
+      errorPrefix: '切换状态失败',
+      onSuccess: fetchAll,
+    })
   }
 
-  const deleteUser = async (id: number) => {
-    const confirmed = await confirmDialog({
+  const deleteUser = (id: number) =>
+    runConfirmedAction({
       title: '删除用户',
       message: '确定删除该用户并将其从所有节点下线吗？',
       confirmText: '确认删除',
       variant: 'destructive',
+      action: () => deleteUserApi(id),
+      successMessage: '用户已删除',
+      errorPrefix: '删除失败',
+      onSuccess: fetchAll,
     })
-    if (!confirmed) return false
-    try {
-      await api.delete(`/users/${id}`)
-      toast.success('用户已删除')
-      await fetchAll()
-      return true
-    } catch (err: any) {
-      toast.error('删除失败：' + err)
-      return false
-    }
-  }
 
   const resetTraffic = async (id: number) => {
-    const confirmed = await confirmDialog({
+    await runConfirmedAction({
       title: '重置用户流量',
       message: '确定重置该用户的上下行流量吗？',
       confirmText: '确认重置',
       variant: 'warning',
+      action: () => resetUserTraffic(id),
+      successMessage: '用户已用流量已重置为 0',
+      errorPrefix: '重置失败',
+      onSuccess: fetchAll,
     })
-    if (!confirmed) return
-    try {
-      await api.post(`/users/${id}/reset-traffic`)
-      toast.success('用户已用流量已重置为 0')
-      await fetchAll()
-    } catch (err: any) {
-      toast.error('重置失败：' + err)
-    }
   }
 
   const resetUserSubToken = async (
     userId: number
   ): Promise<{ subToken?: string; uuid?: string } | null> => {
-    const confirmed = await confirmDialog({
+    let result: { subToken?: string; uuid?: string } | null = null
+    const ok = await runConfirmedAction({
       title: '重置订阅与连接密钥',
       message: '确定重置该用户的订阅与连接密钥吗？所有旧设备将立即断开连接，旧订阅链接也将失效。',
       confirmText: '确认重置',
       variant: 'destructive',
+      action: async () => {
+        result = await resetUserToken(userId)
+        return result
+      },
+      successMessage: '订阅与密钥已重置，旧设备已断开',
+      errorPrefix: '重置失败',
+      onSuccess: fetchAll,
     })
-    if (!confirmed) return null
-    try {
-      const res: any = await api.post(`/users/${userId}/reset-token`)
-      toast.success('订阅与密钥已重置，旧设备已断开')
-      await fetchAll()
-      return res
-    } catch (err: any) {
-      toast.error('重置失败：' + err)
-      return null
-    }
+    return ok ? result : null
   }
 
   const unsuspendUser = async (userId: number) => {
     if (unsuspendingUserId.value === userId) return
     unsuspendingUserId.value = userId
     try {
-      await unsuspendUserApi(userId)
-      toast.success('已解除用户限流冷却并恢复授权')
-      await fetchAll()
-      await fetchSpeeds()
-    } catch (err: any) {
-      toast.error('解除限流失败：' + err)
+      await runAsyncAction({
+        action: () => unsuspendUserApi(userId),
+        successMessage: '已解除用户限流冷却并恢复授权',
+        errorPrefix: '解除限流失败',
+        onSuccess: async () => {
+          await fetchAll()
+          await fetchSpeeds()
+        },
+      })
     } finally {
       unsuspendingUserId.value = null
     }

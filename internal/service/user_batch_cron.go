@@ -105,10 +105,14 @@ func (s *UserService) cleanupUserOrphans(ctx context.Context, user *domain.User)
 	}
 }
 
-func (s *UserService) BatchRenew(ctx context.Context, ids []uint, addDays int) error {
-	if addDays == 0 {
-		return nil
-	}
+func (s *UserService) batchUpdateUsers(
+	ctx context.Context,
+	ids []uint,
+	opName string,
+	saveRemark func(updatedCount int) string,
+	saveErrOp string,
+	buildDTO func(*domain.User) domain.UpdateUserDTO,
+) error {
 	localTags, hasLocalTags := s.loadLocalInboundTagSet(ctx)
 	var errs []error
 	updatedCount := 0
@@ -119,21 +123,12 @@ func (s *UserService) BatchRenew(ctx context.Context, ids []uint, addDays int) e
 			if err == nil {
 				err = domain.ErrNotFound
 			}
-			errs = append(errs, fmt.Errorf("renew user %d get failed: %w", id, err))
+			errs = append(errs, fmt.Errorf("%s user %d get failed: %w", opName, id, err))
 			continue
 		}
-		now := time.Now().UnixMilli()
-		var newExpireTime int64
-		if u.ExpireTime <= 0 || u.ExpireTime < now {
-			newExpireTime = time.Now().AddDate(0, 0, addDays).UnixMilli()
-		} else {
-			newExpireTime = time.UnixMilli(u.ExpireTime).AddDate(0, 0, addDays).UnixMilli()
-		}
-		dto := preserveUserUpdateDTO(u, u.Enabled)
-		dto.ExpireTime = newExpireTime
-		updated, err := s.updateUser(ctx, id, dto, false)
+		updated, err := s.updateUser(ctx, id, buildDTO(u), false)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("renew user %d update failed: %w", id, err))
+			errs = append(errs, fmt.Errorf("%s user %d update failed: %w", opName, id, err))
 			continue
 		}
 		updatedCount++
@@ -141,15 +136,48 @@ func (s *UserService) BatchRenew(ctx context.Context, ids []uint, addDays int) e
 			needMasterSync = true
 		}
 	}
-	if updatedCount > 0 {
+	return s.finalizeBatchUsers(ctx, updatedCount, needMasterSync, saveRemark(updatedCount), saveErrOp, errs)
+}
+
+func (s *UserService) finalizeBatchUsers(
+	ctx context.Context,
+	changedCount int,
+	needMasterSync bool,
+	saveRemark string,
+	saveErrOp string,
+	errs []error,
+) error {
+	if changedCount > 0 {
 		if needMasterSync && s.configSvc != nil {
-			if err := s.configSvc.SaveConfigQuietly(ctx, fmt.Sprintf("批量延期 %d 位用户同步配置", updatedCount)); err != nil {
-				errs = append(errs, fmt.Errorf("save config quietly after batch renew failed: %w", err))
+			if err := s.configSvc.SaveConfigQuietly(ctx, saveRemark); err != nil {
+				errs = append(errs, fmt.Errorf("save config quietly after %s failed: %w", saveErrOp, err))
 			}
 		}
 		s.invalidateNodeCache()
 	}
 	return errors.Join(errs...)
+}
+
+func (s *UserService) BatchRenew(ctx context.Context, ids []uint, addDays int) error {
+	if addDays == 0 {
+		return nil
+	}
+	return s.batchUpdateUsers(ctx, ids, "renew",
+		func(n int) string { return fmt.Sprintf("批量延期 %d 位用户同步配置", n) },
+		"batch renew",
+		func(u *domain.User) domain.UpdateUserDTO {
+			now := time.Now().UnixMilli()
+			var newExpireTime int64
+			if u.ExpireTime <= 0 || u.ExpireTime < now {
+				newExpireTime = time.Now().AddDate(0, 0, addDays).UnixMilli()
+			} else {
+				newExpireTime = time.UnixMilli(u.ExpireTime).AddDate(0, 0, addDays).UnixMilli()
+			}
+			dto := preserveUserUpdateDTO(u, u.Enabled)
+			dto.ExpireTime = newExpireTime
+			return dto
+		},
+	)
 }
 
 func (s *UserService) BatchResetTraffic(ctx context.Context, ids []uint) error {
@@ -168,51 +196,24 @@ func (s *UserService) BatchResetTraffic(ctx context.Context, ids []uint) error {
 			activeLocalChanged++
 		}
 	}
-	if activeLocalChanged > 0 && s.configSvc != nil {
-		if err := s.configSvc.SaveConfigQuietly(ctx, fmt.Sprintf("批量重置 %d 位用户流量同步配置", activeLocalChanged)); err != nil {
-			errs = append(errs, fmt.Errorf("save config quietly after batch reset traffic failed: %w", err))
-		}
-	}
-	if resetCount > 0 {
-		s.invalidateNodeCache()
-	}
-	return errors.Join(errs...)
+	return s.finalizeBatchUsers(
+		ctx,
+		resetCount,
+		activeLocalChanged > 0,
+		fmt.Sprintf("批量重置 %d 位用户流量同步配置", activeLocalChanged),
+		"batch reset traffic",
+		errs,
+	)
 }
 
 func (s *UserService) BatchSetStatus(ctx context.Context, ids []uint, enabled bool) error {
-	localTags, hasLocalTags := s.loadLocalInboundTagSet(ctx)
-	var errs []error
-	updatedCount := 0
-	needMasterSync := false
-	for _, id := range ids {
-		u, err := s.userRepo.GetByID(ctx, id)
-		if err != nil || u == nil {
-			if err == nil {
-				err = domain.ErrNotFound
-			}
-			errs = append(errs, fmt.Errorf("set status user %d get failed: %w", id, err))
-			continue
-		}
-		dto := preserveUserUpdateDTO(u, enabled)
-		updated, err := s.updateUser(ctx, id, dto, false)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("set status user %d update failed: %w", id, err))
-			continue
-		}
-		updatedCount++
-		if !needMasterSync && (tagsContainLocal(u.GetInboundTagList(), localTags, hasLocalTags) || tagsContainLocal(updated.GetInboundTagList(), localTags, hasLocalTags)) {
-			needMasterSync = true
-		}
-	}
-	if updatedCount > 0 {
-		if needMasterSync && s.configSvc != nil {
-			if err := s.configSvc.SaveConfigQuietly(ctx, fmt.Sprintf("批量更新 %d 位用户状态同步配置", updatedCount)); err != nil {
-				errs = append(errs, fmt.Errorf("save config quietly after batch status failed: %w", err))
-			}
-		}
-		s.invalidateNodeCache()
-	}
-	return errors.Join(errs...)
+	return s.batchUpdateUsers(ctx, ids, "set status",
+		func(n int) string { return fmt.Sprintf("批量更新 %d 位用户状态同步配置", n) },
+		"batch status",
+		func(u *domain.User) domain.UpdateUserDTO {
+			return preserveUserUpdateDTO(u, enabled)
+		},
+	)
 }
 
 // BatchDelete 批量删除用户：循环内执行 Xray 热剔除与 DB 删除，统一执行 1 次写盘编译并清理孤儿记录

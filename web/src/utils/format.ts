@@ -26,12 +26,11 @@ export function formatDateTime(timestamp: number | string | Date): string {
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
-export function formatDuration(seconds: number): string {
-  if (!seconds || seconds <= 0 || isNaN(seconds)) return '0s'
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = Math.floor(seconds % 60)
-  if (h > 0) return `${h}h ${m}m ${s}s`
-  if (m > 0) return `${m}m ${s}s`
-  return `${s}s`
+export function formatUptime(seconds: number): string {
+  if (!seconds || seconds <= 0 || isNaN(seconds)) return '-'
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const mins = Math.floor((seconds % 3600) / 60)
+  if (days > 0) return `${days}天 ${hours}小时 ${mins}分`
+  return `${hours}小时 ${mins}分`
 }

@@ -5,7 +5,19 @@ import {
   handleMockNodeCommandPoll,
   removeDeletedTagsFromMockUsers,
 } from '../state/nodeHelpers'
-import { delay, parseMockNodeOutbounds, saveMockState } from '../state/storage'
+import {
+  delay,
+  findMockNodeOrThrow,
+  getQueryParams,
+  matchRouteId,
+  mockConflict,
+  mockInvalidInput,
+  nextMockId,
+  parseMockNodeJSON,
+  parseMockNodeOutbounds,
+  saveAndDelay,
+  saveMockState,
+} from '../state/storage'
 import type { MockRequestContext } from '../state/types'
 
 interface MockUpgradeCommandRecord {
@@ -46,12 +58,10 @@ function isValidMockHttpsUrl(raw: string): boolean {
 function bumpMockAgentVersion(current: string, targetVersion?: string): string {
   const explicit = String(targetVersion || '').trim()
   if (explicit) return explicit
-  const trimmed = String(current || '').trim()
-  const match = trimmed.match(/^v?(\d+)\.(\d+)\.(\d+)$/)
-  if (match) {
-    return `v${match[1]}.${match[2]}.${Number(match[3]) + 1}`
-  }
-  return 'v2.11.0'
+  const match = String(current || '')
+    .trim()
+    .match(/^v?(\d+)\.(\d+)\.(\d+)$/)
+  return match ? `v${match[1]}.${match[2]}.${Number(match[3]) + 1}` : 'v2.11.0'
 }
 
 function buildMockProbeResults(outbounds: any[], probedAt: string): any[] {
@@ -59,26 +69,11 @@ function buildMockProbeResults(outbounds: any[], probedAt: string): any[] {
   const results: any[] = []
   for (let i = 0; i < outbounds.length && results.length < 32; i++) {
     const ob = outbounds[i]
-    if (!ob) continue
-    const protocol = String(ob.protocol || '').toLowerCase()
+    const protocol = String(ob?.protocol || '').toLowerCase()
     if (!protocol || SKIP_PROBE_PROTOCOLS.has(protocol)) continue
 
-    let settings: any = ob.settings
-    if (!settings && typeof ob.settingsJson === 'string') {
-      try {
-        settings = JSON.parse(ob.settingsJson || '{}')
-      } catch {
-        settings = {}
-      }
-    }
-    let stream: any = ob.streamSettings
-    if (typeof stream === 'string') {
-      try {
-        stream = JSON.parse(stream || '{}')
-      } catch {
-        stream = {}
-      }
-    }
+    const settings = ob.settings || parseMockNodeJSON(ob.settingsJson) || {}
+    const stream = parseMockNodeJSON(ob.streamSettings) || {}
     const ep =
       (Array.isArray(settings?.vnext) && settings.vnext[0]) ||
       (Array.isArray(settings?.servers) && settings.servers[0]) ||
@@ -101,8 +96,42 @@ function buildMockProbeResults(outbounds: any[], probedAt: string): any[] {
       probedAt,
     })
   }
-  results.sort((a, b) => a.tag.localeCompare(b.tag))
-  return results
+  return results.sort((a, b) => a.tag.localeCompare(b.tag))
+}
+
+function pollMockRecord<
+  T extends { id: string; nodeId: number; createdAt: string; pollCount: number },
+>(
+  store: Map<string, T>,
+  commandId: string,
+  nodeId: number,
+  type: 'agent_upgrade' | 'probe_rtt',
+  onSucceeded: (rec: T, nowIso: string) => Record<string, any>
+): Promise<any> | null {
+  const rec = store.get(commandId)
+  if (!rec || rec.nodeId !== nodeId) return null
+  const nowIso = new Date().toISOString()
+  rec.pollCount++
+  if (rec.pollCount === 1) {
+    return delay({
+      id: rec.id,
+      nodeId,
+      type,
+      status: 'dispatched',
+      createdAt: rec.createdAt,
+      updatedAt: nowIso,
+    })
+  }
+  store.delete(commandId)
+  return delay({
+    id: rec.id,
+    nodeId,
+    type,
+    status: 'succeeded',
+    createdAt: rec.createdAt,
+    updatedAt: nowIso,
+    ...onSucceeded(rec, nowIso),
+  })
 }
 
 export function handleNodesMock({
@@ -112,166 +141,117 @@ export function handleNodesMock({
   data,
   state,
 }: MockRequestContext): Promise<any> | null {
+  if (!Array.isArray(state.nodes)) state.nodes = []
+
   const nodeCmdMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/commands\/([^/]+)$/)
   if (nodeCmdMatch && method === 'GET') {
     const nodeId = Number(nodeCmdMatch[1])
     const commandId = decodeURIComponent(nodeCmdMatch[2])
-    const nowIso = new Date().toISOString()
 
-    const upgRec = mockUpgradeCommands.get(commandId)
-    if (upgRec && upgRec.nodeId === nodeId) {
-      upgRec.pollCount++
-      if (upgRec.pollCount === 1) {
-        return delay({
-          id: upgRec.id,
-          nodeId,
-          type: 'agent_upgrade',
-          status: 'dispatched',
-          createdAt: upgRec.createdAt,
-          updatedAt: nowIso,
-        })
+    const upgradeRes = pollMockRecord(
+      mockUpgradeCommands,
+      commandId,
+      nodeId,
+      'agent_upgrade',
+      (rec, nowIso) => {
+        const node = state.nodes.find((n: any) => n.id === nodeId)
+        if (node) {
+          node.agentVersion = rec.newVersion
+          node.updatedAt = nowIso
+          saveMockState(state)
+        }
+        return {
+          previousVersion: rec.previousVersion,
+          newVersion: rec.newVersion,
+          appliedSha256: rec.appliedSha256,
+          restartScheduled: true,
+        }
       }
-      const node = (state.nodes || []).find((n: any) => n.id === nodeId)
-      if (node) {
-        node.agentVersion = upgRec.newVersion
-        node.updatedAt = nowIso
-        saveMockState(state)
-      }
-      mockUpgradeCommands.delete(commandId)
-      return delay({
-        id: upgRec.id,
-        nodeId,
-        type: 'agent_upgrade',
-        status: 'succeeded',
-        createdAt: upgRec.createdAt,
-        updatedAt: nowIso,
-        previousVersion: upgRec.previousVersion,
-        newVersion: upgRec.newVersion,
-        appliedSha256: upgRec.appliedSha256,
-        restartScheduled: true,
-      })
-    }
+    )
+    if (upgradeRes) return upgradeRes
 
-    const rttRec = mockRttCommands.get(commandId)
-    if (rttRec && rttRec.nodeId === nodeId) {
-      rttRec.pollCount++
-      if (rttRec.pollCount === 1) {
-        return delay({
-          id: rttRec.id,
-          nodeId,
-          type: 'probe_rtt',
-          status: 'dispatched',
-          createdAt: rttRec.createdAt,
-          updatedAt: nowIso,
-        })
+    const rttRes = pollMockRecord(
+      mockRttCommands,
+      commandId,
+      nodeId,
+      'probe_rtt',
+      (rec, nowIso) => {
+        mockRttCache.set(nodeId, { probedAt: nowIso, results: rec.results })
+        return { probeResults: rec.results }
       }
-      mockRttCache.set(nodeId, { probedAt: nowIso, results: rttRec.results })
-      mockRttCommands.delete(commandId)
-      return delay({
-        id: rttRec.id,
-        nodeId,
-        type: 'probe_rtt',
-        status: 'succeeded',
-        createdAt: rttRec.createdAt,
-        updatedAt: nowIso,
-        probeResults: rttRec.results,
-      })
-    }
+    )
+    if (rttRes) return rttRes
 
     return handleMockNodeCommandPoll(nodeId, commandId)
   }
 
-  if (!Array.isArray(state.nodes)) state.nodes = []
-
-  const nodeUpgradeMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/agent-upgrade$/)
-  if (nodeUpgradeMatch && method === 'POST') {
-    const id = parseInt(nodeUpgradeMatch[1], 10)
-    if (id <= 0) return Promise.reject('仅支持对远端托管节点执行 Agent 升级')
-    const node = state.nodes.find((n: any) => n.id === id)
-    if (!node) return Promise.reject('节点不存在')
+  const upgradeId = matchRouteId(cleanUrl, /\/admin\/nodes\/(\d+)\/agent-upgrade$/)
+  if (upgradeId !== null && method === 'POST') {
+    if (upgradeId <= 0) mockInvalidInput('仅支持对远端托管节点执行 Agent 升级')
+    const node = findMockNodeOrThrow(state, upgradeId)
 
     const downloadUrl = String(data?.downloadUrl || '').trim()
     const checksumsUrl = String(data?.checksumsUrl || '').trim()
     const expectedSha256 = String(data?.expectedSha256 || '').trim()
-    if (downloadUrl && !isValidMockHttpsUrl(downloadUrl)) {
-      return Promise.reject('downloadUrl 必须为合法的 https:// URL')
-    }
-    if (checksumsUrl && !isValidMockHttpsUrl(checksumsUrl)) {
-      return Promise.reject('checksumsUrl 必须为合法的 https:// URL')
-    }
-    if (expectedSha256 && !MOCK_SHA256_RE.test(expectedSha256)) {
-      return Promise.reject('expectedSha256 必须为 64 位十六进制字符串')
-    }
+    if (downloadUrl && !isValidMockHttpsUrl(downloadUrl))
+      mockInvalidInput('downloadUrl 必须为合法的 https:// URL')
+    if (checksumsUrl && !isValidMockHttpsUrl(checksumsUrl))
+      mockInvalidInput('checksumsUrl 必须为合法的 https:// URL')
+    if (expectedSha256 && !MOCK_SHA256_RE.test(expectedSha256))
+      mockInvalidInput('expectedSha256 必须为 64 位十六进制字符串')
 
-    const commandId = `mock-cmd-upgrade-${id}-${Date.now()}`
+    const commandId = `mock-cmd-upgrade-${upgradeId}-${Date.now()}`
     const previousVersion = String(node.agentVersion || 'v2.10.0')
-    const newVersion = bumpMockAgentVersion(previousVersion, data?.targetVersion)
     mockUpgradeCommands.set(commandId, {
       id: commandId,
-      nodeId: id,
+      nodeId: upgradeId,
       createdAt: new Date().toISOString(),
       pollCount: 0,
       previousVersion,
-      newVersion,
+      newVersion: bumpMockAgentVersion(previousVersion, data?.targetVersion),
       appliedSha256:
         expectedSha256 || 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     })
     return delay({
-      nodeId: id,
+      nodeId: upgradeId,
       commandId,
       status: 'queued',
       message: 'Agent OTA 升级指令已入队',
     })
   }
 
-  const nodeRttGetMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/outbound-rtt$/)
-  if (nodeRttGetMatch && method === 'GET') {
-    const id = parseInt(nodeRttGetMatch[1], 10)
-    if (id > 0 && !state.nodes.some((n: any) => n.id === id)) {
-      return Promise.reject('节点不存在')
-    }
-    const cached = mockRttCache.get(id)
-    if (cached) {
-      return delay({
-        nodeId: id,
-        cached: true,
-        pending: false,
-        commandId: '',
-        status: 'succeeded',
-        probedAt: cached.probedAt,
-        results: cached.results,
-      })
-    }
+  const rttGetId = matchRouteId(cleanUrl, /\/admin\/nodes\/(\d+)\/outbound-rtt$/)
+  if (rttGetId !== null && method === 'GET') {
+    if (rttGetId > 0) findMockNodeOrThrow(state, rttGetId)
+    const cached = mockRttCache.get(rttGetId)
     return delay({
-      nodeId: id,
-      cached: false,
+      nodeId: rttGetId,
+      cached: Boolean(cached),
       pending: false,
       commandId: '',
-      status: '',
-      probedAt: '',
-      results: [],
+      status: cached ? 'succeeded' : '',
+      probedAt: cached?.probedAt || '',
+      results: cached?.results || [],
     })
   }
 
-  const nodeRttProbeMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/probe-rtt$/)
-  if (nodeRttProbeMatch && method === 'POST') {
-    const id = parseInt(nodeRttProbeMatch[1], 10)
+  const rttProbeId = matchRouteId(cleanUrl, /\/admin\/nodes\/(\d+)\/probe-rtt$/)
+  if (rttProbeId !== null && method === 'POST') {
     const nowIso = new Date().toISOString()
     let rawOutbounds: any[]
-    if (id === 0) {
+    if (rttProbeId === 0) {
       rawOutbounds = state.outbounds || []
     } else {
-      const node = state.nodes.find((n: any) => n.id === id)
-      if (!node) return Promise.reject('节点不存在')
+      const node = findMockNodeOrThrow(state, rttProbeId)
       rawOutbounds = parseMockNodeOutbounds(
         node?.outboundsJson ?? node?.OutboundsJSON ?? node?.outbounds
       )
     }
     const results = buildMockProbeResults(rawOutbounds, nowIso)
-    if (id === 0 || results.length === 0) {
-      mockRttCache.set(id, { probedAt: nowIso, results })
+    if (rttProbeId === 0 || results.length === 0) {
+      mockRttCache.set(rttProbeId, { probedAt: nowIso, results })
       return delay({
-        nodeId: id,
+        nodeId: rttProbeId,
         cached: false,
         pending: false,
         commandId: '',
@@ -280,17 +260,17 @@ export function handleNodesMock({
         results,
       })
     }
-    const commandId = `mock-cmd-rtt-${id}-${Date.now()}`
+    const commandId = `mock-cmd-rtt-${rttProbeId}-${Date.now()}`
     mockRttCommands.set(commandId, {
       id: commandId,
-      nodeId: id,
+      nodeId: rttProbeId,
       createdAt: nowIso,
       pollCount: 0,
       results,
     })
-    const prev = mockRttCache.get(id)
+    const prev = mockRttCache.get(rttProbeId)
     return delay({
-      nodeId: id,
+      nodeId: rttProbeId,
       cached: false,
       pending: true,
       commandId,
@@ -306,7 +286,7 @@ export function handleNodesMock({
 
   if (cleanUrl.endsWith('/admin/nodes') && method === 'POST') {
     const nowIso = new Date().toISOString()
-    const nextId = state.nodes.reduce((max: number, n: any) => Math.max(max, n.id || 0), 0) + 1
+    const nextId = nextMockId(state.nodes)
     const { token, tokenPrefix } = generateMockNodeToken()
     const created = {
       id: nextId,
@@ -351,27 +331,21 @@ export function handleNodesMock({
       online: false,
     }
     state.nodes.push(created)
-    saveMockState(state)
-    return delay({ ...enrichMockNode(created, state.inbounds), token })
+    return saveAndDelay(state, { ...enrichMockNode(created, state.inbounds), token })
   }
 
-  const nodeRotateMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/rotate-token$/)
-  if (nodeRotateMatch && method === 'POST') {
-    const id = parseInt(nodeRotateMatch[1], 10)
-    const node = state.nodes.find((n: any) => n.id === id)
-    if (!node) return Promise.reject('节点不存在')
+  const rotateId = matchRouteId(cleanUrl, /\/admin\/nodes\/(\d+)\/rotate-token$/)
+  if (rotateId !== null && method === 'POST') {
+    const node = findMockNodeOrThrow(state, rotateId)
     const { token, tokenPrefix } = generateMockNodeToken()
     node.tokenPrefix = tokenPrefix
     node.updatedAt = new Date().toISOString()
-    saveMockState(state)
-    return delay({ nodeId: id, tokenPrefix, token })
+    return saveAndDelay(state, { nodeId: rotateId, tokenPrefix, token })
   }
 
-  const nodeResetTrafficMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/reset-traffic$/)
-  if (nodeResetTrafficMatch && method === 'POST') {
-    const id = parseInt(nodeResetTrafficMatch[1], 10)
-    const node = state.nodes.find((n: any) => n.id === id)
-    if (!node) return Promise.reject('节点不存在')
+  const resetTrafficId = matchRouteId(cleanUrl, /\/admin\/nodes\/(\d+)\/reset-traffic$/)
+  if (resetTrafficId !== null && method === 'POST') {
+    const node = findMockNodeOrThrow(state, resetTrafficId)
     node.cycleXrayUpBytes = 0
     node.cycleXrayDownBytes = 0
     node.cycleNicUpBytes = 0
@@ -385,18 +359,14 @@ export function handleNodesMock({
       node.autoStateReason = ''
     }
     node.updatedAt = new Date().toISOString()
-    saveMockState(state)
-    return delay(enrichMockNode(node, state.inbounds))
+    return saveAndDelay(state, enrichMockNode(node, state.inbounds))
   }
 
-  const nodeInstallScriptMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/install-script$/)
-  if (nodeInstallScriptMatch && method === 'GET') {
-    const id = parseInt(nodeInstallScriptMatch[1], 10)
-    const node = state.nodes.find((n: any) => n.id === id)
-    if (!node) return Promise.reject('节点不存在')
-    const urlObj = new URL(url, 'http://localhost')
+  const installScriptId = matchRouteId(cleanUrl, /\/admin\/nodes\/(\d+)\/install-script$/)
+  if (installScriptId !== null && method === 'GET') {
+    const node = findMockNodeOrThrow(state, installScriptId)
     const masterUrl =
-      urlObj.searchParams.get('masterUrl') ||
+      getQueryParams(url).get('masterUrl') ||
       state.settings?.public_url ||
       'https://panel.example.com'
     const script = [
@@ -408,16 +378,14 @@ export function handleNodesMock({
       'echo "Installing xray-agent for ${MASTER_URL}..."',
       'systemctl daemon-reload && systemctl enable --now xray-agent',
     ].join('\n')
-    return delay({ nodeId: id, script })
+    return delay({ nodeId: installScriptId, script })
   }
 
-  const nodeDepsMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/dependencies\/?$/)
-  if (nodeDepsMatch && method === 'GET') {
-    const id = parseInt(nodeDepsMatch[1], 10)
-    const node = state.nodes.find((n: any) => n.id === id)
-    if (!node) return Promise.reject('节点不存在')
+  const depsId = matchRouteId(cleanUrl, /\/admin\/nodes\/(\d+)\/dependencies\/?$/)
+  if (depsId !== null && method === 'GET') {
+    const node = findMockNodeOrThrow(state, depsId)
     const boundInboundRaw = (state.inbounds || []).filter(
-      (ib: any) => Number(ib?.nodeId || 0) === id
+      (ib: any) => Number(ib?.nodeId || 0) === depsId
     )
     const boundInbounds = boundInboundRaw.map((ib: any) => ({
       id: Number(ib.id),
@@ -434,77 +402,73 @@ export function handleNodesMock({
     ]
     const outboundSources = [
       { sourceNodeId: 0, sourceNodeName: '本机 Master', outbounds: state.outbounds || [] },
-      ...(state.nodes || [])
-        .filter((n: any) => Number(n?.id || 0) !== id)
+      ...state.nodes
+        .filter((n: any) => Number(n?.id || 0) !== depsId)
         .map((n: any) => ({
           sourceNodeId: Number(n.id),
           sourceNodeName: String(n.name || `节点 #${n.id}`),
           outbounds: parseMockNodeOutbounds(n?.outboundsJson ?? n?.OutboundsJSON ?? n?.outbounds),
         })),
     ]
-    const referencingOutbounds = extractMockReferencingOutbounds(targetHosts, outboundSources)
     const enriched = enrichMockNode(node, state.inbounds)
     return delay({
       nodeId: Number(enriched.id),
       nodeName: String(enriched.name || ''),
       canDelete: boundInbounds.length === 0,
       boundInbounds,
-      referencingOutbounds,
+      referencingOutbounds: extractMockReferencingOutbounds(targetHosts, outboundSources),
       hasCustomOutbounds: enriched.hasCustomOutbounds,
       hasCustomRouting: enriched.hasCustomRouting,
       hasCustomDNS: enriched.hasCustomDNS,
     })
   }
 
-  const nodeItemMatch = cleanUrl.match(/\/admin\/nodes\/(\d+)\/?$/)
-  if (nodeItemMatch && method === 'GET') {
-    const id = parseInt(nodeItemMatch[1], 10)
-    const node = state.nodes.find((n: any) => n.id === id)
-    return node ? delay(enrichMockNode(node, state.inbounds)) : Promise.reject('节点不存在')
+  const itemId = matchRouteId(cleanUrl, /\/admin\/nodes\/(\d+)\/?$/)
+  if (itemId !== null && method === 'GET') {
+    return delay(enrichMockNode(findMockNodeOrThrow(state, itemId), state.inbounds))
   }
 
-  if (nodeItemMatch && method === 'PUT') {
-    const id = parseInt(nodeItemMatch[1], 10)
-    const idx = state.nodes.findIndex((n: any) => n.id === id)
-    if (idx === -1) return Promise.reject('节点不存在')
-    const prev = state.nodes[idx]
-    const updated = { ...prev, ...data, id, updatedAt: new Date().toISOString() }
-    if (data?.desiredState && data.desiredState !== prev.desiredState)
+  if (itemId !== null && method === 'PUT') {
+    const node = findMockNodeOrThrow(state, itemId)
+    const idx = state.nodes.indexOf(node)
+    const updated = { ...node, ...data, id: itemId, updatedAt: new Date().toISOString() }
+    if (data?.desiredState && data.desiredState !== node.desiredState) {
       updated.autoStateReason = 'manual'
+    }
     state.nodes[idx] = updated
-    saveMockState(state)
-    return delay(enrichMockNode(updated, state.inbounds))
+    return saveAndDelay(state, enrichMockNode(updated, state.inbounds))
   }
 
-  if (nodeItemMatch && method === 'DELETE') {
-    const id = parseInt(nodeItemMatch[1], 10)
-    const action = (new URL(url, 'http://localhost').searchParams.get('action') || '').trim()
-    if (action !== '' && action !== 'cascade')
-      return Promise.reject(`unsupported delete action "${action}"`)
-    const idx = state.nodes.findIndex((n: any) => n.id === id)
-    if (idx === -1) return Promise.reject('节点不存在')
-    const boundInbounds = (state.inbounds || []).filter((ib: any) => Number(ib?.nodeId || 0) === id)
-    if (action === '') {
-      if (boundInbounds.length > 0) {
-        const tags = boundInbounds.map((ib: any) => String(ib?.tag || '').trim()).filter(Boolean)
-        return Promise.reject(
-          `cannot delete node: still has ${boundInbounds.length} bound inbound(s)${tags.length > 0 ? `: [${tags.join(', ')}]` : ''}`
-        )
-      }
-      state.nodes.splice(idx, 1)
-      mockRttCache.delete(id)
-      saveMockState(state)
-      return delay({ message: 'node deleted', deletedInboundTags: [] })
+  if (itemId !== null && method === 'DELETE') {
+    const action = (getQueryParams(url).get('action') || '').trim()
+    if (action !== '' && action !== 'cascade') {
+      mockInvalidInput(`unsupported delete action "${action}"`)
     }
+    const node = findMockNodeOrThrow(state, itemId)
+    const idx = state.nodes.indexOf(node)
+    const boundInbounds = (state.inbounds || []).filter(
+      (ib: any) => Number(ib?.nodeId || 0) === itemId
+    )
     const deletedInboundTags = boundInbounds
       .map((ib: any) => String(ib?.tag || '').trim())
       .filter(Boolean)
-    state.inbounds = (state.inbounds || []).filter((ib: any) => Number(ib?.nodeId || 0) !== id)
-    removeDeletedTagsFromMockUsers(state.users, deletedInboundTags)
+    if (action === '' && boundInbounds.length > 0) {
+      mockConflict(
+        `cannot delete node: still has ${boundInbounds.length} bound inbound(s)${deletedInboundTags.length > 0 ? `: [${deletedInboundTags.join(', ')}]` : ''}`
+      )
+    }
+    if (action === 'cascade') {
+      state.inbounds = (state.inbounds || []).filter(
+        (ib: any) => Number(ib?.nodeId || 0) !== itemId
+      )
+      removeDeletedTagsFromMockUsers(state.users, deletedInboundTags)
+    }
     state.nodes.splice(idx, 1)
-    mockRttCache.delete(id)
-    saveMockState(state)
-    return delay({ message: 'node deleted', deletedInboundTags })
+    mockRttCache.delete(itemId)
+    return saveAndDelay(state, {
+      message: 'node deleted',
+      deletedInboundTags: action === 'cascade' ? deletedInboundTags : [],
+    })
   }
 
   return null

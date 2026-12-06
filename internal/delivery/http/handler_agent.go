@@ -22,31 +22,26 @@ func NewAgentHandler(nodeSvc *service.NodeService) *AgentHandler {
 func (h *AgentHandler) Sync(c *gin.Context) {
 	nodeID, ok := GetAgentNodeID(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized agent"})
+		writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "unauthorized agent")
 		return
 	}
 
-	var req domain.AgentSyncRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	req, ok := bindJSON[domain.AgentSyncRequest](c)
+	if !ok {
 		return
 	}
 
 	resp, err := h.nodeSvc.HandleAgentSync(c.Request.Context(), nodeID, &req)
 	if err != nil {
 		if errors.Is(err, domain.ErrForbidden) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "node is disabled"})
+			writeJSONError(c, http.StatusForbidden, ErrCodeForbidden, "node is disabled")
 			return
 		}
 		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid agent node"})
+			writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "invalid agent node")
 			return
 		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "agent sync failed", err)
+		writeDomainError(c, err, "agent sync failed")
 		return
 	}
 
@@ -56,19 +51,18 @@ func (h *AgentHandler) Sync(c *gin.Context) {
 func (h *AgentHandler) ReportCommandResult(c *gin.Context) {
 	nodeID, ok := GetAgentNodeID(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized agent"})
+		writeJSONError(c, http.StatusUnauthorized, ErrCodeUnauthorized, "unauthorized agent")
 		return
 	}
 
 	cmdID := strings.TrimSpace(c.Param("id"))
 	if cmdID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid command id"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "invalid command id")
 		return
 	}
 
-	var res domain.AgentCommandResult
-	if err := c.ShouldBindJSON(&res); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	res, ok := bindJSON[domain.AgentCommandResult](c)
+	if !ok {
 		return
 	}
 
@@ -76,24 +70,16 @@ func (h *AgentHandler) ReportCommandResult(c *gin.Context) {
 	if bodyID == "" {
 		res.ID = cmdID
 	} else if bodyID != cmdID {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "command id mismatch"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "command id mismatch")
 		return
 	}
 
 	if err := h.nodeSvc.ReportAgentCommandResult(c.Request.Context(), nodeID, &res); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "command not found"})
+			writeJSONError(c, http.StatusNotFound, ErrCodeNotFound, "command not found")
 			return
 		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		if errors.Is(err, domain.ErrForbidden) {
-			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to record agent command result", err)
+		writeDomainError(c, err, "failed to record agent command result")
 		return
 	}
 

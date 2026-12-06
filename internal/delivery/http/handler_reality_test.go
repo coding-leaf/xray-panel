@@ -137,20 +137,12 @@ func TestRealityHandler_GetRealityStatus(t *testing.T) {
 				t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
 			}
 
-			var resp struct {
-				Code int                        `json:"code"`
-				Msg  string                     `json:"msg"`
-				Data domain.RealitySummaryStatus `json:"data"`
-			}
+			var resp domain.RealitySummaryStatus
 			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 				t.Fatalf("failed to decode response: %v", err)
 			}
-
-			if resp.Code != 0 {
-				t.Errorf("expected code 0, got %d", resp.Code)
-			}
-			if resp.Msg != "success" {
-				t.Errorf("expected msg 'success', got '%s'", resp.Msg)
+			if resp.Items == nil {
+				t.Errorf("expected non-nil Items slice in RealitySummaryStatus")
 			}
 		})
 	}
@@ -171,23 +163,13 @@ func TestRealityHandler_TriggerRealityCheck(t *testing.T) {
 				t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
 			}
 
-			var resp struct {
-				Code int                        `json:"code"`
-				Msg  string                     `json:"msg"`
-				Data domain.RealitySummaryStatus `json:"data"`
-			}
+			var resp domain.RealitySummaryStatus
 			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 				t.Fatalf("failed to decode response: %v", err)
 			}
 
-			if resp.Code != 0 {
-				t.Errorf("expected code 0, got %d", resp.Code)
-			}
-			if resp.Msg != "reality check completed" {
-				t.Errorf("expected msg 'reality check completed', got '%s'", resp.Msg)
-			}
-			if resp.Data.TotalChecked != 1 {
-				t.Errorf("expected TotalChecked == 1, got %d", resp.Data.TotalChecked)
+			if resp.TotalChecked != 1 {
+				t.Errorf("expected TotalChecked == 1, got %d", resp.TotalChecked)
 			}
 		})
 	}

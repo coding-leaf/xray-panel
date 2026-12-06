@@ -20,6 +20,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"panel/internal/pkg/safego"
 )
 
 const (
@@ -64,6 +66,7 @@ type SelfUpdater struct {
 	execPathFn               func() (string, error)
 	httpClient               *http.Client
 	smokeTestFn              func(ctx context.Context, binPath string) (string, error)
+	renameFn                 func(oldpath, newpath string) error
 	allowInsecureHTTPForTest bool
 }
 
@@ -77,6 +80,7 @@ func NewSelfUpdater(currentVersion string) *SelfUpdater {
 	}
 	u.httpClient = u.buildHTTPClient(nil)
 	u.smokeTestFn = defaultAgentSmokeTest
+	u.renameFn = os.Rename
 	return u
 }
 
@@ -413,14 +417,27 @@ func (u *SelfUpdater) Upgrade(ctx context.Context, params UpgradeParams) (*Upgra
 		newVersion = strings.TrimSpace(params.TargetVersion)
 	}
 
+	rename := u.renameFn
+	if rename == nil {
+		rename = os.Rename
+	}
+
 	// Atomic replace with .bak backup and automatic rollback on failure.
 	bakPath := exePath + ".bak"
 	_ = os.Remove(bakPath)
-	if err := os.Rename(exePath, bakPath); err != nil {
+	if err := rename(exePath, bakPath); err != nil {
 		return nil, fmt.Errorf("backup existing agent binary failed: %w", err)
 	}
-	if err := os.Rename(tmpPath, exePath); err != nil {
-		_ = os.Rename(bakPath, exePath)
+	if err := rename(tmpPath, exePath); err != nil {
+		if rollbackErr := rename(bakPath, exePath); rollbackErr != nil {
+			slog.Error("Agent binary atomic swap failed and rollback also failed",
+				slog.String("exe_path", exePath),
+				slog.String("bak_path", bakPath),
+				slog.String("swap_error", err.Error()),
+				slog.String("rollback_error", rollbackErr.Error()),
+			)
+			return nil, fmt.Errorf("atomic swap agent binary failed: %w; rollback from %s ALSO failed: %w", err, bakPath, rollbackErr)
+		}
 		return nil, fmt.Errorf("atomic swap agent binary failed (rolled back): %w", err)
 	}
 	tmpRemoved = true
@@ -439,6 +456,7 @@ func ScheduleSelfSIGTERM(delay time.Duration) {
 		delay = time.Second
 	}
 	time.AfterFunc(delay, func() {
+		defer safego.Recover("agent.self_sigterm", nil)
 		proc, err := os.FindProcess(os.Getpid())
 		if err != nil {
 			slog.Error("Failed to find current process for OTA restart", slog.String("error", err.Error()))

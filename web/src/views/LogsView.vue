@@ -98,12 +98,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 
 defineOptions({ name: 'LogsView' })
 import { useRoute, useRouter } from 'vue-router'
 import { useActiveNode } from '../composables/useActiveNode'
 import { useDesktopMedia } from '../composables/useDesktopMedia'
+import { createAsyncComponent } from '../utils/asyncComponent'
 import { useMasterLogs, type LogType } from './logs/composables/useMasterLogs'
 import { parseQueryNodeId, useRemoteLogs } from './logs/composables/useRemoteLogs'
 import RemoteLogsPanel from './logs/components/RemoteLogsPanel.vue'
@@ -114,7 +115,7 @@ import TerminalLogBox from './logs/components/TerminalLogBox.vue'
 import LogClearModal from './logs/components/LogClearModal.vue'
 import LogsRemoteTabs from './logs/components/LogsRemoteTabs.vue'
 
-const AuditLogsPanel = defineAsyncComponent(() => import('./logs/components/AuditLogsPanel.vue'))
+const AuditLogsPanel = createAsyncComponent(() => import('./logs/components/AuditLogsPanel.vue'))
 const props = defineProps<{ nodeId?: number; embedded?: boolean }>()
 const route = useRoute()
 const router = useRouter()
@@ -169,7 +170,6 @@ const {
   fetchLogs,
   fetchMasterOptions,
   toggleAutoRefresh,
-  handleVisibilityChange,
   handleClearConfirm,
   resetForNodeSwitch,
 } = useMasterLogs({
@@ -207,7 +207,5 @@ onMounted(() => {
   if (isEffectiveRemoteNode.value) {
     if (nodesList.value.length === 0) void loadNodes(false, { silent: true })
   } else void fetchMasterOptions()
-  document.addEventListener('visibilitychange', handleVisibilityChange)
 })
-onUnmounted(() => document.removeEventListener('visibilitychange', handleVisibilityChange))
 </script>

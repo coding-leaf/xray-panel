@@ -241,27 +241,29 @@ func TestInboundHandler_CRUD_NodeScope_And_Errors(t *testing.T) {
 func TestInboundHandler_RealityContract_And_500Redaction(t *testing.T) {
 	router, token, faultRepo, _ := setupInboundHandlerTestEnv(t)
 
-	// Reality status & check contracts
+	// Reality status & check contracts (converged direct DTO)
 	statusRes := execInboundReq(t, router, http.MethodGet, "/api/inbounds/reality-status", token, nil)
 	if statusRes.Code != http.StatusOK {
 		t.Fatalf("expected 200 on reality-status, got %d", statusRes.Code)
 	}
-	var statusPayload map[string]interface{}
+	var statusPayload domain.RealitySummaryStatus
 	if err := json.Unmarshal(statusRes.Body.Bytes(), &statusPayload); err != nil {
 		t.Fatalf("unmarshal reality-status failed: %v", err)
 	}
-	if statusPayload["code"] != float64(0) || statusPayload["msg"] != "success" {
-		t.Fatalf("unexpected reality-status contract: %+v", statusPayload)
+	if statusPayload.Items == nil {
+		t.Fatalf("expected non-nil items in reality-status: %+v", statusPayload)
 	}
 
 	checkRes := execInboundReq(t, router, http.MethodPost, "/api/inbounds/reality-status/check", token, nil)
 	if checkRes.Code != http.StatusOK {
 		t.Fatalf("expected 200 on reality-status/check, got %d", checkRes.Code)
 	}
-	var checkPayload map[string]interface{}
-	_ = json.Unmarshal(checkRes.Body.Bytes(), &checkPayload)
-	if checkPayload["code"] != float64(0) || checkPayload["msg"] != "reality check completed" {
-		t.Fatalf("unexpected reality check contract: %+v", checkPayload)
+	var checkPayload domain.RealitySummaryStatus
+	if err := json.Unmarshal(checkRes.Body.Bytes(), &checkPayload); err != nil {
+		t.Fatalf("unmarshal reality check failed: %v", err)
+	}
+	if checkPayload.Items == nil {
+		t.Fatalf("expected non-nil items in reality check: %+v", checkPayload)
 	}
 
 	// Fault injection for 500 redaction
@@ -279,7 +281,7 @@ func TestInboundHandler_RealityContract_And_500Redaction(t *testing.T) {
 	}
 	var realityErrBody map[string]interface{}
 	_ = json.Unmarshal(realityCheck500.Body.Bytes(), &realityErrBody)
-	if realityErrBody["code"] != float64(-1) || realityErrBody["error"] != "reality check failed" {
+	if realityErrBody["code"] != deliveryHTTP.ErrCodeInternal || realityErrBody["error"] != "reality check failed" {
 		t.Fatalf("unexpected reality error contract: %+v", realityErrBody)
 	}
 	faultRepo.listErr = nil

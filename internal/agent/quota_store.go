@@ -1,12 +1,8 @@
 package agent
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -33,9 +29,8 @@ type LocalQuotaState struct {
 // QuotaStore atomically persists LocalQuotaState to spoolDir/quota_state.json
 // so the agent can enforce autonomous circuit breaking when Master is unreachable.
 type QuotaStore struct {
-	mu        sync.Mutex
-	dir       string
-	path      string
+	mu sync.Mutex
+	atomicJSONFile[LocalQuotaState]
 	state     LocalQuotaState
 	persisted bool
 	now       func() time.Time
@@ -47,9 +42,8 @@ func NewQuotaStore(dir string) (*QuotaStore, error) {
 		return nil, errors.New("spool dir is required")
 	}
 	s := &QuotaStore{
-		dir:  dir,
-		path: filepath.Join(dir, quotaStateFileName),
-		now:  time.Now,
+		atomicJSONFile: newAtomicJSONFile[LocalQuotaState](dir, quotaStateFileName, "quota state"),
+		now:            time.Now,
 	}
 	if err := s.loadLocked(); err != nil {
 		return nil, err
@@ -158,64 +152,25 @@ func (s *QuotaStore) shouldBreakLocked() bool {
 }
 
 func (s *QuotaStore) loadLocked() error {
-	data, err := os.ReadFile(s.path)
+	st, found, quarantined, err := s.loadJSON(nil)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if quarantined {
+			slog.Warn("Quarantined corrupted quota state file", slog.String("path", s.path), slog.String("error", err.Error()))
 			return nil
 		}
-		return fmt.Errorf("read quota state file: %w", err)
+		return err
 	}
-
-	var st LocalQuotaState
-	if unmarshalErr := json.Unmarshal(data, &st); unmarshalErr != nil {
-		corruptPath := s.path + ".corrupt"
-		_ = os.Remove(corruptPath)
-		if renameErr := os.Rename(s.path, corruptPath); renameErr != nil {
-			_ = os.Remove(s.path)
-		}
-		slog.Warn("Quarantined corrupted quota state file", slog.String("path", s.path), slog.String("error", unmarshalErr.Error()))
+	if !found {
 		return nil
 	}
-
 	s.state = st
 	s.persisted = true
 	return nil
 }
 
 func (s *QuotaStore) saveLocked() error {
-	data, err := json.Marshal(s.state)
-	if err != nil {
-		return fmt.Errorf("marshal quota state: %w", err)
-	}
-
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return fmt.Errorf("create quota state dir: %w", err)
-	}
-
-	tmpPath := s.path + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("open quota state tmp file: %w", err)
-	}
-
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write quota state tmp file: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("sync quota state tmp file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close quota state tmp file: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename quota state file: %w", err)
+	if err := s.saveJSON(s.state); err != nil {
+		return err
 	}
 	s.persisted = true
 	return nil

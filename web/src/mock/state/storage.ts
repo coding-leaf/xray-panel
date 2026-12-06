@@ -1,3 +1,4 @@
+import { ApiError } from '../../utils/error'
 import { DEFAULT_RAW_STATE } from './seed'
 import type { MockNodeCommandRecord, MockState } from './types'
 
@@ -7,6 +8,42 @@ export const mockNodeCommands = new Map<string, MockNodeCommandRecord>()
 
 export function delay<T>(data: T, ms = 120): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(data), ms))
+}
+
+export function saveAndDelay<T>(state: MockState, data: T, ms?: number): Promise<T> {
+  saveMockState(state)
+  return delay(data, ms)
+}
+
+export function mockNotFound(msg = '节点不存在'): never {
+  throw new ApiError(msg, { status: 404, code: 'NOT_FOUND' })
+}
+
+export function mockInvalidInput(msg: string, data?: unknown): never {
+  throw new ApiError(msg, { status: 400, code: 'INVALID_INPUT', data })
+}
+
+export function mockConflict(msg: string): never {
+  throw new ApiError(msg, { status: 409, code: 'CONFLICT' })
+}
+
+export function getQueryParams(url: string): URLSearchParams {
+  return new URL(url, 'http://localhost').searchParams
+}
+
+export function matchRouteId(cleanUrl: string, pattern: RegExp): number | null {
+  const match = cleanUrl.match(pattern)
+  return match ? parseInt(match[1], 10) : null
+}
+
+export function nextMockId(items?: Array<{ id?: number }>): number {
+  return (items || []).reduce((max, item) => Math.max(max, item.id || 0), 0) + 1
+}
+
+export function findMockNodeOrThrow(state: MockState, nodeId: number): any {
+  const node = (state.nodes || []).find((n: any) => Number(n?.id) === nodeId)
+  if (!node) mockNotFound('节点不存在')
+  return node
 }
 
 export function loadMockState(): MockState {

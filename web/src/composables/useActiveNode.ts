@@ -1,5 +1,8 @@
 import { ref, computed, watch, onMounted, onUnmounted, getCurrentInstance } from 'vue'
 import { getNodeSyncStatus, listNodes, type NodeItem } from '../api/nodes'
+import { getErrorMessage } from '../utils/error'
+import { toast } from '../utils/toast'
+import { useVisibilityPoll } from './useVisibilityPoll'
 
 const PENDING_SYNC_POLL_MS = 5000
 const LIST_POLL_MS = 15000
@@ -12,17 +15,12 @@ export interface LoadNodesOptions {
 const activeNodeId = ref<number>(0)
 const nodesList = ref<NodeItem[]>([])
 const nodesLoading = ref<boolean>(false)
+const nodesError = ref<string>('')
 const subscriberCount = ref<number>(0)
 const listPollSubscribers = ref<number>(0)
-const isDocumentHidden = ref<boolean>(typeof document !== 'undefined' ? document.hidden : false)
 
 let inflightLoad: Promise<{ list: NodeItem[]; err: unknown; failed: boolean }> | null = null
 let loadSeq = 0
-let syncPollTimer: ReturnType<typeof setInterval> | null = null
-let syncPollInFlight = false
-let listPollTimer: ReturnType<typeof setInterval> | null = null
-let listPollInFlight = false
-let visibilityBound = false
 
 const activeNode = computed<NodeItem | null>(() => {
   if (activeNodeId.value <= 0) return null
@@ -35,17 +33,12 @@ const hasAuthToken = () =>
   typeof window === 'undefined' || Boolean(window.localStorage.getItem('token'))
 
 const shouldPollPendingSync = computed<boolean>(() => {
-  if (subscriberCount.value <= 0 || isDocumentHidden.value) return false
-  if (!hasAuthToken()) return false
+  if (subscriberCount.value <= 0 || !hasAuthToken()) return false
   if (activeNodeId.value <= 0 || !activeNode.value) return false
   return getNodeSyncStatus(activeNode.value) === 'pending'
 })
 
-const shouldPollList = computed<boolean>(() => {
-  if (listPollSubscribers.value <= 0 || isDocumentHidden.value) return false
-  if (!hasAuthToken()) return false
-  return true
-})
+const shouldPollList = computed<boolean>(() => listPollSubscribers.value > 0 && hasAuthToken())
 
 function setActiveNode(id: number) {
   const normalized = Number.isInteger(id) && id > 0 ? id : 0
@@ -77,6 +70,7 @@ async function loadNodes(force = false, options?: LoadNodesOptions): Promise<Nod
     .then((list) => {
       if (seq === loadSeq) {
         nodesList.value = Array.isArray(list) ? list : []
+        nodesError.value = ''
         if (activeNodeId.value > 0 && !nodesList.value.some((n) => n.id === activeNodeId.value)) {
           setActiveNode(0)
         }
@@ -84,7 +78,14 @@ async function loadNodes(force = false, options?: LoadNodesOptions): Promise<Nod
       return { list: nodesList.value, err: null as unknown, failed: false }
     })
     .catch((err) => {
+      const msg = getErrorMessage(err, '加载节点列表失败')
+      if (seq === loadSeq) {
+        nodesError.value = msg
+      }
       console.error('Failed to load nodes:', err)
+      if (!silent && !rethrow) {
+        toast.error('加载节点列表失败：' + msg)
+      }
       return { list: nodesList.value, err, failed: true }
     })
     .finally(() => {
@@ -105,138 +106,68 @@ async function refreshNodesNow(): Promise<NodeItem[]> {
   return loadNodes(true, { silent: true })
 }
 
-function bindVisibilityListener() {
-  if (!visibilityBound && typeof document !== 'undefined') {
-    isDocumentHidden.value = document.hidden
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-    visibilityBound = true
-  }
-}
-
-function maybeUnbindVisibilityListener() {
-  if (
-    subscriberCount.value === 0 &&
-    listPollSubscribers.value === 0 &&
-    visibilityBound &&
-    typeof document !== 'undefined'
-  ) {
-    document.removeEventListener('visibilitychange', handleVisibilityChange)
-    visibilityBound = false
-  }
-}
-
-function stopSyncPolling() {
-  if (syncPollTimer) {
-    clearInterval(syncPollTimer)
-    syncPollTimer = null
-  }
-}
-
-async function runSyncPollTick() {
-  if (syncPollInFlight || !shouldPollPendingSync.value) return
-  syncPollInFlight = true
-  try {
+const syncPoll = useVisibilityPoll(
+  async () => {
     await refreshNodesNow()
-  } finally {
-    syncPollInFlight = false
+  },
+  {
+    intervalMs: PENDING_SYNC_POLL_MS,
+    canRun: () => shouldPollPendingSync.value,
+    keepAlive: false,
   }
-}
+)
 
-function startSyncPolling() {
-  if (syncPollTimer || !shouldPollPendingSync.value) return
-  syncPollTimer = setInterval(() => {
-    void runSyncPollTick()
-  }, PENDING_SYNC_POLL_MS)
-}
-
-function stopListPollTimer() {
-  if (listPollTimer) {
-    clearInterval(listPollTimer)
-    listPollTimer = null
-  }
-}
-
-async function runListPollTick() {
-  if (listPollInFlight || syncPollInFlight || !shouldPollList.value) return
-  listPollInFlight = true
-  try {
+const listPoll = useVisibilityPoll(
+  async () => {
     await refreshNodesNow()
-  } finally {
-    listPollInFlight = false
+  },
+  {
+    intervalMs: LIST_POLL_MS,
+    canRun: () => shouldPollList.value && !shouldPollPendingSync.value,
+    keepAlive: false,
   }
-}
-
-function ensureListPollTimer() {
-  if (listPollTimer || !shouldPollList.value) return
-  listPollTimer = setInterval(() => {
-    void runListPollTick()
-  }, LIST_POLL_MS)
-}
+)
 
 function startListPolling() {
   listPollSubscribers.value += 1
-  bindVisibilityListener()
-  if (shouldPollList.value) {
-    ensureListPollTimer()
-  }
 }
 
 function stopListPolling() {
   listPollSubscribers.value = Math.max(0, listPollSubscribers.value - 1)
-  if (listPollSubscribers.value === 0) {
-    stopListPollTimer()
-    maybeUnbindVisibilityListener()
-  }
 }
 
-function handleVisibilityChange() {
-  isDocumentHidden.value = typeof document !== 'undefined' ? document.hidden : false
-  if (isDocumentHidden.value) {
-    stopSyncPolling()
-    stopListPollTimer()
-    return
-  }
-  if (shouldPollPendingSync.value) {
-    startSyncPolling()
-    void runSyncPollTick()
-  } else if (shouldPollList.value) {
-    ensureListPollTimer()
-    void runListPollTick()
-  }
-  if (shouldPollList.value) {
-    ensureListPollTimer()
-  }
-}
+watch(
+  shouldPollPendingSync,
+  (active) => {
+    if (active) {
+      syncPoll.start()
+    } else {
+      syncPoll.stop()
+    }
+  },
+  { immediate: true }
+)
 
-watch(shouldPollPendingSync, (active) => {
-  if (active) {
-    startSyncPolling()
-  } else {
-    stopSyncPolling()
-  }
-})
-
-watch(shouldPollList, (active) => {
-  if (active) {
-    ensureListPollTimer()
-  } else {
-    stopListPollTimer()
-  }
-})
+watch(
+  shouldPollList,
+  (active) => {
+    if (active) {
+      listPoll.start()
+    } else {
+      listPoll.stop()
+    }
+  },
+  { immediate: true }
+)
 
 export function useActiveNode() {
   if (getCurrentInstance()) {
     onMounted(() => {
       subscriberCount.value += 1
-      bindVisibilityListener()
     })
 
     onUnmounted(() => {
       subscriberCount.value = Math.max(0, subscriberCount.value - 1)
-      if (subscriberCount.value === 0) {
-        stopSyncPolling()
-      }
-      maybeUnbindVisibilityListener()
     })
   }
 
@@ -244,6 +175,7 @@ export function useActiveNode() {
     activeNodeId,
     nodesList,
     nodesLoading,
+    nodesError,
     activeNode,
     isRemoteNode,
     loadNodes,

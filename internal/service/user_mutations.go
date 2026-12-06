@@ -82,13 +82,13 @@ func (s *UserService) CreateUser(ctx context.Context, dto CreateUserDTO) (*domai
 		tags = []string{dto.InboundTag}
 	}
 	if len(tags) == 0 {
-		return nil, fmt.Errorf("请至少选择一个归属的入站节点")
+		return nil, fmt.Errorf("%w: 请至少选择一个归属的入站节点", domain.ErrInvalidInput)
 	}
 
 	subToken := dto.SubToken
 	if subToken != "" {
 		if !isValidSubToken(subToken) {
-			return nil, fmt.Errorf("sub token must be at least 8 alphanumeric characters")
+			return nil, fmt.Errorf("%w: sub token must be at least 8 alphanumeric characters", domain.ErrInvalidInput)
 		}
 		existingToken, err := s.userRepo.GetBySubToken(ctx, subToken)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -108,7 +108,7 @@ func (s *UserService) CreateUser(ctx context.Context, dto CreateUserDTO) (*domai
 	userUUID := dto.UUID
 	if userUUID != "" {
 		if _, err := uuid.Parse(userUUID); err != nil {
-			return nil, fmt.Errorf("invalid uuid format: %w", err)
+			return nil, fmt.Errorf("%w: invalid uuid format: %w", domain.ErrInvalidInput, err)
 		}
 		existingUUID, err := s.userRepo.GetByUUID(ctx, userUUID)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -229,7 +229,7 @@ func (s *UserService) validateUserUpdateUniqueness(ctx context.Context, oldUser 
 	}
 	if dto.UUID != "" && dto.UUID != oldUser.UUID {
 		if _, err := uuid.Parse(dto.UUID); err != nil {
-			return fmt.Errorf("invalid uuid format: %w", err)
+			return fmt.Errorf("%w: invalid uuid format: %w", domain.ErrInvalidInput, err)
 		}
 		existing, err := s.userRepo.GetByUUID(ctx, dto.UUID)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -241,7 +241,7 @@ func (s *UserService) validateUserUpdateUniqueness(ctx context.Context, oldUser 
 	}
 	if dto.SubToken != "" && dto.SubToken != oldUser.SubToken {
 		if !isValidSubToken(dto.SubToken) {
-			return fmt.Errorf("sub token must be at least 8 alphanumeric characters")
+			return fmt.Errorf("%w: sub token must be at least 8 alphanumeric characters", domain.ErrInvalidInput)
 		}
 		existing, err := s.userRepo.GetBySubToken(ctx, dto.SubToken)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -373,13 +373,26 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 		defer cancel()
 		s.compensateXrayUsers(compCtx, newTags, updatedUser.Email, oldTags, &oldSnapshot, oldSnapshot.Email, "update_rollback")
 		if emailChanged && s.inboundRepo != nil {
-			_, _ = s.cascadeUpdateSubRouteAllowedUsers(compCtx, updatedUser.Email, oldSnapshot.Email)
+			if _, err := s.cascadeUpdateSubRouteAllowedUsers(compCtx, updatedUser.Email, oldSnapshot.Email); err != nil {
+				slog.Error("compensation: failed to restore subroute allowed users during update rollback",
+					slog.Uint64("user_id", uint64(oldSnapshot.ID)),
+					slog.String("from_email", updatedUser.Email),
+					slog.String("to_email", oldSnapshot.Email),
+					slog.Any("error", err),
+				)
+			}
 		}
 		if err := s.userRepo.Update(compCtx, &oldSnapshot); err != nil {
 			slog.Error("compensation: failed to restore user snapshot in db during update rollback", slog.Uint64("user_id", uint64(oldSnapshot.ID)), slog.Any("error", err))
 		}
 		if syncToFile && s.needsMasterConfigSync(compCtx, oldTags, newTags) {
-			_ = s.configSvc.SyncUserToFile(compCtx, oldTags, &oldSnapshot, false)
+			if err := s.configSvc.SyncUserToFile(compCtx, oldTags, &oldSnapshot, false); err != nil {
+				slog.Error("compensation: failed to restore user config file during update rollback",
+					slog.Uint64("user_id", uint64(oldSnapshot.ID)),
+					slog.String("email", oldSnapshot.Email),
+					slog.Any("error", err),
+				)
+			}
 		}
 	}
 

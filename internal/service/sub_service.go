@@ -263,7 +263,13 @@ func (s *SubService) GetSubscriptionByToken(ctx context.Context, token string, t
 	if err != nil {
 		return nil, err
 	}
-	rawText, _ := sub.ExportSubscription(nodes, sub.FormatRaw)
+	rawText, err := sub.ExportSubscription(nodes, sub.FormatRaw)
+	if err != nil {
+		slog.Warn("Failed to export raw subscription links",
+			slog.String("email", user.Email),
+			slog.String("error", err.Error()),
+		)
+	}
 
 	return &domain.SubscriptionPayload{
 		NodesRaw:       rawText,
@@ -381,7 +387,15 @@ func (s *SubService) GetUserShareInfo(ctx context.Context, userID uint, baseURL 
 
 	for _, node := range nodes {
 		tag := node.GetParam("tag")
-		link, _ := protocol.FormatLink(node)
+		link, err := protocol.FormatLink(node)
+		if err != nil {
+			slog.Warn("Failed to format share link for node",
+				slog.String("email", user.Email),
+				slog.String("tag", tag),
+				slog.String("protocol", node.Protocol),
+				slog.String("error", err.Error()),
+			)
+		}
 		singleSub := fmt.Sprintf("%s/sub/%s?tag=%s", baseURL, user.SubToken, tag)
 		if node.GetParam("has_sub_route") == "1" {
 			singleSub = fmt.Sprintf("%s/sub/%s?tag=%s&route=%s", baseURL, user.SubToken, tag, node.GetParam("route_id", "0"))

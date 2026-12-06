@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -64,5 +65,15 @@ func TestAuditLogHandler_GetAndClear(t *testing.T) {
 	handler.ClearAuditLogs(cClear)
 	if wClear.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", wClear.Code)
+	}
+	var clearBody map[string]interface{}
+	if err := json.Unmarshal(wClear.Body.Bytes(), &clearBody); err != nil {
+		t.Fatalf("unmarshal clear audit logs response: %v", err)
+	}
+	if clearBody["message"] != "audit logs cleared" {
+		t.Fatalf("expected message='audit logs cleared', got %+v", clearBody)
+	}
+	if _, hasSuccess := clearBody["success"]; hasSuccess {
+		t.Fatalf("expected legacy 'success' field removed, got %+v", clearBody)
 	}
 }

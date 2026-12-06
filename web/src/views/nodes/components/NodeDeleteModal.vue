@@ -280,6 +280,7 @@ import {
   type NodeItem,
   type NodeReferencingOutboundSummary,
 } from '../../../api/nodes'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { nextUid } from '../../../utils/uid'
 import { isBoundInboundsError } from '../composables/useNodes'
@@ -365,9 +366,9 @@ const loadDependencies = async () => {
         ? res.referencingOutbounds
         : [],
     }
-  } catch (err: any) {
+  } catch (err) {
     if (seq !== reqSeq || !props.modelValue || props.node?.id !== target.id) return
-    loadError.value = typeof err === 'string' ? err : err?.message || '无法获取节点依赖信息'
+    loadError.value = getErrorMessage(err, '无法获取节点依赖信息')
   } finally {
     if (seq === reqSeq) {
       loading.value = false
@@ -400,14 +401,14 @@ const handleConfirmDelete = async () => {
     }
     emit('deleted', { node: target, cascade, deletedInboundTags })
     emit('update:modelValue', false)
-  } catch (err: any) {
+  } catch (err) {
     if (!cascade && isBoundInboundsError(err)) {
       toast.error(`节点「${target.name}」检测到新增关联入站，已刷新依赖清单`)
       deleting.value = false
       void loadDependencies()
       return
     }
-    toast.error('删除失败：' + (err?.message || err))
+    toast.error('删除失败：' + getErrorMessage(err))
   } finally {
     deleting.value = false
   }

@@ -354,6 +354,7 @@
 import { ref } from 'vue'
 import { Plus, Radio, Send, Network } from 'lucide-vue-next'
 import { useActiveNode } from '../../../composables/useActiveNode'
+import { parseInboundStream } from '../../../utils/xrayStream'
 import { matchManagedNodeForOutbound } from '../types'
 
 interface Props {
@@ -387,23 +388,9 @@ const getOutboundProtocol = (tag: string) => {
   return ob ? ob.protocol : 'freedom'
 }
 
-const getStreamNetwork = (inb: any) => {
-  try {
-    const s = JSON.parse(inb.streamSettings || '{}')
-    return s.network || 'tcp'
-  } catch {
-    return 'tcp'
-  }
-}
+const getStreamNetwork = (inb: any) => parseInboundStream(inb).network || 'tcp'
 
-const getSecurityType = (inb: any) => {
-  try {
-    const s = JSON.parse(inb.streamSettings || '{}')
-    return s.security || 'none'
-  } catch {
-    return 'none'
-  }
-}
+const getSecurityType = (inb: any) => parseInboundStream(inb).security || 'none'
 
 const protocolBadgeColor = (p: string) => {
   switch ((p || '').toLowerCase()) {

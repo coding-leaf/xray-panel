@@ -7,20 +7,22 @@
 ## 1. 错误传播红线
 
 - **严禁静默吞错**：核心 I/O、数据库写入、gRPC 调用与配置编译必须显式返回错误并用 `%w` 包装上下文（保留 `errors.Is` / `errors.As` 链）；严禁对关键失败路径使用 `_ = ...`。
+- **顶层 panic 兜底与后台协程守卫**：Master 与 Agent 的 `errgroup` 服务、后台工作协程、周期 tick 与异步回调统一经 stdlib-only `internal/pkg/safego`（`Recover`/`Go`/`RunErr`）捕获并打印完整 `debug.Stack()`（防止单次 tick 或工作协程 panic 击穿进程）；HTTP 层由 `middleware.Recovery()` 记录 `request_id`/`method`/`path`/`panic`/`stack`，并在 `!c.Writer.Written()` 时返回脱敏 500 JSON。
 - **可接受的 best-effort 例外**：仅限非关键异步收尾（如 `audit_log_repo` 裁剪、`UserService` 删后孤儿清理、Telegram 异步提示发送）可降级处理，且应尽量记录 `slog.Warn` 供排障而非静默丢弃。
 
 ---
 
 ## 2. HTTP 响应与错误契约
 
-面板主 API **没有**全局统一业务包装信封或 `code` 常量表，标准契约为：
-- **错误响应**：业务语义 HTTP 状态码 + `{"error": "<message>"}`（禁止将内部堆栈或敏感底层错误原样暴露；登录需二次验证时可附带 `require2fa`）。所有 500 内部错误统一经 `writeInternalError`（`error_response.go`）在服务端记录 `slog.ErrorContext` 后仅返回脱敏静态提示 `{"error": "<publicMsg>"}`，严禁透出底层 `err.Error()`；
-- **无数据成功响应**：`200 OK` + `{"message": "..."}`（部分接口可附带扩展结果字段，如删节点返回 `deletedInboundTags`）。
+面板主 API **不套外层业务成功信封**（数据端点直接返回实体/DTO），统一错误与收敛契约为：
+- **标准错误响应**：业务语义 HTTP 状态码 + `{"error": "<message>", "code": "<MACHINE_CODE>"}`，统一经 `error_response.go` 的 `writeJSONError` / `writeDomainError` / `writeInternalError`（以及请求解析助手 `parsePositiveUintID`、`bindJSON[T]`）输出；
+  - 机器码集合：`INVALID_INPUT`（400）、`UNAUTHORIZED`（401）、`FORBIDDEN`（403）、`NOT_FOUND`（404）、`CONFLICT`（409）、`RATE_LIMITED`（429）、`SERVICE_UNAVAILABLE`（503）、`INTERNAL_ERROR`（500）；
+  - 所有 500 内部错误必须经 `writeInternalError`（或 `middleware.Recovery()`）在服务端记录 `slog.ErrorContext` 后仅返回脱敏静态提示 `{"error": "<publicMsg>", "code": "INTERNAL_ERROR"}`，严禁透出底层 `err.Error()`；
+- **无数据成功响应**：`200 OK` + `{"message": "..."}`（部分接口可附带扩展结果字段，如删节点返回 `deletedInboundTags`）；Reality 探测/状态接口（`GET/POST /api/inbounds/reality-status*`）已收敛为直接返回 `domain.RealitySummaryStatus`，清空日志（`POST /api/logs/clear`、`DELETE /api/audit-logs`）已收敛为 `{"message": "..."}`。
 
-**源码中已存在的历史/专用例外（修改对应端点时须保持向后兼容，新增管理接口禁止效仿）**：
-- **Reality 探测/状态接口**（`handler_inbound.go`）：成功 `{"code": 0, "msg": "success", "data": {...}}`，失败 `{"code": -1, "error": "..."}`；
-- **清空日志**（`handler_log.go`）：`{"success": true}`；
-- **Agent 指令上报**（`handler_agent.go`）：`{"status": "ok"}`；
+**保留的专用/兼容例外（修改对应端点时须保持向后兼容，新增管理接口禁止效仿）**：
+- **登录二次验证与配置校验扩展字段**：登录 2FA 失败在 `{"error", "code"}` 基础上附带 `"require2fa": true`；`POST /api/config/validate` 校验失败附带 `"valid": false`；
+- **Agent 指令上报与鉴权**（`handler_agent.go` / `middleware_agent.go`）：`ReportCommandResult` 保留 `{"status": "ok"}` 与既有状态码语义以兼容已部署远端 Agent；
 - **订阅导出**（`handler_sub.go`）：失败直接返回纯文本 `400`/`403`（供代理客户端读取）。
 
 ---

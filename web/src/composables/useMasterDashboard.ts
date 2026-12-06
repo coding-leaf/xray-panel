@@ -1,5 +1,7 @@
 import { computed, getCurrentInstance, onUnmounted, ref, shallowRef } from 'vue'
-import api from '../api'
+import { getDashboard } from '../api/dashboard'
+import { getErrorMessage } from '../utils/error'
+import { toast } from '../utils/toast'
 
 export interface UseMasterDashboardOptions {
   runningLabel?: string
@@ -16,6 +18,7 @@ export interface FetchMasterDashboardOptions {
 // Shared module-level snapshot so switching Dashboard <-> Nodes <-> Workbench renders immediately
 const sharedMasterDashboard = shallowRef<any>(null)
 const sharedMasterLoaded = ref(false)
+const sharedMasterError = ref('')
 let sharedReqSeq = 0
 let inflightDashboard: Promise<{ data: any; err: unknown; failed: boolean }> | null = null
 
@@ -23,6 +26,7 @@ export function clearMasterDashboardCache() {
   sharedReqSeq += 1
   sharedMasterDashboard.value = null
   sharedMasterLoaded.value = false
+  sharedMasterError.value = ''
   inflightDashboard = null
 }
 
@@ -58,6 +62,9 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
   })
 
   const masterStatusBadge = computed(() => {
+    if (sharedMasterError.value) {
+      return { label: '状态获取失败', variant: 'secondary' as const }
+    }
     if (!sharedMasterLoaded.value) {
       return { label: loadingLabel, variant: 'secondary' as const }
     }
@@ -96,7 +103,11 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
       try {
         const res = await inflightDashboard
         if (!unmounted && res.failed) {
-          fetchOptions.onError?.(res.err)
+          if (fetchOptions.onError) {
+            fetchOptions.onError(res.err)
+          } else if (!silent) {
+            toast.error('获取主控状态失败：' + getErrorMessage(res.err))
+          }
         }
         return res.data
       } finally {
@@ -109,18 +120,18 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
       masterLoading.value = true
     }
 
-    const req = api
-      .get('/dashboard', force ? { force: true } : undefined)
+    const req = getDashboard({ force })
       .then((res) => {
         if (seq === sharedReqSeq) {
           sharedMasterDashboard.value = res
           sharedMasterLoaded.value = true
+          sharedMasterError.value = ''
         }
         return { data: res, err: null as unknown, failed: false }
       })
       .catch((err) => {
         if (seq === sharedReqSeq) {
-          sharedMasterLoaded.value = true
+          sharedMasterError.value = getErrorMessage(err, '获取主控状态失败')
         }
         return { data: null, err, failed: true }
       })
@@ -134,7 +145,11 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
     try {
       const res = await req
       if (!unmounted && res.failed) {
-        fetchOptions.onError?.(res.err)
+        if (fetchOptions.onError) {
+          fetchOptions.onError(res.err)
+        } else if (!silent) {
+          toast.error('获取主控状态失败：' + getErrorMessage(res.err))
+        }
       }
       return res.data
     } finally {
@@ -154,6 +169,7 @@ export function useMasterDashboard(options: UseMasterDashboardOptions = {}) {
     masterDashboard: sharedMasterDashboard,
     masterLoading,
     masterLoaded: sharedMasterLoaded,
+    masterError: sharedMasterError,
     masterInbounds,
     masterInboundCount,
     masterUpBytes,

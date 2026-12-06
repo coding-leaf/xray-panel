@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"panel/internal/pkg/safego"
 )
 
 const (
@@ -225,6 +227,17 @@ func (p *RTTProber) ProbeTargets(ctx context.Context, targets []OutboundProbeTar
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer safego.Recover("agent.rtt_probe", func(r any, _ []byte) {
+				results[i] = OutboundProbeResult{
+					Tag:      strings.TrimSpace(target.Tag),
+					Protocol: strings.ToLower(strings.TrimSpace(target.Protocol)),
+					Address:  strings.TrimSpace(target.Address),
+					Port:     target.Port,
+					Security: strings.ToLower(strings.TrimSpace(target.Security)),
+					Error:    fmt.Sprintf("probe panicked: %v", r),
+					ProbedAt: time.Now().UTC().Format(time.RFC3339),
+				}
+			})
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():

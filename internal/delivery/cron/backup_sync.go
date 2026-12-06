@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"panel/internal/app"
+	"panel/internal/pkg/safego"
 )
 
 const (
@@ -56,6 +57,7 @@ func (j *BackupSyncJob) Start(ctx context.Context) error {
 }
 
 func (j *BackupSyncJob) runOnce(ctx context.Context) {
+	defer safego.Recover("backup-sync-tick", nil)
 	if j.runner == nil || ctx.Err() != nil {
 		return
 	}

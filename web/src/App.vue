@@ -4,7 +4,9 @@
   <ConfirmDialog />
 
   <div v-if="isBlankLayout" class="min-h-screen bg-background">
-    <router-view />
+    <ErrorBoundary>
+      <router-view />
+    </ErrorBoundary>
   </div>
 
   <div
@@ -12,77 +14,14 @@
     class="min-h-screen flex bg-background text-foreground font-sans selection:bg-neutral-800 selection:text-neutral-200"
   >
     <!-- Compact Desktop Sidebar (Vercel / Linear Style) -->
-    <aside
-      class="w-56 bg-neutral-950 border-r border-border flex flex-col justify-between hidden md:flex shrink-0 z-20"
-    >
-      <div class="flex-1 overflow-y-auto py-3">
-        <!-- Brand Header -->
-        <div class="h-10 flex items-center px-4 gap-2.5 mb-2">
-          <div
-            class="w-6 h-6 rounded-md bg-neutral-900 border border-border flex items-center justify-center text-foreground"
-          >
-            <Radio class="w-3.5 h-3.5 text-neutral-200" />
-          </div>
-          <div class="flex items-center gap-1.5">
-            <span class="font-mono font-semibold tracking-tight text-xs text-foreground"
-              >XRAY PANEL</span
-            >
-            <span
-              class="text-[9px] font-mono px-1 py-0.2 bg-muted text-muted-foreground rounded border border-border/60"
-              >{{ panelVersion }}</span
-            >
-          </div>
-        </div>
-
-        <!-- Categorized Navigation -->
-        <nav aria-label="主导航" class="px-2 space-y-4">
-          <div v-for="section in navSections" :key="section.title" class="space-y-0.5">
-            <div
-              class="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/60 px-2 py-1"
-            >
-              {{ section.title }}
-            </div>
-            <router-link
-              v-for="item in section.items"
-              :key="item.path"
-              :to="item.path"
-              @pointerenter="prefetchRoute(item.path)"
-              @focusin="prefetchRoute(item.path)"
-              class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors"
-              :class="[
-                isNavItemActive(item.path)
-                  ? 'bg-muted text-foreground border border-border/60 shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-muted/40 border border-transparent',
-              ]"
-            >
-              <component
-                :is="item.icon"
-                class="w-3.5 h-3.5 shrink-0"
-                :class="isNavItemActive(item.path) ? 'text-foreground' : 'text-muted-foreground'"
-              />
-              <span>{{ item.name }}</span>
-            </router-link>
-          </div>
-        </nav>
-      </div>
-
-      <!-- User footer -->
-      <div class="p-2.5 border-t border-border bg-neutral-950">
-        <button
-          type="button"
-          @click="logout"
-          class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium text-muted-foreground hover:text-rose-400 hover:bg-rose-500/10 transition-colors group border border-transparent hover:border-rose-500/20"
-        >
-          <span class="flex items-center gap-2">
-            <LogOut class="w-3.5 h-3.5 group-hover:-translate-x-0.5 transition-transform" />
-            <span>退出系统</span>
-          </span>
-          <span
-            class="text-[10px] text-muted-foreground font-mono bg-muted/60 px-1.5 py-0.5 rounded border border-border/40"
-            >{{ username }}</span
-          >
-        </button>
-      </div>
+    <aside class="w-56 bg-neutral-950 border-r border-border hidden md:flex flex-col shrink-0 z-20">
+      <SidebarNav
+        :sections="navSections"
+        :panel-version="panelVersion"
+        :username="username"
+        :is-nav-item-active="isNavItemActive"
+        @logout="logout"
+      />
     </aside>
 
     <!-- Mobile Drawer -->
@@ -95,23 +34,18 @@
 
       <!-- Drawer Content -->
       <div
-        class="relative w-72 max-w-xs bg-neutral-950 border-r border-border h-full flex flex-col justify-between z-10 shadow-2xl"
+        class="relative w-72 max-w-xs bg-neutral-950 border-r border-border h-full z-10 shadow-2xl"
       >
-        <div class="overflow-y-auto py-3">
-          <!-- Drawer Header -->
-          <div class="h-12 flex items-center justify-between px-4 border-b border-border mb-2">
-            <div class="flex items-center gap-2">
-              <div
-                class="w-6 h-6 rounded-md bg-neutral-900 border border-border flex items-center justify-center"
-              >
-                <Radio class="w-3.5 h-3.5 text-neutral-200" />
-              </div>
-              <span class="font-mono font-semibold text-xs text-foreground">XRAY PANEL</span>
-              <span
-                class="text-[9px] font-mono px-1 py-0.2 bg-muted text-muted-foreground rounded border border-border/60"
-                >{{ panelVersion }}</span
-              >
-            </div>
+        <SidebarNav
+          mobile
+          :sections="navSections"
+          :panel-version="panelVersion"
+          :username="username"
+          :is-nav-item-active="isNavItemActive"
+          @navigate="isMobileDrawerOpen = false"
+          @logout="logout"
+        >
+          <template #header-action>
             <button
               type="button"
               aria-label="关闭导航菜单"
@@ -120,81 +54,34 @@
             >
               <X class="w-4 h-4" />
             </button>
-          </div>
-
-          <!-- Master Core Status -->
-          <div class="px-3 py-2">
-            <div
-              class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border text-xs font-mono"
-              :class="statusPill.pillClass"
-              :title="statusPill.title"
-            >
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="statusPill.dotClass"></span>
-                <span class="text-[11px] truncate">{{ statusPill.drawerLabel }}</span>
-              </div>
-              <button
-                type="button"
-                @click="restartCore"
-                :disabled="restarting"
-                title="重启本机 Master Xray 核心"
-                class="px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 hover:text-white text-[10px] border border-border shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {{ restarting ? '...' : '重启' }}
-              </button>
-            </div>
-          </div>
-
-          <!-- Navigation items -->
-          <nav aria-label="移动端导航" class="px-2 space-y-4 pb-6">
-            <div v-for="section in navSections" :key="section.title" class="space-y-0.5">
+          </template>
+          <template #before-nav>
+            <div class="px-3 py-2">
               <div
-                class="text-[10px] font-mono uppercase tracking-wider text-muted-foreground/60 px-2 py-1"
+                class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                :class="statusPill.pillClass"
+                :title="statusPill.title"
               >
-                {{ section.title }}
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span
+                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                    :class="statusPill.dotClass"
+                  ></span>
+                  <span class="text-[11px] truncate">{{ statusPill.drawerLabel }}</span>
+                </div>
+                <button
+                  type="button"
+                  @click="restartCore"
+                  :disabled="restarting"
+                  title="重启本机 Master Xray 核心"
+                  class="px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 hover:text-white text-[10px] border border-border shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {{ restarting ? '...' : '重启' }}
+                </button>
               </div>
-              <router-link
-                v-for="item in section.items"
-                :key="item.path"
-                :to="item.path"
-                @pointerenter="prefetchRoute(item.path)"
-                @focusin="prefetchRoute(item.path)"
-                @click="isMobileDrawerOpen = false"
-                class="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition-colors"
-                :class="[
-                  isNavItemActive(item.path)
-                    ? 'bg-muted text-foreground border border-border/60'
-                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/40',
-                ]"
-              >
-                <component
-                  :is="item.icon"
-                  class="w-3.5 h-3.5 shrink-0"
-                  :class="isNavItemActive(item.path) ? 'text-foreground' : 'text-muted-foreground'"
-                />
-                <span>{{ item.name }}</span>
-              </router-link>
             </div>
-          </nav>
-        </div>
-
-        <!-- Drawer Footer -->
-        <div class="p-3 border-t border-border bg-neutral-950">
-          <button
-            type="button"
-            @click="logout"
-            class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium text-muted-foreground hover:text-rose-400 transition-colors"
-          >
-            <span class="flex items-center gap-2">
-              <LogOut class="w-3.5 h-3.5" />
-              <span>退出系统</span>
-            </span>
-            <span
-              class="text-[10px] font-mono text-muted-foreground bg-muted/60 px-1.5 py-0.5 rounded"
-              >{{ username }}</span
-            >
-          </button>
-        </div>
+          </template>
+        </SidebarNav>
       </div>
     </div>
 
@@ -344,11 +231,13 @@
 
       <!-- Main Router Content View Area (zero-delay switch + controlled KeepAlive for primary views) -->
       <main class="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-7 pb-20 md:pb-8 min-w-0">
-        <router-view v-slot="{ Component, route: viewRoute }">
-          <keep-alive :key="keepAliveResetKey" :include="KEEP_ALIVE_VIEWS" :max="6">
-            <component :is="Component" :key="viewRoute.path" />
-          </keep-alive>
-        </router-view>
+        <ErrorBoundary>
+          <router-view v-slot="{ Component, route: viewRoute }">
+            <keep-alive :key="keepAliveResetKey" :include="KEEP_ALIVE_VIEWS" :max="6">
+              <component :is="Component" :key="viewRoute.path" />
+            </keep-alive>
+          </router-view>
+        </ErrorBoundary>
       </main>
     </div>
   </div>
@@ -362,7 +251,6 @@ import {
   Radio,
   Users,
   Settings,
-  LogOut,
   Zap,
   RefreshCw,
   Menu,
@@ -372,11 +260,17 @@ import {
 } from 'lucide-vue-next'
 import ToastContainer from './components/ToastContainer.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
+import ErrorBoundary from './components/ErrorBoundary.vue'
+import SidebarNav, {
+  type SidebarNavItem,
+  type SidebarNavSection,
+} from './components/SidebarNav.vue'
 import { toast } from './utils/toast'
-import { confirmDialog } from './utils/confirm'
-import api from './api'
+import api, { getServiceStatus, restartService } from './api'
 import { useActiveNode } from './composables/useActiveNode'
+import { runAsyncAction, runConfirmedAction } from './composables/useConfirmedAction'
 import { clearMasterDashboardCache } from './composables/useMasterDashboard'
+import { useVisibilityPoll } from './composables/useVisibilityPoll'
 import { isMockMode } from './mock/env'
 import { prefetchRoute, scheduleIdleRoutePrefetch } from './router/prefetch'
 
@@ -427,20 +321,22 @@ const statusPill = computed(() => {
 })
 
 const isMock = computed(() => isMockMode())
-const handleResetDemo = async () => {
-  const confirmed = await confirmDialog({
+const handleResetDemo = () =>
+  runConfirmedAction({
     title: '重置演示数据',
     message: '确认将演示数据重置为初始状态吗？',
     confirmText: '确认重置',
     variant: 'warning',
+    action: async () => {
+      const { resetMockState } = await import('./mock')
+      resetMockState()
+    },
+    successMessage: '已恢复初始状态',
+    errorPrefix: '重置演示数据失败',
+    onSuccess: () => {
+      window.location.reload()
+    },
   })
-  if (confirmed) {
-    const { resetMockState } = await import('./mock')
-    resetMockState()
-    toast.success('已恢复初始状态')
-    window.location.reload()
-  }
-}
 
 const isBlankLayout = computed(() => {
   const p = route.path || (typeof window !== 'undefined' ? window.location.pathname : '')
@@ -457,19 +353,7 @@ const isMobileDrawerOpen = ref(false)
 const refreshing = ref(false)
 const restarting = ref(false)
 
-interface NavItem {
-  name: string
-  path: string
-  icon: any
-  shortName?: string
-}
-
-interface NavSection {
-  title: string
-  items: NavItem[]
-}
-
-const navSections: NavSection[] = [
+const navSections: SidebarNavSection[] = [
   {
     title: '总览与节点',
     items: [
@@ -493,7 +377,7 @@ const navSections: NavSection[] = [
 
 const allNavItems = computed(() => navSections.flatMap((s) => s.items))
 
-const mobileNavItems: NavItem[] = [
+const mobileNavItems: SidebarNavItem[] = [
   navSections[0].items[0], // 监控 (/)
   navSections[0].items[1], // 节点 (/nodes)
   navSections[0].items[2], // 入站 (/inbounds)
@@ -545,15 +429,13 @@ const coreStatus = ref<{
   version: '',
   panelVersion: '',
 })
-let statusTimer: ReturnType<typeof setInterval> | null = null
 let refreshToastTimer: ReturnType<typeof setTimeout> | null = null
-let statusInFlight = false
 let hasInitialCoreStatus = false
 
 const fetchCoreStatus = async () => {
   if (isBlankLayout.value) return
   try {
-    const res: any = await api.get('/service/status')
+    const res = await getServiceStatus()
     if (res) {
       hasInitialCoreStatus = true
       coreStatus.value = {
@@ -567,22 +449,23 @@ const fetchCoreStatus = async () => {
   }
 }
 
-const pollCoreStatus = async (fromTimer = false) => {
-  if (isBlankLayout.value || statusInFlight) return
-  // Dashboard 页面已有 4s /dashboard 轮询，跳过重叠的周期性 /service/status 轮询
-  if (fromTimer && route.path === '/' && hasInitialCoreStatus) return
-  statusInFlight = true
-  try {
+const coreStatusPoll = useVisibilityPoll(
+  async (fromTimer) => {
+    // Dashboard 页面已有 4s /dashboard 轮询，跳过重叠的周期性 /service/status 轮询
+    if (fromTimer && route.path === '/' && hasInitialCoreStatus) return
     await fetchCoreStatus()
-  } finally {
-    statusInFlight = false
+  },
+  {
+    intervalMs: 6000,
+    canRun: () => !isBlankLayout.value,
+    keepAlive: false,
   }
-}
+)
 
 const triggerGlobalRefresh = () => {
   refreshing.value = true
   api.invalidateCache()
-  void pollCoreStatus()
+  void coreStatusPoll.triggerNow()
   if (isAuthenticated.value) {
     refreshNodesNow()
   }
@@ -596,34 +479,14 @@ const triggerGlobalRefresh = () => {
   }, 400)
 }
 
-const restartCore = async () => {
-  restarting.value = true
-  try {
-    await api.post('/service/restart')
-    toast.success('Xray 核心已重启')
-    await fetchCoreStatus()
-  } catch (err: any) {
-    toast.error('重启失败：' + err)
-  } finally {
-    restarting.value = false
-  }
-}
-
-const handleVisibilityChange = () => {
-  if (document.hidden) {
-    if (statusTimer) {
-      clearInterval(statusTimer)
-      statusTimer = null
-    }
-  } else {
-    void pollCoreStatus(true)
-    if (!statusTimer) {
-      statusTimer = setInterval(() => {
-        void pollCoreStatus(true)
-      }, 6000)
-    }
-  }
-}
+const restartCore = () =>
+  runAsyncAction({
+    loading: restarting,
+    action: restartService,
+    successMessage: 'Xray 核心已重启',
+    errorPrefix: '重启失败',
+    onSuccess: fetchCoreStatus,
+  })
 
 watch(isBlankLayout, (blank, wasBlank) => {
   if (blank === wasBlank) return
@@ -632,7 +495,7 @@ watch(isBlankLayout, (blank, wasBlank) => {
     if (nodesList.value.length === 0) {
       loadNodes()
     }
-    void pollCoreStatus()
+    void coreStatusPoll.triggerNow()
     scheduleIdleRoutePrefetch(route.path)
   }
 })
@@ -641,7 +504,7 @@ watch(
   () => route.path,
   (newPath, oldPath) => {
     if (oldPath === '/' && newPath !== '/' && !isBlankLayout.value && !document.hidden) {
-      void pollCoreStatus()
+      void coreStatusPoll.triggerNow()
     }
   }
 )
@@ -652,24 +515,15 @@ onMounted(() => {
     loadNodes()
     scheduleIdleRoutePrefetch(route.path)
   }
-  void pollCoreStatus()
-  statusTimer = setInterval(() => {
-    void pollCoreStatus(true)
-  }, 6000)
-  document.addEventListener('visibilitychange', handleVisibilityChange)
+  coreStatusPoll.start({ immediate: true })
   window.addEventListener('storage', syncAuthFromStorage)
 })
 
 onUnmounted(() => {
-  if (statusTimer) {
-    clearInterval(statusTimer)
-    statusTimer = null
-  }
   if (refreshToastTimer) {
     clearTimeout(refreshToastTimer)
     refreshToastTimer = null
   }
-  document.removeEventListener('visibilitychange', handleVisibilityChange)
   window.removeEventListener('storage', syncAuthFromStorage)
 })
 

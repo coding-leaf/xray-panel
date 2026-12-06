@@ -1,0 +1,1 @@
+import{c as n}from"./index-nP8RtXu1.js";const e=o=>o!==void 0?`?nodeId=${encodeURIComponent(String(o))}`:"",u=async o=>{const t=await n.get(`/outbounds${e(o)}`);return Array.isArray(t)?t:[]},r=async(o,t)=>n.post(`/outbounds${e(t)}`,o),d=async(o,t)=>n.delete(`/outbounds/${encodeURIComponent(o)}${e(t)}`);export{d,u as g,r as s};

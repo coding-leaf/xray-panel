@@ -36,7 +36,9 @@ func GenerateRealityKeyPair() (*RealityKeyPair, error) {
 	pubStr := base64.RawURLEncoding.EncodeToString(pubKey[:])
 
 	var shortBytes [8]byte
-	_, _ = rand.Read(shortBytes[:])
+	if _, err := rand.Read(shortBytes[:]); err != nil {
+		return nil, fmt.Errorf("read random shortId bytes failed: %w", err)
+	}
 	shortID := hex.EncodeToString(shortBytes[:])
 
 	return &RealityKeyPair{

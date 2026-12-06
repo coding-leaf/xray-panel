@@ -2,7 +2,6 @@ package http
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,20 +39,20 @@ func (h *LogHandler) GetLogs(c *gin.Context) {
 	}
 	if nodeID > 0 {
 		if h.nodeSvc == nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "node service not configured"})
+			writeInternalError(c, "node service not configured", errors.New("node service not configured"))
 			return
 		}
 		svcName := c.DefaultQuery("service", "xray")
 		linesStr := c.DefaultQuery("lines", "100")
 		lines, err := strconv.Atoi(linesStr)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid lines"})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "invalid lines")
 			return
 		}
 		refresh := strings.EqualFold(c.Query("refresh"), "true") || c.Query("refresh") == "1"
 		resp, err := h.nodeSvc.RequestNodeLogs(c.Request.Context(), nodeID, svcName, lines, refresh)
 		if err != nil {
-			writePerNodeConfigError(c, err)
+			writeDomainError(c, err, "failed to request remote node logs")
 			return
 		}
 		c.JSON(http.StatusOK, resp)
@@ -78,12 +77,7 @@ func (h *LogHandler) GetLogs(c *gin.Context) {
 
 	resp, err := h.logSvc.GetRecentLogs(c.Request.Context(), logType, lines, filter)
 	if err != nil {
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log path"})
-			return
-		}
-		slog.Error("failed to get recent logs", slog.String("type", logType), slog.Any("error", err))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read logs"})
+		writeLogError(c, err, "failed to read logs")
 		return
 	}
 
@@ -95,16 +89,19 @@ func (h *LogHandler) ClearLogs(c *gin.Context) {
 	logType := c.DefaultQuery("type", "access")
 
 	if err := h.logSvc.ClearLogs(c.Request.Context(), logType); err != nil {
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log path"})
-			return
-		}
-		slog.Error("failed to clear logs", slog.String("type", logType), slog.Any("error", err))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to clear logs"})
+		writeLogError(c, err, "failed to clear logs")
 		return
 	}
 
 	h.auditSvc.RecordFromGin(c, domain.ActionLogClear, logType, "清空日志文件: "+logType, "SUCCESS")
 
-	c.JSON(http.StatusOK, gin.H{"success": true})
+	c.JSON(http.StatusOK, gin.H{"message": "logs cleared"})
+}
+
+func writeLogError(c *gin.Context, err error, fallbackMsg string) {
+	if errors.Is(err, domain.ErrInvalidInput) {
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "invalid log path")
+		return
+	}
+	writeInternalError(c, fallbackMsg, err)
 }

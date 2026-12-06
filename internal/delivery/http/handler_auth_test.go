@@ -499,3 +499,57 @@ func TestAuthHandler_AuditIPUsesRealClientIP(t *testing.T) {
 	}
 }
 
+func TestAuthHandler_MissingOrInvalidUsernameReturns401(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &mockAdminRepo{}
+	authSvc := service.NewAuthService(repo, "test-secret")
+	handler := NewAuthHandler(authSvc)
+
+	type endpoint struct {
+		name   string
+		method string
+		path   string
+		fn     func(*gin.Context)
+	}
+
+	endpoints := []endpoint{
+		{name: "ChangePassword", method: http.MethodPost, path: "/api/auth/change-password", fn: handler.ChangePassword},
+		{name: "GetAdminInfo", method: http.MethodGet, path: "/api/auth/info", fn: handler.GetAdminInfo},
+		{name: "Setup2FA", method: http.MethodGet, path: "/api/auth/2fa/setup", fn: handler.Setup2FA},
+		{name: "Enable2FA", method: http.MethodPost, path: "/api/auth/2fa/enable", fn: handler.Enable2FA},
+		{name: "Disable2FA", method: http.MethodPost, path: "/api/auth/2fa/disable", fn: handler.Disable2FA},
+	}
+
+	cases := []struct {
+		name  string
+		setup func(*gin.Context)
+	}{
+		{name: "missing", setup: func(c *gin.Context) {}},
+		{name: "non-string", setup: func(c *gin.Context) { c.Set("username", 12345) }},
+		{name: "empty-string", setup: func(c *gin.Context) { c.Set("username", "") }},
+	}
+
+	for _, ep := range endpoints {
+		for _, tc := range cases {
+			t.Run(ep.name+"/"+tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				tc.setup(c)
+				c.Request = httptest.NewRequest(ep.method, ep.path, bytes.NewReader([]byte(`{}`)))
+				c.Request.Header.Set("Content-Type", "application/json")
+
+				ep.fn(c)
+
+				if w.Code != http.StatusUnauthorized {
+					t.Fatalf("expected 401 Unauthorized for %s (%s), got %d: %s", ep.name, tc.name, w.Code, w.Body.String())
+				}
+				var errBody map[string]string
+				if err := json.Unmarshal(w.Body.Bytes(), &errBody); err != nil || errBody["code"] != ErrCodeUnauthorized {
+					t.Fatalf("expected code UNAUTHORIZED for %s (%s), got %s", ep.name, tc.name, w.Body.String())
+				}
+			})
+		}
+	}
+}
+
+

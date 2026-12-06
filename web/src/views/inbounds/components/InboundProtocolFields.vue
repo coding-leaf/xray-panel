@@ -6,10 +6,10 @@
       :class="isNativeAppProtocol ? 'sm:grid-cols-1' : 'sm:grid-cols-3'"
     >
       <FormField label="入站协议 (Protocol)">
-        <select
-          :value="modelValue.protocol"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-          @change="onProtocolChange(($event.target as HTMLSelectElement).value)"
+        <Select
+          :model-value="modelValue.protocol"
+          class="font-mono"
+          @update:model-value="onProtocolChange(String($event))"
         >
           <option value="vless">VLESS (推荐)</option>
           <option value="vmess">VMess</option>
@@ -18,15 +18,15 @@
           <option value="socks">Socks</option>
           <option value="http">HTTP</option>
           <option value="dokodemo-door">dokodemo-door</option>
-        </select>
+        </Select>
       </FormField>
 
       <template v-if="!isNativeAppProtocol">
         <FormField label="传输协议 (Network)">
-          <select
-            :value="modelValue.network"
-            class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-            @change="onNetworkChange(($event.target as HTMLSelectElement).value)"
+          <Select
+            :model-value="modelValue.network"
+            class="font-mono"
+            @update:model-value="onNetworkChange(String($event))"
           >
             <option value="tcp">TCP (RAW 推荐)</option>
             <option value="xhttp">XHTTP (SplitHTTP)</option>
@@ -34,14 +34,14 @@
             <option value="ws">WebSocket</option>
             <option value="httpupgrade">HTTPUpgrade</option>
             <option value="mkcp">mKCP (UDP)</option>
-          </select>
+          </Select>
         </FormField>
 
         <FormField label="安全协议 (Security)">
-          <select
-            :value="modelValue.security"
-            class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-            @change="onSecurityChange(($event.target as HTMLSelectElement).value)"
+          <Select
+            :model-value="modelValue.security"
+            class="font-mono"
+            @update:model-value="onSecurityChange(String($event))"
           >
             <option
               v-if="isRealitySupported && !['vmess', 'shadowsocks'].includes(modelValue.protocol)"
@@ -51,7 +51,7 @@
             </option>
             <option value="tls">TLS</option>
             <option value="none">None (无加密)</option>
-          </select>
+          </Select>
         </FormField>
       </template>
     </div>
@@ -75,13 +75,13 @@
           >未单独指定 flow 的用户将继承此策略；用户显式设置优先（仅 TCP + TLS/REALITY 生效）</span
         >
       </div>
-      <select
-        :value="modelValue.vlessFlow"
+      <Select
+        :model-value="modelValue.vlessFlow"
         :disabled="
           modelValue.network !== 'tcp' || !['reality', 'tls'].includes(modelValue.security)
         "
-        class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-40"
-        @change="patch({ vlessFlow: ($event.target as HTMLSelectElement).value })"
+        class="font-mono"
+        @update:model-value="patch({ vlessFlow: String($event) })"
       >
         <option
           v-if="modelValue.network === 'tcp' && ['reality', 'tls'].includes(modelValue.security)"
@@ -96,7 +96,7 @@
           xtls-rprx-vision-udp443
         </option>
         <option value="none">none (无流控 - 节点默认不启用 / 适用 XHTTP、gRPC、WS 等)</option>
-      </select>
+      </Select>
     </div>
 
     <!-- 共享传输层配置 -->
@@ -157,14 +157,14 @@
   <SectionCard v-if="modelValue.protocol === 'socks'" title="Socks 专属参数">
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
       <FormField label="认证方式 (Auth)">
-        <select
-          :value="modelValue.socksAuth"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-          @change="patch({ socksAuth: ($event.target as HTMLSelectElement).value })"
+        <Select
+          :model-value="modelValue.socksAuth"
+          class="font-mono"
+          @update:model-value="patch({ socksAuth: String($event) })"
         >
           <option value="noauth">noauth (无需认证)</option>
           <option value="password">password (用户名密码认证)</option>
-        </select>
+        </Select>
       </FormField>
 
       <FormField label="UDP 绑定本地 IP (UDP Local IP)" hint="仅当开启 UDP 转发时生效">
@@ -274,15 +274,15 @@
         />
       </FormField>
       <FormField label="转发网络 (network)">
-        <select
-          :value="modelValue.dokoNetwork"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-          @change="patch({ dokoNetwork: ($event.target as HTMLSelectElement).value })"
+        <Select
+          :model-value="modelValue.dokoNetwork"
+          class="font-mono"
+          @update:model-value="patch({ dokoNetwork: String($event) })"
         >
           <option value="tcp,udp">tcp,udp</option>
           <option value="tcp">tcp</option>
           <option value="udp">udp</option>
-        </select>
+        </Select>
       </FormField>
       <FormField label="连接空闲超时 (Timeout 秒)">
         <Input
@@ -313,10 +313,10 @@
   <SectionCard v-if="modelValue.protocol === 'shadowsocks'" title="Shadowsocks 服务参数">
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <FormField label="加密算法 (Method)" required>
-        <select
-          :value="modelValue.ssMethod"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-          @change="patch({ ssMethod: ($event.target as HTMLSelectElement).value })"
+        <Select
+          :model-value="modelValue.ssMethod"
+          class="font-mono"
+          @update:model-value="patch({ ssMethod: String($event) })"
         >
           <option value="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm (SS2022 推荐)</option>
           <option value="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm (SS2022)</option>
@@ -324,7 +324,7 @@
           <option value="aes-256-gcm">aes-256-gcm</option>
           <option value="chacha20-poly1305">chacha20-poly1305</option>
           <option value="none">none</option>
-        </select>
+        </Select>
       </FormField>
 
       <FormField
@@ -339,19 +339,15 @@
       </FormField>
 
       <FormField label="转发网络 (Network)">
-        <select
-          :value="modelValue.ssNetwork"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-          @change="
-            patch({
-              ssNetwork: ($event.target as HTMLSelectElement).value as 'tcp,udp' | 'tcp' | 'udp',
-            })
-          "
+        <Select
+          :model-value="modelValue.ssNetwork"
+          class="font-mono"
+          @update:model-value="patch({ ssNetwork: String($event) as 'tcp,udp' | 'tcp' | 'udp' })"
         >
           <option value="tcp,udp">tcp,udp (TCP + UDP 推荐)</option>
           <option value="tcp">tcp (仅 TCP)</option>
           <option value="udp">udp (仅 UDP)</option>
-        </select>
+        </Select>
       </FormField>
 
       <div class="flex items-center pt-6">
@@ -419,6 +415,7 @@ import { computed } from 'vue'
 import FormField from '../../../components/ui/FormField.vue'
 import Input from '../../../components/ui/Input.vue'
 import SectionCard from '../../../components/ui/SectionCard.vue'
+import Select from '../../../components/ui/Select.vue'
 import TransportConfigFields from '../../../components/xray/TransportConfigFields.vue'
 import type { InboundFormData } from '../types'
 

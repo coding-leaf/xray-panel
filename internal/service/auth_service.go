@@ -141,27 +141,47 @@ func (s *AuthService) ValidateTokenVersion(ctx context.Context, username string,
 	return nil
 }
 
+func (s *AuthService) issueAdminToken(admin *domain.AdminUser) (string, error) {
+	s.setCachedTokenVersion(admin.Username, admin.TokenVersion)
+	return paneljwt.GenerateTokenWithVersion(admin.Username, admin.TokenVersion, s.jwtSecret, adminJWTTTL)
+}
+
+func (s *AuthService) pruneExpiredPending2FALocked(now time.Time) {
+	for user, entry := range s.pending2FA {
+		if now.After(entry.expiresAt) {
+			delete(s.pending2FA, user)
+		}
+	}
+}
+
+func (s *AuthService) recordAudit(ctx context.Context, operator, ip, action, target, details, status string) {
+	if s.auditSvc == nil {
+		return
+	}
+	if err := s.auditSvc.Record(ctx, operator, ip, action, target, details, status); err != nil {
+		slog.Warn("Failed to record auth audit log",
+			slog.String("action", action),
+			slog.String("operator", operator),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
 func (s *AuthService) Login(ctx context.Context, username, password, passcode, clientIP string) (*LoginResult, error) {
 	admin, err := s.adminRepo.GetByUsername(ctx, username)
 	if err != nil {
-		if s.auditSvc != nil {
-			_ = s.auditSvc.Record(ctx, username, clientIP, domain.ActionAuthLoginFailed, username, "登录失败: 用户名不存在", "FAILED")
-		}
+		s.recordAudit(ctx, username, clientIP, domain.ActionAuthLoginFailed, username, "登录失败: 用户名不存在", "FAILED")
 		return nil, ErrInvalidCredentials
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(admin.PasswordHash), []byte(password)); err != nil {
-		if s.auditSvc != nil {
-			_ = s.auditSvc.Record(ctx, username, clientIP, domain.ActionAuthLoginFailed, username, "登录失败: 密码错误", "FAILED")
-		}
+		s.recordAudit(ctx, username, clientIP, domain.ActionAuthLoginFailed, username, "登录失败: 密码错误", "FAILED")
 		return nil, ErrInvalidCredentials
 	}
 
 	if admin.TOTPEnabled {
 		if passcode == "" {
-			if s.auditSvc != nil {
-				_ = s.auditSvc.Record(ctx, username, clientIP, domain.ActionAuthLoginFailed, username, "登录失败: 2FA 动态码错误", "FAILED")
-			}
+			s.recordAudit(ctx, username, clientIP, domain.ActionAuthLoginFailed, username, "登录失败: 2FA 动态码错误", "FAILED")
 			return nil, ErrRequire2FA
 		}
 
@@ -177,9 +197,7 @@ func (s *AuthService) Login(ctx context.Context, username, password, passcode, c
 			matchedStep, ok := totp.ValidateWithStep(passcode, admin.TOTPSecret)
 			if !ok || matchedStep <= admin.LastTOTPStep {
 				s.totpMu.Unlock()
-				if s.auditSvc != nil {
-					_ = s.auditSvc.Record(ctx, username, clientIP, domain.ActionAuthLoginFailed, username, "登录失败: 2FA 动态码错误", "FAILED")
-				}
+				s.recordAudit(ctx, username, clientIP, domain.ActionAuthLoginFailed, username, "登录失败: 2FA 动态码错误", "FAILED")
 				return nil, ErrInvalid2FACode
 			}
 
@@ -193,15 +211,12 @@ func (s *AuthService) Login(ctx context.Context, username, password, passcode, c
 		s.totpMu.Unlock()
 	}
 
-	s.setCachedTokenVersion(admin.Username, admin.TokenVersion)
-	token, err := paneljwt.GenerateTokenWithVersion(admin.Username, admin.TokenVersion, s.jwtSecret, adminJWTTTL)
+	token, err := s.issueAdminToken(admin)
 	if err != nil {
 		return nil, err
 	}
 
-	if s.auditSvc != nil {
-		_ = s.auditSvc.Record(ctx, admin.Username, clientIP, domain.ActionAuthLogin, admin.Username, "管理员登录成功", "SUCCESS")
-	}
+	s.recordAudit(ctx, admin.Username, clientIP, domain.ActionAuthLogin, admin.Username, "管理员登录成功", "SUCCESS")
 
 	return &LoginResult{
 		Token:       token,
@@ -236,17 +251,14 @@ func (s *AuthService) ChangePassword(ctx context.Context, username, oldPassword,
 		return "", err
 	}
 
-	s.setCachedTokenVersion(admin.Username, admin.TokenVersion)
 	s.removeInitialPasswordFile()
 
-	token, err := paneljwt.GenerateTokenWithVersion(admin.Username, admin.TokenVersion, s.jwtSecret, adminJWTTTL)
+	token, err := s.issueAdminToken(admin)
 	if err != nil {
 		return "", err
 	}
 
-	if s.auditSvc != nil {
-		_ = s.auditSvc.Record(ctx, admin.Username, clientIP, domain.ActionAuthPassword, admin.Username, "修改管理员登录密码", "SUCCESS")
-	}
+	s.recordAudit(ctx, admin.Username, clientIP, domain.ActionAuthPassword, admin.Username, "修改管理员登录密码", "SUCCESS")
 
 	return token, nil
 }
@@ -294,11 +306,7 @@ func (s *AuthService) Setup2FA(ctx context.Context, username string) (string, st
 	if s.pending2FA == nil {
 		s.pending2FA = make(map[string]pendingTOTP)
 	}
-	for user, entry := range s.pending2FA {
-		if now.After(entry.expiresAt) {
-			delete(s.pending2FA, user)
-		}
-	}
+	s.pruneExpiredPending2FALocked(now)
 	s.pending2FA[username] = pendingTOTP{
 		secret:    key.Secret(),
 		expiresAt: now.Add(pending2FATTL),
@@ -322,11 +330,7 @@ func (s *AuthService) Enable2FA(ctx context.Context, username, clientSecret, pas
 
 	now := time.Now()
 	s.pending2FAMu.Lock()
-	for user, entry := range s.pending2FA {
-		if now.After(entry.expiresAt) {
-			delete(s.pending2FA, user)
-		}
-	}
+	s.pruneExpiredPending2FALocked(now)
 	pending, ok := s.pending2FA[username]
 	s.pending2FAMu.Unlock()
 
@@ -354,22 +358,18 @@ func (s *AuthService) Enable2FA(ctx context.Context, username, clientSecret, pas
 		return "", err
 	}
 
-	s.setCachedTokenVersion(admin.Username, admin.TokenVersion)
-
 	s.pending2FAMu.Lock()
 	if current, exists := s.pending2FA[username]; exists && current.secret == pending.secret {
 		delete(s.pending2FA, username)
 	}
 	s.pending2FAMu.Unlock()
 
-	token, err := paneljwt.GenerateTokenWithVersion(admin.Username, admin.TokenVersion, s.jwtSecret, adminJWTTTL)
+	token, err := s.issueAdminToken(admin)
 	if err != nil {
 		return "", err
 	}
 
-	if s.auditSvc != nil {
-		_ = s.auditSvc.Record(ctx, admin.Username, clientIP, domain.ActionAuth2FAEnable, admin.Username, "启用二次验证 (2FA)", "SUCCESS")
-	}
+	s.recordAudit(ctx, admin.Username, clientIP, domain.ActionAuth2FAEnable, admin.Username, "启用二次验证 (2FA)", "SUCCESS")
 
 	return token, nil
 }
@@ -419,16 +419,12 @@ func (s *AuthService) Disable2FA(ctx context.Context, username, password, passco
 	}
 	s.totpMu.Unlock()
 
-	s.setCachedTokenVersion(admin.Username, admin.TokenVersion)
-
-	token, err := paneljwt.GenerateTokenWithVersion(admin.Username, admin.TokenVersion, s.jwtSecret, adminJWTTTL)
+	token, err := s.issueAdminToken(admin)
 	if err != nil {
 		return "", err
 	}
 
-	if s.auditSvc != nil {
-		_ = s.auditSvc.Record(ctx, admin.Username, clientIP, domain.ActionAuth2FADisable, admin.Username, "禁用二次验证 (2FA)", "SUCCESS")
-	}
+	s.recordAudit(ctx, admin.Username, clientIP, domain.ActionAuth2FADisable, admin.Username, "禁用二次验证 (2FA)", "SUCCESS")
 
 	return token, nil
 }

@@ -23,7 +23,7 @@ ignore:
 
 - **纯 Go 无 CGO 驱动**：使用 `github.com/glebarez/sqlite` 保证跨平台零 CGO 构建；写库 DSN 保留五个核心 pragma：`journal_mode(WAL)`、`busy_timeout(5000)`、`synchronous(NORMAL)`、`temp_store(MEMORY)`、`cache_size(-8000)`。
 - **读写分离双池与内存单池守卫（`InitSQLitePool`）**：
-  - 文件型数据库使用双池：写池保持 `SetMaxOpenConns(1)` 与 `SetMaxIdleConns(1)` 串行排队消除 `database is locked`；只读池（`OpenSQLiteReadOnly`）开启 `mode=ro&_pragma=query_only(1)` 与 `SetMaxOpenConns(4)` / `SetMaxIdleConns(4)`，通过 `WithReadDB` 注入读路径仓储；
+  - 文件型数据库使用双池：写池保持 `SetMaxOpenConns(1)` 与 `SetMaxIdleConns(1)` 串行排队消除 `database is locked`；只读池（`OpenSQLiteReadOnly`）开启 `mode=ro&_pragma=query_only(1)` 与 `SetMaxOpenConns(4)` / `SetMaxIdleConns(4)`，各仓储统一嵌入 `readWriteDB`（`rw_db.go`）并通过 `WithReadDB` 注入读池；
   - **`:memory:` / `mode=memory` DSN 强守单池**：`ReadDB` 直接复用 `WriteDB` 实例保证同库可见性，且 `SQLitePool.Close()` 避免重复关闭同一句柄。
 - **复合索引不变量**：`domain.Inbound` 保留 `idx_inbounds_node_sort_id`（`node_id, sort_order, id`），`domain.User` 保留 `idx_users_reset_day_month`（`reset_day, last_reset_month`）与 `idx_users_enabled_total_bytes`（`enabled, total_bytes`），防止节点入站查询与月度/配额扫描退化。
 - **日志与迁移**：GORM 使用 `gormlogger.Silent`（面板日志统一走 `log/slog`）；新增持久化模型必须在 `sqlite_db.go` 的 `db.AutoMigrate(...)` 登记。

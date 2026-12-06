@@ -1,5 +1,6 @@
 import { computed, onUnmounted, ref, shallowRef, type Ref } from 'vue'
-import api from '../../../api'
+import { getInbounds, getOutbounds, getRouting, saveRouting } from '../../../api'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { confirmDialog } from '../../../utils/confirm'
 import { buildPresetData } from '../presets'
@@ -59,6 +60,7 @@ export function useRoutingRules({
   const inboundsList = shallowRef<any[]>([])
   const outboundsList = shallowRef<any[]>([])
   const dependenciesLoaded = ref(false)
+  const loadError = ref('')
   const saving = ref(false)
 
   const showRuleDrawer = ref(false)
@@ -93,12 +95,13 @@ export function useRoutingRules({
   const fetchAllDependencies = async () => {
     const seq = ++fetchDepSeq
     dependenciesLoaded.value = false
-    const nodeQuery = `?nodeId=${effectiveNodeId.value}`
+    loadError.value = ''
+    const nodeId = effectiveNodeId.value
     try {
-      const [routeRes, inbRes, outRes]: any = await Promise.all([
-        api.get(`/routing${nodeQuery}`),
-        api.get(`/inbounds${nodeQuery}`),
-        api.get(`/outbounds${nodeQuery}`),
+      const [routeRes, inbRes, outRes] = await Promise.all([
+        getRouting(nodeId),
+        getInbounds(nodeId),
+        getOutbounds(nodeId),
       ])
       if (isUnmounted || seq !== fetchDepSeq) return
       routingConfig.value = {
@@ -109,11 +112,14 @@ export function useRoutingRules({
       }
       inboundsList.value = Array.isArray(inbRes) ? inbRes : []
       outboundsList.value = Array.isArray(outRes) ? outRes : []
+      dependenciesLoaded.value = true
+      loadError.value = ''
     } catch (err) {
-      if (!isUnmounted) console.error(err)
-    } finally {
       if (!isUnmounted && seq === fetchDepSeq) {
-        dependenciesLoaded.value = true
+        const msg = getErrorMessage(err)
+        loadError.value = msg
+        console.error(err)
+        toast.error('加载路由分流配置失败：' + msg)
       }
     }
   }
@@ -253,6 +259,10 @@ export function useRoutingRules({
   }
 
   const saveAllRouting = async () => {
+    if (!dependenciesLoaded.value) {
+      toast.error('路由配置尚未加载完成，请先刷新重试')
+      return
+    }
     if (isEffectiveRemoteNode.value) {
       const rules = Array.isArray(routingConfig.value.rules) ? routingConfig.value.rules : []
       const unknownTags = Array.from(
@@ -278,7 +288,7 @@ export function useRoutingRules({
     }
     saving.value = true
     try {
-      await api.post(`/routing?nodeId=${effectiveNodeId.value}`, routingConfig.value)
+      await saveRouting(routingConfig.value, effectiveNodeId.value)
       toast.success(
         isEffectiveRemoteNode.value ? '远端节点路由分流配置已保存' : '路由分流配置已保存并生效'
       )
@@ -286,8 +296,8 @@ export function useRoutingRules({
       if (isEffectiveRemoteNode.value) {
         void refreshNodesNow()
       }
-    } catch (err: any) {
-      toast.error('保存失败：' + err)
+    } catch (err) {
+      toast.error('保存失败：' + getErrorMessage(err))
     } finally {
       saving.value = false
     }
@@ -301,6 +311,7 @@ export function useRoutingRules({
   return {
     routingConfig,
     dependenciesLoaded,
+    loadError,
     saving,
     availableOutboundTags,
     availableInboundTags,

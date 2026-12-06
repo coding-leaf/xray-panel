@@ -84,15 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-  computed,
-  defineAsyncComponent,
-  onActivated,
-  onDeactivated,
-  onMounted,
-  onUnmounted,
-  ref,
-} from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, RefreshCw } from 'lucide-vue-next'
 import Badge from '../components/ui/Badge.vue'
@@ -102,6 +94,7 @@ import { getNodeSyncStatus, type CreateNodeResult, type NodeItem } from '../api/
 import { useDesktopMedia } from '../composables/useDesktopMedia'
 import { useMasterDashboard } from '../composables/useMasterDashboard'
 import { prefetchRoute } from '../router/prefetch'
+import { createAsyncComponent } from '../utils/asyncComponent'
 
 defineOptions({ name: 'NodesView' })
 import {
@@ -115,9 +108,9 @@ import NodesSummaryCards from './nodes/components/NodesSummaryCards.vue'
 import NodesDesktopTable from './nodes/components/NodesDesktopTable.vue'
 import NodesMobileList from './nodes/components/NodesMobileList.vue'
 
-const NodeFormDrawer = defineAsyncComponent(() => import('./nodes/components/NodeFormDrawer.vue'))
-const NodeTokenModal = defineAsyncComponent(() => import('./nodes/components/NodeTokenModal.vue'))
-const NodeDeleteModal = defineAsyncComponent(() => import('./nodes/components/NodeDeleteModal.vue'))
+const NodeFormDrawer = createAsyncComponent(() => import('./nodes/components/NodeFormDrawer.vue'))
+const NodeTokenModal = createAsyncComponent(() => import('./nodes/components/NodeTokenModal.vue'))
+const NodeDeleteModal = createAsyncComponent(() => import('./nodes/components/NodeDeleteModal.vue'))
 
 const router = useRouter()
 const { isDesktop } = useDesktopMedia()

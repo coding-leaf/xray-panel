@@ -1,3 +1,5 @@
+import { tryJsonParse } from '../../utils/json'
+import { parseJsonObject } from '../../utils/xrayStream'
 import { parseDialerProxy, parseMuxConfig } from './schema'
 import type { OutboundItem } from './types'
 
@@ -47,42 +49,24 @@ export function getUsageDesc(ob: OutboundItem): string {
 
 export function getTargetEndpoint(ob: OutboundItem): string {
   if (ob.protocol === 'wireguard') {
-    try {
-      const s = JSON.parse(ob.settingsJson || '{}')
-      return s.peers?.[0]?.endpoint || 'engage.cloudflareclient.com:2408'
-    } catch {
-      return '-'
-    }
+    const s = parseJsonObject(ob.settingsJson)
+    return s.peers?.[0]?.endpoint || 'engage.cloudflareclient.com:2408'
   }
   if (['freedom', 'blackhole', 'dns'].includes(ob.protocol)) {
     return '内置策略'
   }
-  try {
-    const s = JSON.parse(ob.settingsJson || '{}')
-    if (s.vnext?.[0]) return `${s.vnext[0].address}:${s.vnext[0].port}`
-    if (s.servers?.[0]) return `${s.servers[0].address}:${s.servers[0].port}`
-  } catch {
-    /* ignore */
-  }
+  const s = parseJsonObject(ob.settingsJson)
+  if (s.vnext?.[0]) return `${s.vnext[0].address}:${s.vnext[0].port}`
+  if (s.servers?.[0]) return `${s.servers[0].address}:${s.servers[0].port}`
   return '-'
 }
 
 export function getOutboundStreamInfo(ob: OutboundItem): Record<string, any> {
-  if (!ob.streamSettings) return {}
-  try {
-    return JSON.parse(ob.streamSettings)
-  } catch {
-    return {}
-  }
+  return parseJsonObject(ob.streamSettings)
 }
 
 export function getParsedSettings(ob: OutboundItem): Record<string, any> {
-  if (!ob.settingsJson) return {}
-  try {
-    return JSON.parse(ob.settingsJson)
-  } catch {
-    return {}
-  }
+  return parseJsonObject(ob.settingsJson)
 }
 
 export function formatSettingsSummary(ob: OutboundItem): string {
@@ -94,8 +78,11 @@ export function formatSettingsSummary(ob: OutboundItem): string {
     baseSummary = ds ? `解析策略：${ds}` : '默认系统策略'
   } else if (!ob.settingsJson || ob.settingsJson === '{}') baseSummary = '默认系统策略'
   else {
-    try {
-      const s = JSON.parse(ob.settingsJson)
+    const parsed = tryJsonParse<Record<string, any>>(ob.settingsJson)
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') {
+      baseSummary = ob.settingsJson
+    } else {
+      const s = parsed.value
       if (s.domainStrategy) baseSummary = `解析策略：${s.domainStrategy}`
       else if (s.peers?.length > 0) baseSummary = `WARP Endpoint：${s.peers[0].endpoint}`
       else if (s.response?.type) baseSummary = `拦截类型：${s.response.type}`
@@ -104,8 +91,6 @@ export function formatSettingsSummary(ob: OutboundItem): string {
       else if (s.servers?.length > 0)
         baseSummary = `代理服务器：${s.servers[0].address}:${s.servers[0].port}`
       else baseSummary = JSON.stringify(s)
-    } catch {
-      baseSummary = ob.settingsJson
     }
   }
 
@@ -133,9 +118,6 @@ export function formatSettingsSummary(ob: OutboundItem): string {
 
 export function formatJsonPretty(str?: string): string {
   if (!str) return '{}'
-  try {
-    return JSON.stringify(JSON.parse(str), null, 2)
-  } catch {
-    return str
-  }
+  const parsed = tryJsonParse(str)
+  return parsed.ok ? JSON.stringify(parsed.value, null, 2) : str
 }

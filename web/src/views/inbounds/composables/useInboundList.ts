@@ -1,14 +1,20 @@
 import { ref, shallowRef, computed } from 'vue'
-import api from '../../../api'
-import { toast } from '../../../utils/toast'
-import { confirmDialog } from '../../../utils/confirm'
 import {
+  deleteInbound as deleteInboundApi,
+  getInbounds,
+  getOutbounds,
   getRealityStatus,
-  checkRealityStatus,
+  getUsers,
+  triggerRealityCheck as triggerRealityCheckApi,
+  type NodeItem,
   type RealitySummaryStatus,
-} from '../../../api/reality'
-import type { NodeItem } from '../../../api/nodes'
+} from '../../../api'
+import { getErrorMessage } from '../../../utils/error'
+import { safeJsonParse } from '../../../utils/json'
+import { toast } from '../../../utils/toast'
+import { parseInboundStream, parseJsonObject, splitDelimitedList } from '../../../utils/xrayStream'
 import { useActiveNode } from '../../../composables/useActiveNode'
+import { runConfirmedAction } from '../../../composables/useConfirmedAction'
 import type { InboundItem } from '../types'
 
 export function getRealityBadgeClass(status: 'ok' | 'warning' | 'error') {
@@ -197,47 +203,22 @@ export function getInboundRuntimeState(
 }
 
 export function getNodeFlow(inb: any): string {
-  if (inb?.protocol?.toLowerCase() !== 'vless') {
-    return 'none'
-  }
-  let network = 'tcp'
-  let security = 'none'
-  try {
-    const rawStream = inb?.streamSettingsJson || inb?.streamSettings
-    const stream = typeof rawStream === 'string' ? JSON.parse(rawStream || '{}') : rawStream || {}
-    network = (stream.network || 'tcp').toLowerCase()
-    security = (stream.security || 'none').toLowerCase()
-  } catch {
-    // fallback to defaults
-  }
-  if (network !== 'tcp' || !['tls', 'reality'].includes(security)) {
-    return 'none'
-  }
-  try {
-    const s = JSON.parse(inb.settingsJson || '{}')
-    const flow = typeof s.flow === 'string' ? s.flow.trim() : ''
-    return flow || 'xtls-rprx-vision'
-  } catch {
-    return 'xtls-rprx-vision'
-  }
+  if (inb?.protocol?.toLowerCase() !== 'vless') return 'none'
+  const stream = parseInboundStream(inb)
+  const network = String(stream.network || 'tcp').toLowerCase()
+  const security = String(stream.security || 'none').toLowerCase()
+  if (network !== 'tcp' || !['tls', 'reality'].includes(security)) return 'none'
+  const s = parseJsonObject(inb?.settingsJson)
+  const flow = typeof s.flow === 'string' ? s.flow.trim() : ''
+  return flow || 'xtls-rprx-vision'
 }
 
 export function getStreamNetwork(inb: any): string {
-  try {
-    const s = JSON.parse(inb.streamSettings || '{}')
-    return s.network || 'tcp'
-  } catch {
-    return 'tcp'
-  }
+  return parseInboundStream(inb).network || 'tcp'
 }
 
 export function getSecurityType(inb: any): string {
-  try {
-    const s = JSON.parse(inb.streamSettings || '{}')
-    return s.security || 'none'
-  } catch {
-    return 'none'
-  }
+  return parseInboundStream(inb).security || 'none'
 }
 
 export function isReality(inb: any): boolean {
@@ -245,14 +226,7 @@ export function isReality(inb: any): boolean {
 }
 
 export function hasProxyProtocol(inb: any): boolean {
-  try {
-    const raw = inb?.streamSettingsJson || inb?.streamSettings
-    if (!raw) return false
-    const s = typeof raw === 'string' ? JSON.parse(raw) : raw
-    return s?.sockopt?.acceptProxyProtocol === true
-  } catch {
-    return false
-  }
+  return parseInboundStream(inb).sockopt?.acceptProxyProtocol === true
 }
 
 export function getSniffingConfig(inb: any): {
@@ -263,32 +237,20 @@ export function getSniffingConfig(inb: any): {
   domainsExcluded?: string[]
   ipsExcluded?: string[]
 } | null {
-  try {
-    const raw = inb?.sniffingJson || inb?.sniffing
-    if (!raw) return null
-    const s = typeof raw === 'string' ? JSON.parse(raw) : raw
-    return s && typeof s === 'object' ? s : null
-  } catch {
-    return null
-  }
+  const raw = inb?.sniffingJson || inb?.sniffing
+  if (!raw) return null
+  const s = parseJsonObject(raw)
+  return Object.keys(s).length > 0 ? (s as any) : null
 }
 
 export function getClientCount(inb: any, usersList: any[] = []): number {
-  if (['socks', 'http', 'dokodemo-door'].includes(inb.protocol)) {
-    return 0
-  }
+  if (['socks', 'http', 'dokodemo-door'].includes(inb.protocol)) return 0
   if (Array.isArray(usersList) && usersList.length > 0) {
-    return usersList.filter((u: any) => {
-      const tags = (u.inboundTags || u.inboundTag || '').split(',').map((s: string) => s.trim())
-      return tags.includes(inb.tag)
-    }).length
+    return usersList.filter((u: any) =>
+      splitDelimitedList(u.inboundTags || u.inboundTag).includes(inb.tag)
+    ).length
   }
-  try {
-    const s = JSON.parse(inb.settingsJson || '{}')
-    return s.clients?.length || 0
-  } catch {
-    return 0
-  }
+  return parseJsonObject(inb?.settingsJson).clients?.length || 0
 }
 
 export function getInboundRealityOverallStatus(tag: string, summary: RealitySummaryStatus | null) {
@@ -324,39 +286,28 @@ export function getInboundRealityOverallStatus(tag: string, summary: RealitySumm
 }
 
 export function getInboundRealityField(inb: any, field: string): string {
-  try {
-    const stream = JSON.parse(inb.streamSettingsJson || inb.streamSettings || '{}')
-    if (stream.realitySettings) {
-      if (field === 'serverNames' && Array.isArray(stream.realitySettings.serverNames)) {
-        return stream.realitySettings.serverNames.join(', ')
-      }
-      if (field === 'shortIds' && Array.isArray(stream.realitySettings.shortIds)) {
-        return stream.realitySettings.shortIds.join(', ')
-      }
-      return stream.realitySettings[field] || ''
-    }
-    return ''
-  } catch {
-    return ''
+  const reality = parseInboundStream(inb).realitySettings
+  if (!reality) return ''
+  if ((field === 'serverNames' || field === 'shortIds') && Array.isArray(reality[field])) {
+    return reality[field].join(', ')
   }
+  return reality[field] || ''
 }
 
 export function getAssignedUserEmails(inb: any, usersList: any[] = []): string[] {
   const result: string[] = []
-  try {
-    const s = JSON.parse(inb.settingsJson || '{}')
-    if (Array.isArray(s.clients)) {
-      for (const c of s.clients) {
-        if (c.email) result.push(c.email)
-      }
+  const clients = parseJsonObject(inb?.settingsJson).clients
+  if (Array.isArray(clients)) {
+    for (const c of clients) {
+      if (c.email) result.push(c.email)
     }
-  } catch {
-    /* ignore */
   }
   if (Array.isArray(usersList)) {
     for (const u of usersList) {
-      const tags = (u.inboundTags || u.inboundTag || '').split(',').map((s: string) => s.trim())
-      if (tags.includes(inb.tag) && !result.includes(u.email)) {
+      if (
+        splitDelimitedList(u.inboundTags || u.inboundTag).includes(inb.tag) &&
+        !result.includes(u.email)
+      ) {
         result.push(u.email)
       }
     }
@@ -427,11 +378,7 @@ export function useInboundList() {
 
   const fetchRealityStatus = async () => {
     try {
-      const rawRes: any = await getRealityStatus()
-      realitySummary.value =
-        rawRes?.data && typeof rawRes.data === 'object' && rawRes.data.totalChecked !== undefined
-          ? rawRes.data
-          : rawRes
+      realitySummary.value = await getRealityStatus()
     } catch (err) {
       console.error('Failed to fetch reality status:', err)
     }
@@ -440,11 +387,7 @@ export function useInboundList() {
   const triggerRealityCheck = async () => {
     checkingReality.value = true
     try {
-      const rawRes: any = await checkRealityStatus()
-      const res: RealitySummaryStatus =
-        rawRes?.data && typeof rawRes.data === 'object' && rawRes.data.totalChecked !== undefined
-          ? rawRes.data
-          : rawRes
+      const res = await triggerRealityCheckApi()
       realitySummary.value = res
       const count = res?.totalChecked ?? res?.totalCount ?? (res?.items?.length || 0)
       const errCount = res?.errorCount ?? 0
@@ -456,8 +399,8 @@ export function useInboundList() {
       } else {
         toast.success(`REALITY 检测完成：共巡检 ${count} 个目标，全部合规`)
       }
-    } catch (err: any) {
-      toast.error('检测失败：' + (err?.message || err))
+    } catch (err) {
+      toast.error('检测失败：' + getErrorMessage(err))
     } finally {
       checkingReality.value = false
     }
@@ -476,29 +419,30 @@ export function useInboundList() {
 
   const fetchOutboundsForNode = async (nodeId: number) => {
     try {
-      const obRes: any = await api.get(`/outbounds?nodeId=${nodeId}`).catch(() => [])
+      const obRes = await getOutbounds(nodeId)
       applyOutboundsList(obRes)
-    } catch {
-      // keep existing fallback
+    } catch (err) {
+      console.warn('Failed to fetch outbounds for node:', nodeId, err)
+      toast.warning('加载出站列表失败，已回退默认选项：' + getErrorMessage(err))
     }
   }
 
   const fetchAll = async () => {
     try {
       const defaultOutboundsNodeId = typeof nodeFilter.value === 'number' ? nodeFilter.value : 0
-      const [inbRes, uRes, obRes]: any = await Promise.all([
-        api.get('/inbounds'),
-        api.get('/users'),
-        api.get(`/outbounds?nodeId=${defaultOutboundsNodeId}`).catch(() => []),
+      let outboundsErr: unknown = null
+      const [inbRes, uRes, obRes] = await Promise.all([
+        getInbounds(),
+        getUsers(),
+        getOutbounds(defaultOutboundsNodeId).catch((err) => {
+          outboundsErr = err
+          return []
+        }),
         loadNodes(),
       ])
       inbounds.value = (inbRes || []).map((ib: any) => {
-        let srs: any[] = []
-        try {
-          srs = JSON.parse(ib.subRoutesJson || '[]')
-        } catch {
-          /* ignore */
-        }
+        const parsed = safeJsonParse<unknown>(ib.subRoutesJson, [])
+        const srs = Array.isArray(parsed) ? parsed : []
         return {
           ...ib,
           subRoutes: srs.map((r: any) => ({
@@ -510,30 +454,28 @@ export function useInboundList() {
       })
       usersList.value = uRes || []
       applyOutboundsList(obRes)
+      if (outboundsErr) {
+        console.warn('Failed to fetch outbounds dependency:', outboundsErr)
+        toast.warning('加载出站列表失败，已回退默认选项：' + getErrorMessage(outboundsErr))
+      }
       fetchRealityStatus()
     } catch (err) {
       console.error(err)
+      toast.error('加载入站列表失败：' + getErrorMessage(err))
     }
   }
 
-  const deleteInbound = async (id: number): Promise<boolean> => {
-    const confirmed = await confirmDialog({
+  const deleteInbound = (id: number): Promise<boolean> =>
+    runConfirmedAction({
       title: '删除入站节点',
       message: '确定删除该入站节点吗？',
       confirmText: '确认删除',
       variant: 'destructive',
+      action: () => deleteInboundApi(id),
+      successMessage: '入站节点已删除',
+      errorPrefix: '删除失败',
+      onSuccess: fetchAll,
     })
-    if (!confirmed) return false
-    try {
-      await api.delete(`/inbounds/${id}`)
-      toast.success('入站节点已删除')
-      await fetchAll()
-      return true
-    } catch (err: any) {
-      toast.error('删除失败：' + err)
-      return false
-    }
-  }
 
   return {
     inbounds,

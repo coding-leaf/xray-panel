@@ -1,27 +1,6 @@
-export interface UserItem {
-  id: number
-  email: string
-  uuid?: string
-  subToken?: string
-  inboundTags?: string
-  inboundTag?: string
-  flow?: string
-  remark?: string
-  totalBytes: number
-  upBytes: number
-  downBytes: number
-  expireTime: number
-  resetDay: number
-  ipLimit: number
-  enabled: boolean
-  isOnline?: boolean
-  upSpeed?: number
-  downSpeed?: number
-  onlineIpCount?: number
-  onlineIps?: string[]
-  suspendedUntil?: number
-  [key: string]: any
-}
+import type { TrafficRecord, UserItem, UserShareData, UserShareNode } from '../../api/types'
+
+export type { TrafficRecord, UserItem, UserShareData, UserShareNode }
 
 export interface UserFormData {
   id?: number
@@ -38,33 +17,6 @@ export interface UserFormData {
   resetDay: number
   ipLimit: number
   enabled: boolean
-}
-
-export interface TrafficRecord {
-  id: number
-  userId: number
-  date: string
-  upBytes: number
-  downBytes: number
-}
-
-export interface UserShareNode {
-  tag: string
-  protocol?: string
-  remark?: string
-  shareLink?: string
-  singleSub?: string
-  url?: string
-}
-
-export interface UserShareData {
-  userId?: number
-  email?: string
-  subToken?: string
-  allSubUrl?: string
-  nodes?: UserShareNode[]
-  links?: (string | { tag: string; url?: string; shareLink?: string })[]
-  user?: UserItem
 }
 
 export function sanitizeUserPayload(

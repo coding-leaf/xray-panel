@@ -15,6 +15,7 @@ import (
 
 	"panel/internal/agent"
 	"panel/internal/pkg/logger"
+	"panel/internal/pkg/safego"
 	"panel/internal/xrayrpc"
 )
 
@@ -90,6 +91,10 @@ func parseAgentFlags(args []string, stdout, stderr io.Writer) (agentConfig, bool
 }
 
 func main() {
+	defer safego.Recover("xray-agent", func(_ any, _ []byte) {
+		os.Exit(1)
+	})
+
 	cfg, showVersion, err := parseAgentFlags(os.Args[1:], os.Stdout, os.Stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {

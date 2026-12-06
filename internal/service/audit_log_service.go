@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"panel/internal/domain"
@@ -51,7 +52,13 @@ func (s *AuditLogService) RecordFromGin(c *gin.Context, action, target, details,
 	}
 
 	// 契合 SQLite SetMaxOpenConns(1) 单连接拓扑：同请求同步安全写入（<0.2ms）
-	_ = s.repo.Create(c.Request.Context(), log)
+	if err := s.repo.Create(c.Request.Context(), log); err != nil {
+		slog.Warn("Failed to record audit log",
+			slog.String("action", action),
+			slog.String("target", target),
+			slog.String("error", err.Error()),
+		)
+	}
 }
 
 func (s *AuditLogService) Record(ctx context.Context, operator, ip, action, target, details, status string) error {

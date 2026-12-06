@@ -1,9 +1,7 @@
 package http
 
 import (
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -54,14 +52,13 @@ func (h *InboundHandler) List(c *gin.Context) {
 }
 
 func (h *InboundHandler) Create(c *gin.Context) {
-	var in domain.Inbound
-	if err := c.ShouldBindJSON(&in); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	in, ok := bindJSON[domain.Inbound](c)
+	if !ok {
 		return
 	}
 
 	if err := h.configSvc.CreateInbound(c.Request.Context(), &in); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		writeDomainError(c, err, "failed to create inbound")
 		return
 	}
 
@@ -71,34 +68,26 @@ func (h *InboundHandler) Create(c *gin.Context) {
 }
 
 func (h *InboundHandler) Update(c *gin.Context) {
-	var in domain.Inbound
-	if err := c.ShouldBindJSON(&in); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	in, ok := bindJSON[domain.Inbound](c)
+	if !ok {
 		return
 	}
 
-	idStr := c.Param("id")
-	if idStr != "" {
-		if id, err := strconv.Atoi(idStr); err == nil && id > 0 {
-			in.ID = uint(id)
+	if strings.TrimSpace(c.Param("id")) != "" {
+		id, ok := parsePositiveUintID(c, "id", "inbound id")
+		if !ok {
+			return
 		}
+		in.ID = id
 	}
 
 	if in.ID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "inbound id is required"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "inbound id is required")
 		return
 	}
 
 	if err := h.configSvc.UpdateInbound(c.Request.Context(), &in); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to update inbound", err)
+		writeDomainError(c, err, "failed to update inbound")
 		return
 	}
 
@@ -108,23 +97,17 @@ func (h *InboundHandler) Update(c *gin.Context) {
 }
 
 func (h *InboundHandler) Delete(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.Atoi(idStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid inbound id"})
+	id, ok := parsePositiveUintID(c, "id", "inbound id")
+	if !ok {
 		return
 	}
 
-	if err := h.configSvc.DeleteInbound(c.Request.Context(), uint(id)); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "inbound not found"})
-			return
-		}
-		writeInternalError(c, "failed to delete inbound", err)
+	if err := h.configSvc.DeleteInbound(c.Request.Context(), id); err != nil {
+		writeDomainError(c, err, "failed to delete inbound")
 		return
 	}
 
-	h.auditSvc.RecordFromGin(c, domain.ActionInboundDelete, idStr, fmt.Sprintf("删除入站节点 ID: %d", id), "SUCCESS")
+	h.auditSvc.RecordFromGin(c, domain.ActionInboundDelete, strconv.FormatUint(uint64(id), 10), fmt.Sprintf("删除入站节点 ID: %d", id), "SUCCESS")
 
 	c.JSON(http.StatusOK, gin.H{"message": "inbound deleted"})
 }
@@ -141,50 +124,30 @@ func (h *InboundHandler) GenerateRealityKey(c *gin.Context) {
 // GetRealityStatus retrieves the latest aggregated Reality disguise domain status.
 func (h *InboundHandler) GetRealityStatus(c *gin.Context) {
 	if h.realityMonitorSvc == nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code": 0,
-			"msg":  "success",
-			"data": domain.RealitySummaryStatus{
-				Items: []domain.RealityCheckItem{},
-			},
+		c.JSON(http.StatusOK, domain.RealitySummaryStatus{
+			Items: []domain.RealityCheckItem{},
 		})
 		return
 	}
 
 	summary := h.realityMonitorSvc.GetStatus()
-	c.JSON(http.StatusOK, gin.H{
-		"code": 0,
-		"msg":  "success",
-		"data": summary,
-	})
+	c.JSON(http.StatusOK, summary)
 }
 
 // TriggerRealityCheck immediately triggers an active probe check for all Reality inbounds.
 func (h *InboundHandler) TriggerRealityCheck(c *gin.Context) {
 	if h.realityMonitorSvc == nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code": 0,
-			"msg":  "reality check completed",
-			"data": domain.RealitySummaryStatus{
-				Items: []domain.RealityCheckItem{},
-			},
+		c.JSON(http.StatusOK, domain.RealitySummaryStatus{
+			Items: []domain.RealityCheckItem{},
 		})
 		return
 	}
 
 	summary, err := h.realityMonitorSvc.CheckAll(c.Request.Context())
 	if err != nil {
-		slog.ErrorContext(c.Request.Context(), "reality check failed", slog.Any("error", err))
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":  -1,
-			"error": "reality check failed",
-		})
+		writeInternalError(c, "reality check failed", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code": 0,
-		"msg":  "reality check completed",
-		"data": summary,
-	})
+	c.JSON(http.StatusOK, summary)
 }

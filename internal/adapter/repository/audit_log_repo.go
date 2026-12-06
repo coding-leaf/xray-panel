@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 
 	"panel/internal/domain"
@@ -10,28 +11,18 @@ import (
 )
 
 type GormAuditLogRepository struct {
-	db           *gorm.DB
-	readDB       *gorm.DB
+	readWriteDB
 	writeCounter atomic.Int64
 }
 
 func NewGormAuditLogRepository(db *gorm.DB) *GormAuditLogRepository {
-	return &GormAuditLogRepository{db: db, readDB: db}
+	return &GormAuditLogRepository{readWriteDB: newReadWriteDB(db)}
 }
 
 // WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
 func (r *GormAuditLogRepository) WithReadDB(readDB *gorm.DB) *GormAuditLogRepository {
-	if readDB != nil {
-		r.readDB = readDB
-	}
+	r.setReadDB(readDB)
 	return r
-}
-
-func (r *GormAuditLogRepository) reader() *gorm.DB {
-	if r.readDB != nil {
-		return r.readDB
-	}
-	return r.db
 }
 
 func (r *GormAuditLogRepository) Create(ctx context.Context, log *domain.AuditLog) error {
@@ -41,7 +32,9 @@ func (r *GormAuditLogRepository) Create(ctx context.Context, log *domain.AuditLo
 
 	// 内存原子计数器：每累积 100 次写入轻量触发一次修剪，杜绝每次写都 COUNT/DELETE 造成的 I/O 放大
 	if r.writeCounter.Add(1)%100 == 0 {
-		_ = r.Prune(ctx, 3000)
+		if err := r.Prune(ctx, 3000); err != nil {
+			slog.Warn("Failed to prune old audit logs", slog.String("error", err.Error()))
+		}
 	}
 
 	return nil

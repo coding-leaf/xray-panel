@@ -142,17 +142,18 @@
         <label class="block text-muted-foreground font-medium mb-1">
           Xray 运行日志等级 (LogLevel)
         </label>
-        <select
-          :value="settings.xray_log_level"
-          @change="$emit('patch', 'xray_log_level', ($event.target as HTMLSelectElement).value)"
-          class="w-full bg-neutral-950 border border-border rounded-md px-2.5 py-1.5 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring cursor-pointer"
+        <Select
+          :model-value="settings.xray_log_level"
+          size="sm"
+          class="font-mono cursor-pointer"
+          @update:model-value="$emit('patch', 'xray_log_level', String($event))"
         >
           <option value="warning">warning (警告 - 默认推荐)</option>
           <option value="info">info (信息 - 包含连接生命周期)</option>
           <option value="debug">debug (调试 - 详细排错)</option>
           <option value="error">error (仅严重错误)</option>
           <option value="none">none (静音 - 关闭日志输出)</option>
-        </select>
+        </Select>
         <p class="text-[10px] text-muted-foreground mt-1">
           控制 Xray 核心运行与错误日志详细程度，修改后平滑重载生效
         </p>
@@ -171,6 +172,7 @@
 
 <script setup lang="ts">
 import { AlertTriangle, Cpu } from 'lucide-vue-next'
+import Select from '../../../components/ui/Select.vue'
 import MasterGeoDataCard from './MasterGeoDataCard.vue'
 
 defineProps<{

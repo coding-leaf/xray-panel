@@ -108,9 +108,10 @@
               label="流控策略模式 (Flow)"
               hint="用户显式设置优先于节点默认（仅 VLESS + TCP + TLS/REALITY 生效）"
             >
-              <select
-                v-model="form.flow"
-                class="w-full bg-neutral-950 border border-border rounded-md px-3 h-9 text-xs text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
+              <Select
+                :model-value="form.flow"
+                class="font-mono"
+                @update:model-value="form.flow = String($event)"
               >
                 <option value="">跟随节点默认策略 (推荐)</option>
                 <option value="xtls-rprx-vision">xtls-rprx-vision (强制开启 Vision)</option>
@@ -118,7 +119,7 @@
                   xtls-rprx-vision-udp443 (强制开启 Vision UDP443)
                 </option>
                 <option value="none">none (显式禁用流控)</option>
-              </select>
+              </Select>
             </FormField>
           </div>
 
@@ -403,9 +404,9 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { Wand2 } from 'lucide-vue-next'
-import api from '../../../api'
-import type { NodeItem } from '../../../api/nodes'
+import { createUser, updateUser, type NodeItem } from '../../../api'
 import { useActiveNode } from '../../../composables/useActiveNode'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { formatDate } from '../../../utils/format'
 import { generateSecureUuid, generateSubToken as createSecureSubToken } from '../../../utils/crypto'
@@ -416,6 +417,7 @@ import Drawer from '../../../components/ui/Drawer.vue'
 import Button from '../../../components/ui/Button.vue'
 import FormField from '../../../components/ui/FormField.vue'
 import SectionCard from '../../../components/ui/SectionCard.vue'
+import Select from '../../../components/ui/Select.vue'
 
 interface Props {
   modelValue: boolean
@@ -658,17 +660,17 @@ const saveUser = async () => {
     const payload = sanitizeUserPayload(form.value, props.isEditing, props.initialData || undefined)
 
     if (props.isEditing && form.value.id) {
-      await api.put(`/users/${form.value.id}`, payload)
+      await updateUser(form.value.id, payload)
       toast.success('用户信息与授权节点已更新')
     } else {
-      await api.post('/users', payload)
+      await createUser(payload)
       toast.success('用户已创建并同步至核心节点')
     }
 
     emit('update:modelValue', false)
     emit('saved')
-  } catch (err: any) {
-    toast.error('保存失败：' + (err.message || err))
+  } catch (err) {
+    toast.error('保存失败：' + getErrorMessage(err))
   } finally {
     saving.value = false
   }

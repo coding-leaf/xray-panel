@@ -29,7 +29,7 @@ func (h *OutboundHandler) List(c *gin.Context) {
 	}
 	outbounds, err := h.configSvc.ListOutboundsByNode(c.Request.Context(), nodeID)
 	if err != nil {
-		writePerNodeConfigError(c, err)
+		writeDomainError(c, err, "failed to list outbounds")
 		return
 	}
 	c.JSON(http.StatusOK, outbounds)
@@ -40,18 +40,17 @@ func (h *OutboundHandler) Save(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var ob domain.Outbound
-	if err := c.ShouldBindJSON(&ob); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	ob, ok := bindJSON[domain.Outbound](c)
+	if !ok {
 		return
 	}
 	if ob.Tag == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "tag is required"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "tag is required")
 		return
 	}
 
 	if err := h.configSvc.SaveOutboundByNode(c.Request.Context(), nodeID, ob); err != nil {
-		writePerNodeConfigError(c, err)
+		writeDomainError(c, err, "failed to save outbound")
 		return
 	}
 
@@ -67,12 +66,12 @@ func (h *OutboundHandler) Delete(c *gin.Context) {
 	}
 	tag := c.Param("tag")
 	if tag == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "tag is required"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "tag is required")
 		return
 	}
 
 	if err := h.configSvc.DeleteOutboundByNode(c.Request.Context(), nodeID, tag); err != nil {
-		writePerNodeConfigError(c, err)
+		writeDomainError(c, err, "failed to delete outbound")
 		return
 	}
 

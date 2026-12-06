@@ -82,25 +82,18 @@
         </div>
 
         <!-- Node Filter Dropdown -->
-        <select
+        <Select
           v-if="!isNodeLocked"
-          v-model="nodeFilter"
-          @change="onNodeFilterChange"
+          :model-value="nodeFilter"
+          :options="nodeFilterOptions"
+          size="sm"
           aria-label="按归属节点筛选"
-          class="h-8 bg-neutral-950 border border-border text-foreground text-xs rounded-md px-2.5 font-mono focus:outline-none focus:ring-1 focus:ring-ring shrink-0"
-        >
-          <option value="all">全部节点 ({{ inbounds.length }})</option>
-          <option :value="0">本机 Master ({{ inboundCountByNode[0] || 0 }})</option>
-          <option v-for="n in nodesList" :key="n.id" :value="n.id">
-            {{ n.name }} ({{ inboundCountByNode[n.id] || 0 }})
-          </option>
-        </select>
+          class="w-auto font-mono shrink-0"
+          @update:model-value="onNodeFilterSelect"
+        />
 
         <!-- Protocol Filter -->
-        <select
-          v-model="protocolFilter"
-          class="h-8 bg-neutral-950 border border-border text-foreground text-xs rounded-md px-2.5 font-mono focus:outline-none focus:ring-1 focus:ring-ring shrink-0"
-        >
+        <Select v-model="protocolFilter" size="sm" class="w-auto font-mono shrink-0">
           <option value="all">全部协议</option>
           <option value="vless">VLESS</option>
           <option value="vmess">VMess</option>
@@ -109,7 +102,7 @@
           <option value="socks">Socks</option>
           <option value="http">HTTP</option>
           <option value="dokodemo-door">dokodemo-door</option>
-        </select>
+        </Select>
       </div>
 
       <!-- Reality Alert Summary Banner if any warning/error -->
@@ -165,28 +158,23 @@
 </template>
 
 <script setup lang="ts">
-import {
-  ref,
-  computed,
-  onMounted,
-  onActivated,
-  onDeactivated,
-  watch,
-  defineAsyncComponent,
-} from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 
 defineOptions({ name: 'InboundsView' })
 import { useRoute, useRouter } from 'vue-router'
 import { Plus, AlertTriangle, ShieldCheck, Search } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
+import Select from '../components/ui/Select.vue'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
+import { createAsyncComponent } from '../utils/asyncComponent'
 import { toast } from '../utils/toast'
 import InboundTable from './inbounds/components/InboundTable.vue'
 import InboundDetailDrawer from './inbounds/components/InboundDetailDrawer.vue'
 import { useInboundList } from './inbounds/composables/useInboundList'
 import type { InboundItem } from './inbounds/types'
 
-const InboundFormDrawer = defineAsyncComponent(
+const InboundFormDrawer = createAsyncComponent(
   () => import('./inbounds/components/InboundFormDrawer.vue')
 )
 
@@ -265,7 +253,17 @@ const syncNodeFilterToRoute = () => {
   router.replace({ query: nextQuery })
 }
 
-const onNodeFilterChange = () => {
+const nodeFilterOptions = computed(() => [
+  { label: `全部节点 (${inbounds.value.length})`, value: 'all' as const },
+  { label: `本机 Master (${inboundCountByNode.value[0] || 0})`, value: 0 },
+  ...nodesList.value.map((n) => ({
+    label: `${n.name} (${inboundCountByNode.value[n.id] || 0})`,
+    value: n.id,
+  })),
+])
+
+const onNodeFilterSelect = (val: string | number) => {
+  nodeFilter.value = val === 'all' ? 'all' : Number(val)
   syncNodeFilterToRoute()
 }
 
@@ -346,22 +344,14 @@ const checkRouteQuery = () => {
   }
 }
 
-let isDeactivated = false
-
 onMounted(async () => {
   await fetchAll()
   checkRouteQuery()
 })
 
-onActivated(async () => {
-  if (!isDeactivated) return
-  isDeactivated = false
+useKeepAliveRefresh(async () => {
   await fetchAll()
   checkRouteQuery()
-})
-
-onDeactivated(() => {
-  isDeactivated = true
 })
 
 watch(

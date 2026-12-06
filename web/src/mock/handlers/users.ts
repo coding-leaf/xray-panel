@@ -1,5 +1,16 @@
-import { delay, saveMockState } from '../state/storage'
+import { safeJsonParse } from '../../utils/json'
+import {
+  delay,
+  getQueryParams,
+  matchRouteId,
+  mockInvalidInput,
+  mockNotFound,
+  nextMockId,
+  saveAndDelay,
+} from '../state/storage'
 import type { MockRequestContext } from '../state/types'
+
+const MOCK_REALITY_PBK = 'FMdWD0uS9lrXUAoMmTP5e2LLD-mk8vO8JTZmAE9vdww'
 
 function safeBtoa(str: string): string {
   try {
@@ -13,14 +24,27 @@ function safeBtoa(str: string): string {
   }
 }
 
+function randomToken(): string {
+  return Math.random().toString(36).substring(2, 18) + Math.random().toString(36).substring(2, 18)
+}
+
 function applyRouteIdToUuid(uuid: string, routeId: number): string {
   if (!routeId || routeId <= 0) return uuid
   const parts = uuid.split('-')
-  if (parts.length === 5) {
-    parts[2] = routeId.toString(16).padStart(4, '0')
-    return parts.join('-')
+  if (parts.length !== 5) return uuid
+  parts[2] = routeId.toString(16).padStart(4, '0')
+  return parts.join('-')
+}
+
+function normalizeUserOnline(u: any) {
+  const onlineIps = Array.isArray(u.onlineIps) ? [...u.onlineIps] : []
+  const onlineIpCount = typeof u.onlineIpCount === 'number' ? u.onlineIpCount : onlineIps.length
+  return {
+    ...u,
+    onlineIps,
+    onlineIpCount,
+    suspendedUntil: Number(u.suspendedUntil) || 0,
   }
-  return uuid
 }
 
 function buildShareLinks(state: MockRequestContext['state'], user: any): string[] {
@@ -53,45 +77,29 @@ function buildShareLinks(state: MockRequestContext['state'], user: any): string[
     const port = inb.externalPort || inb.port || 443
 
     if (proto === 'vless') {
-      let network = 'tcp'
-      let security = 'none'
-      try {
-        const stream = JSON.parse(inb.streamSettings || '{}')
-        if (stream.network) network = stream.network.toLowerCase()
-        if (stream.security) security = stream.security.toLowerCase()
-      } catch {
-        /* ignore */
-      }
+      const stream = safeJsonParse<Record<string, any>>(inb.streamSettings, {})
+      const network = String(stream.network || 'tcp').toLowerCase()
+      const security = String(stream.security || 'none').toLowerCase()
       const isTcpVision =
         (network === 'tcp' || network === '') && (security === 'reality' || security === 'tls')
       const flowParam = isTcpVision ? `&flow=${user?.flow || 'xtls-rprx-vision'}` : ''
-
-      let subRoutes: any[] = []
-      try {
-        subRoutes = JSON.parse(inb.subRoutesJson || '[]')
-      } catch {
-        /* ignore */
-      }
+      const subRoutes = safeJsonParse<any[]>(inb.subRoutesJson, [])
 
       if (subRoutes.length > 0) {
-        const enabledSubRoutes = subRoutes.filter((sr: any) => {
-          if (!sr.enabled || !(sr.routeId > 0)) return false
-          if (sr.allowedUsers && Array.isArray(sr.allowedUsers) && sr.allowedUsers.length > 0) {
-            return user?.email ? sr.allowedUsers.includes(user.email) : false
+        for (const sr of subRoutes) {
+          if (!sr.enabled || !(sr.routeId > 0)) continue
+          if (Array.isArray(sr.allowedUsers) && sr.allowedUsers.length > 0) {
+            if (!user?.email || !sr.allowedUsers.includes(user.email)) continue
           }
-          return true
-        })
-        for (const sr of enabledSubRoutes) {
           const routeUuid = applyRouteIdToUuid(user?.uuid || 'uuid', sr.routeId)
           const remark = sr.name || sr.remark || inb.remark || `${inb.tag}-${sr.routeId}`
           links.push(
-            `vless://${routeUuid}@${extHost}:${port}?security=reality&sni=www.example.com&fp=chrome&pbk=FMdWD0uS9lrXUAoMmTP5e2LLD-mk8vO8JTZmAE9vdww&sid=0123456789abcdef&type=${network}${flowParam}#${encodeURIComponent(remark)}`
+            `vless://${routeUuid}@${extHost}:${port}?security=reality&sni=www.example.com&fp=chrome&pbk=${MOCK_REALITY_PBK}&sid=0123456789abcdef&type=${network}${flowParam}#${encodeURIComponent(remark)}`
           )
         }
       } else {
-        const displayName = inb.remark || inb.tag
         links.push(
-          `vless://${user?.uuid || 'uuid'}@${extHost}:${port}?security=reality&sni=www.example.com&fp=chrome&pbk=FMdWD0uS9lrXUAoMmTP5e2LLD-mk8vO8JTZmAE9vdww&sid=0123456789abcdef&type=${network}${flowParam}#${encodeURIComponent(displayName)}`
+          `vless://${user?.uuid || 'uuid'}@${extHost}:${port}?security=reality&sni=www.example.com&fp=chrome&pbk=${MOCK_REALITY_PBK}&sid=0123456789abcdef&type=${network}${flowParam}#${encodeURIComponent(inb.remark || inb.tag)}`
         )
       }
     } else if (proto === 'vmess') {
@@ -111,7 +119,7 @@ function buildShareLinks(state: MockRequestContext['state'], user: any): string[
       links.push(`vmess://${safeBtoa(JSON.stringify(vmessObj))}`)
     } else if (proto === 'trojan') {
       links.push(
-        `trojan://${user?.uuid || 'password'}@${extHost}:${port}?security=reality&sni=gateway.icloud.com&fp=chrome&pbk=FMdWD0uS9lrXUAoMmTP5e2LLD-mk8vO8JTZmAE9vdww&sid=0123456789abcdef&type=tcp#${encodeURIComponent(inb.remark || inb.tag)}`
+        `trojan://${user?.uuid || 'password'}@${extHost}:${port}?security=reality&sni=gateway.icloud.com&fp=chrome&pbk=${MOCK_REALITY_PBK}&sid=0123456789abcdef&type=tcp#${encodeURIComponent(inb.remark || inb.tag)}`
       )
     } else if (proto === 'shadowsocks' || proto === 'ss') {
       const ssAuth = safeBtoa(`2022-blake3-aes-128-gcm:${user?.uuid || 'password'}`)
@@ -121,7 +129,7 @@ function buildShareLinks(state: MockRequestContext['state'], user: any): string[
 
   if (!links.length) {
     links.push(
-      `vless://${user?.uuid || 'uuid'}@demo.example.com:443?security=reality&sni=www.example.com&fp=chrome&pbk=FMdWD0uS9lrXUAoMmTP5e2LLD-mk8vO8JTZmAE9vdww&sid=0123456789abcdef&type=tcp&flow=xtls-rprx-vision#🇯🇵+日本东京原生+(直连出口)`
+      `vless://${user?.uuid || 'uuid'}@demo.example.com:443?security=reality&sni=www.example.com&fp=chrome&pbk=${MOCK_REALITY_PBK}&sid=0123456789abcdef&type=tcp&flow=xtls-rprx-vision#🇯🇵+日本东京原生+(直连出口)`
     )
   }
   return links
@@ -137,15 +145,11 @@ export function handleUsersMock({
   if (cleanUrl.endsWith('/users/speeds') && method === 'GET') {
     const now = Date.now()
     const speeds: Record<string, any> = {}
-    for (const u of state.users) {
-      const suspendedUntil = Number(u.suspendedUntil) || 0
-      const suspended = suspendedUntil > now
-      const onlineIps = !suspended && Array.isArray(u.onlineIps) ? [...u.onlineIps] : []
-      const onlineIpCount = !suspended
-        ? typeof u.onlineIpCount === 'number'
-          ? u.onlineIpCount
-          : onlineIps.length
-        : 0
+    for (const rawUser of state.users) {
+      const u = normalizeUserOnline(rawUser)
+      const suspended = u.suspendedUntil > now
+      const onlineIps = suspended ? [] : u.onlineIps
+      const onlineIpCount = suspended ? 0 : u.onlineIpCount
       const isOnline = !suspended && Boolean(u.isOnline || onlineIpCount > 0)
       speeds[u.email] = {
         email: u.email,
@@ -155,49 +159,34 @@ export function handleUsersMock({
         isOnline,
         onlineIpCount,
         onlineIps,
-        suspendedUntil: suspended ? suspendedUntil : 0,
+        suspendedUntil: suspended ? u.suspendedUntil : 0,
       }
     }
     return delay(speeds, 40)
   }
 
   if (cleanUrl.endsWith('/users') && method === 'GET') {
-    const normalized = state.users.map((u) => {
-      const onlineIps = Array.isArray(u.onlineIps) ? u.onlineIps : []
-      return {
-        ...u,
-        onlineIpCount: typeof u.onlineIpCount === 'number' ? u.onlineIpCount : onlineIps.length,
-        onlineIps,
-        suspendedUntil: Number(u.suspendedUntil) || 0,
-      }
-    })
-    return delay(normalized)
+    return delay(state.users.map(normalizeUserOnline))
   }
 
   if (cleanUrl.endsWith('/users') && method === 'POST') {
-    const newId = state.users.reduce((max, u) => Math.max(max, u.id || 0), 0) + 1
-    const subToken =
-      data.subToken ||
-      Math.random().toString(36).substring(2, 18) + Math.random().toString(36).substring(2, 18)
-    const uuid =
-      data.uuid || '7117295b-4362-4260-a133-' + Math.random().toString(16).substring(2, 14)
-    let expireTime = 0
-    if (data.expireTime !== undefined) {
-      expireTime = data.expireTime
-    } else if (data.expireDays > 0) {
-      expireTime = Date.now() + data.expireDays * 86400000
-    }
+    const expireTime =
+      data.expireTime !== undefined
+        ? data.expireTime
+        : data.expireDays > 0
+          ? Date.now() + data.expireDays * 86400000
+          : 0
     const user = {
-      id: newId,
+      id: nextMockId(state.users),
       email: data.email,
-      uuid,
+      uuid: data.uuid || '7117295b-4362-4260-a133-' + Math.random().toString(16).substring(2, 14),
       remark: data.remark || '',
       inboundTag: Array.isArray(data.inboundTags) ? data.inboundTags[0] : data.inboundTag,
       inboundTags: Array.isArray(data.inboundTags)
         ? data.inboundTags.join(',')
         : data.inboundTags || data.inboundTag,
       flow: data.flow || '',
-      subToken,
+      subToken: data.subToken || randomToken(),
       upBytes: 1024 * 1024 * Math.floor(Math.random() * 50),
       downBytes: 1024 * 1024 * Math.floor(Math.random() * 200),
       totalBytes: data.totalBytes || 0,
@@ -214,32 +203,28 @@ export function handleUsersMock({
       createdAt: new Date().toISOString(),
     }
     state.users.push(user)
-    saveMockState(state)
-    return delay(user)
+    return saveAndDelay(state, user)
   }
 
   if (cleanUrl.endsWith('/users/batch-renew') && method === 'POST') {
     const { ids = [], days = 30 } = data || {}
     for (const u of state.users) {
       if (ids.includes(u.id)) {
-        const currentExpire = u.expireTime > Date.now() ? u.expireTime : Date.now()
-        u.expireTime = currentExpire + days * 86400000
+        u.expireTime = Math.max(u.expireTime || 0, Date.now()) + days * 86400000
       }
     }
-    saveMockState(state)
-    return delay({ success: true, count: ids.length })
+    return saveAndDelay(state, { message: 'users renewed', count: ids.length })
   }
 
   if (cleanUrl.endsWith('/users/batch-reset-traffic') && method === 'POST') {
-    const { ids = [] } = data || {}
+    const ids: number[] = Array.isArray(data?.ids) ? data.ids : []
     for (const u of state.users) {
       if (ids.includes(u.id)) {
         u.upBytes = 0
         u.downBytes = 0
       }
     }
-    saveMockState(state)
-    return delay({ success: true, count: ids.length })
+    return saveAndDelay(state, { message: 'traffic reset', count: ids.length })
   }
 
   if (cleanUrl.endsWith('/users/batch-status') && method === 'POST') {
@@ -250,149 +235,131 @@ export function handleUsersMock({
         if (enabled) u.suspendedUntil = 0
       }
     }
-    saveMockState(state)
-    return delay({ success: true, count: ids.length })
+    return saveAndDelay(state, { message: 'users updated', count: ids.length })
   }
 
-  const unsuspendMatch = cleanUrl.match(/\/users\/(\d+)\/unsuspend$/)
-  if (unsuspendMatch && method === 'POST') {
-    const id = parseInt(unsuspendMatch[1], 10)
-    const user = state.users.find((u) => u.id === id)
-    if (!user) {
-      return Promise.reject('用户不存在')
-    }
+  if (cleanUrl.endsWith('/users/batch-delete') && method === 'POST') {
+    const ids: number[] = Array.isArray(data?.ids) ? data.ids : []
+    state.users = state.users.filter((u) => !ids.includes(u.id))
+    return saveAndDelay(state, { message: 'users deleted', count: ids.length })
+  }
+
+  const unsuspendId = matchRouteId(cleanUrl, /\/users\/(\d+)\/unsuspend$/)
+  if (unsuspendId !== null && method === 'POST') {
+    const user = state.users.find((u) => u.id === unsuspendId)
+    if (!user) mockNotFound('用户不存在')
     user.suspendedUntil = 0
-    saveMockState(state)
-    return delay({
+    return saveAndDelay(state, {
       message: '已解除用户限流冷却',
-      user: {
-        ...user,
-        onlineIps: Array.isArray(user.onlineIps) ? user.onlineIps : [],
-        onlineIpCount:
-          typeof user.onlineIpCount === 'number'
-            ? user.onlineIpCount
-            : Array.isArray(user.onlineIps)
-              ? user.onlineIps.length
-              : 0,
-        suspendedUntil: 0,
-      },
+      user: { ...normalizeUserOnline(user), suspendedUntil: 0 },
     })
   }
 
-  const userIdMatch = cleanUrl.match(/\/users\/(\d+)$/)
-  if (userIdMatch) {
-    const id = parseInt(userIdMatch[1], 10)
+  const userId = matchRouteId(cleanUrl, /\/users\/(\d+)$/)
+  if (userId !== null) {
     if (method === 'PUT') {
-      const idx = state.users.findIndex((u) => u.id === id)
-      if (idx !== -1) {
-        const current = state.users[idx]
-        state.users[idx] = {
-          ...current,
-          ...data,
-          email: data.email || current.email,
-          uuid: data.uuid || current.uuid,
-          subToken: data.subToken || current.subToken,
-          remark: data.remark !== undefined ? data.remark : current.remark || '',
-          expireTime: data.expireTime !== undefined ? data.expireTime : current.expireTime,
-          upBytes: current.upBytes,
-          downBytes: current.downBytes,
-          suspendedUntil: data.enabled === true ? 0 : current.suspendedUntil || 0,
-          createdAt: current.createdAt,
-        }
-        saveMockState(state)
-        return delay(state.users[idx])
+      const idx = state.users.findIndex((u) => u.id === userId)
+      if (idx === -1) mockNotFound('用户不存在')
+      const current = state.users[idx]
+      state.users[idx] = {
+        ...current,
+        ...data,
+        email: data.email || current.email,
+        uuid: data.uuid || current.uuid,
+        subToken: data.subToken || current.subToken,
+        remark: data.remark !== undefined ? data.remark : current.remark || '',
+        expireTime: data.expireTime !== undefined ? data.expireTime : current.expireTime,
+        upBytes: current.upBytes,
+        downBytes: current.downBytes,
+        suspendedUntil: data.enabled === true ? 0 : current.suspendedUntil || 0,
+        createdAt: current.createdAt,
       }
+      return saveAndDelay(state, state.users[idx])
     }
     if (method === 'DELETE') {
-      state.users = state.users.filter((u) => u.id !== id)
-      saveMockState(state)
-      return delay({ success: true })
+      state.users = state.users.filter((u) => u.id !== userId)
+      return saveAndDelay(state, { message: 'user deleted' })
     }
   }
 
-  const trafficHistoryMatch = cleanUrl.match(/\/users\/(\d+)\/traffic-history$/)
-  if (trafficHistoryMatch) {
-    const days = parseInt(new URL(url, 'http://localhost').searchParams.get('days') || '14', 10)
-    const history: any[] = []
-    const today = new Date()
-    for (let i = 0; i < days; i++) {
-      const d = new Date(today.getTime() - i * 86400000)
-      const baseDown = Math.floor((120 + (i % 5) * 80 + Math.sin(i * 1.5) * 60) * 1024 * 1024)
-      const baseUp = Math.floor((25 + (i % 3) * 20 + Math.cos(i * 1.2) * 15) * 1024 * 1024)
-      history.push({
+  const historyId = matchRouteId(cleanUrl, /\/users\/(\d+)\/traffic-history$/)
+  if (historyId !== null && method === 'GET') {
+    const days = parseInt(getQueryParams(url).get('days') || '14', 10)
+    const today = Date.now()
+    const history = Array.from({ length: days }, (_, i) => {
+      const downBytes = Math.floor((120 + (i % 5) * 80 + Math.sin(i * 1.5) * 60) * 1024 * 1024)
+      const upBytes = Math.floor((25 + (i % 3) * 20 + Math.cos(i * 1.2) * 15) * 1024 * 1024)
+      return {
         id: i + 1,
-        date: d.toISOString().split('T')[0],
-        upBytes: baseUp,
-        downBytes: baseDown,
-        totalBytes: baseUp + baseDown,
-      })
-    }
+        userId: historyId,
+        date: new Date(today - i * 86400000).toISOString().split('T')[0],
+        upBytes,
+        downBytes,
+        totalBytes: upBytes + downBytes,
+      }
+    })
     return delay(history)
   }
 
-  const userSubMatch = cleanUrl.match(/\/users\/(\d+)\/share$/)
-  if (userSubMatch) {
-    const id = parseInt(userSubMatch[1], 10)
-    const user = state.users.find((u) => u.id === id)
+  const shareId = matchRouteId(cleanUrl, /\/users\/(\d+)\/share$/)
+  if (shareId !== null && method === 'GET') {
+    const user = state.users.find((u) => u.id === shareId)
+    const token = user?.subToken || 'mock-token'
     return delay({
-      token: user?.subToken || 'mock-token',
-      subUrl: `${window.location.origin}${window.location.pathname}#/sub/${user?.subToken || 'mock-token'}`,
+      token,
+      subUrl: `${window.location.origin}${window.location.pathname}#/sub/${token}`,
       links: buildShareLinks(state, user),
     })
   }
 
-  const resetTokenMatch = cleanUrl.match(/\/users\/(\d+)\/reset-token$/)
-  if (resetTokenMatch && method === 'POST') {
-    const id = parseInt(resetTokenMatch[1], 10)
-    const newToken =
-      Math.random().toString(36).substring(2, 18) + Math.random().toString(36).substring(2, 18)
-    const user = state.users.find((u) => u.id === id)
+  const resetTokenId = matchRouteId(cleanUrl, /\/users\/(\d+)\/reset-token$/)
+  if (resetTokenId !== null && method === 'POST') {
+    const newToken = randomToken()
+    const user = state.users.find((u) => u.id === resetTokenId)
     if (user) {
       user.subToken = newToken
-      saveMockState(state)
+      return saveAndDelay(state, { subToken: newToken })
     }
     return delay({ subToken: newToken })
   }
 
-  const resetTrafficMatch = cleanUrl.match(/\/users\/(\d+)\/reset-traffic$/)
-  if (resetTrafficMatch && method === 'POST') {
-    const id = parseInt(resetTrafficMatch[1], 10)
-    const user = state.users.find((u) => u.id === id)
+  const resetTrafficId = matchRouteId(cleanUrl, /\/users\/(\d+)\/reset-traffic$/)
+  if (resetTrafficId !== null && method === 'POST') {
+    const user = state.users.find((u) => u.id === resetTrafficId)
     if (user) {
       user.upBytes = 0
       user.downBytes = 0
-      saveMockState(state)
+      return saveAndDelay(state, { message: 'traffic reset' })
     }
-    return delay({ success: true })
+    return delay({ message: 'traffic reset' })
   }
 
-  const userTicketMatch = cleanUrl.match(/\/users\/(\d+)\/tickets$/)
-  if (userTicketMatch && method === 'POST') {
-    const id = parseInt(userTicketMatch[1], 10)
+  const ticketId = matchRouteId(cleanUrl, /\/users\/(\d+)\/tickets$/)
+  if (ticketId !== null && method === 'POST') {
     const ttl = data?.ttl_minutes || 15
     const maxUses = data?.max_uses || 2
     const code = '7K9X2P'
-    const expiresAt = Math.floor(Date.now() / 1000) + ttl * 60
     const portalUrl = `${window.location.protocol}//${window.location.host}/portal`
     return delay({
       code,
-      user_id: id,
+      user_id: ticketId,
       remaining_uses: maxUses,
-      expires_at: expiresAt,
+      expires_at: Math.floor(Date.now() / 1000) + ttl * 60,
       share_text: `【安全数据交换】\n提取码：${code}\n门户：${portalUrl}\n有效时间：${ttl}分钟（限${maxUses}次提取）`,
     })
   }
 
   if (cleanUrl.endsWith('/portal/claim') && method === 'POST') {
     const code = (data?.code || '').toUpperCase().trim()
-    if (!code) throw new Error('提取码不能为空')
+    if (!code) mockInvalidInput('提取码不能为空')
     const host = window.location.host
     const demoUser = state.users[0] || { email: 'demo@example.com', subToken: 'demo-sub-token' }
+    const baseNode = `vless://11111111-2222-3333-4444-555555555555@${host.split(':')[0]}:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pbk=1111111111111111111111111111111111111111111&sid=12345678&type=tcp`
     return delay({
       user_email: demoUser.email,
       emergency_nodes: [
-        `vless://11111111-2222-3333-4444-555555555555@${host.split(':')[0]}:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pbk=1111111111111111111111111111111111111111111&sid=12345678&type=tcp#%E6%80%A5%E6%95%91%E8%8A%82%E7%82%B9-01`,
-        `vless://11111111-2222-3333-4444-555555555555@${host.split(':')[0]}:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pbk=1111111111111111111111111111111111111111111&sid=12345678&type=tcp#%E6%80%A5%E6%95%91%E8%8A%82%E7%82%B9-02`,
+        `${baseNode}#%E6%80%A5%E6%95%91%E8%8A%82%E7%82%B9-01`,
+        `${baseNode}#%E6%80%A5%E6%95%91%E8%8A%82%E7%82%B9-02`,
       ],
       subscription_url: `${window.location.protocol}//${host}/sub/${demoUser.subToken}`,
       remaining_uses: 1,

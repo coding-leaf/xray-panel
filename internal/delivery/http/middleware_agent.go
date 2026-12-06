@@ -17,31 +17,32 @@ const contextKeyAgentNodeID = "agentNodeID"
 func AgentAuth(nodeSvc *service.NodeService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if nodeSvc == nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "agent service unavailable"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "agent service unavailable", "code": ErrCodeUnauthorized})
 			return
 		}
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authorization header required"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authorization header required", "code": ErrCodeUnauthorized})
 			return
 		}
 		parts := strings.SplitN(authHeader, " ", 2)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token format"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token format", "code": ErrCodeUnauthorized})
 			return
 		}
 
 		node, err := nodeSvc.AuthenticateAgent(c.Request.Context(), strings.TrimSpace(parts[1]))
 		if err != nil {
 			if errors.Is(err, domain.ErrUnauthorized) {
-				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid agent token"})
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid agent token", "code": ErrCodeUnauthorized})
 				return
 			}
 			if errors.Is(err, domain.ErrForbidden) {
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "node is disabled"})
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "node is disabled", "code": ErrCodeForbidden})
 				return
 			}
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "agent authentication failed"})
+			writeInternalError(c, "agent authentication failed", err)
+			c.Abort()
 			return
 		}
 

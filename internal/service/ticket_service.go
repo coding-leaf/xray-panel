@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"panel/internal/domain"
 	"panel/internal/pkg/cache"
+	"panel/internal/pkg/safego"
 )
 
 const crockfordCharset = "0123456789ABCDEFGHJKMNPQRSTVWXYZ" // len = 32
@@ -151,6 +153,27 @@ func (s *TicketService) clearIPFailure(clientIP string) {
 	s.failedIPCache.Delete(clientIP)
 }
 
+func (s *TicketService) resolvePortalBaseURL(ctx context.Context, fallbackHost, defaultURL string) string {
+	var baseURL string
+	if s.settingRepo != nil {
+		baseURL, _ = s.settingRepo.Get(ctx, "portal_url")
+		if baseURL == "" {
+			baseURL, _ = s.settingRepo.Get(ctx, "public_url")
+		}
+	}
+	isLoopback := baseURL == "" || strings.Contains(baseURL, "127.0.0.1") || strings.Contains(baseURL, "localhost")
+	if isLoopback && fallbackHost != "" {
+		baseURL = fallbackHost
+	}
+	if baseURL == "" {
+		baseURL = defaultURL
+	}
+	if baseURL != "" && !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+		baseURL = "https://" + baseURL
+	}
+	return baseURL
+}
+
 // GenerateTicket 为指定用户生成 6 位临时提取凭证，并格式化微信分享文案
 func (s *TicketService) GenerateTicket(ctx context.Context, userID uint, ttlMinutes int, maxUses int, fallbackBaseURL ...string) (*domain.Ticket, string, error) {
 	if ttlMinutes <= 0 {
@@ -184,7 +207,12 @@ func (s *TicketService) GenerateTicket(ctx context.Context, userID uint, ttlMinu
 
 	// 单用户单活动码策略：为该用户生成新提件码前，自动废弃并物理清理该用户之前所有未用完的旧安全码 (覆写策略)
 	if s.ticketRepo != nil {
-		_ = s.ticketRepo.DeleteByUserID(ctx, userID)
+		if err := s.ticketRepo.DeleteByUserID(ctx, userID); err != nil {
+			slog.Warn("Failed to delete previous tickets for user",
+				slog.Uint64("user_id", uint64(userID)),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
 
 	if err := s.ticketRepo.Create(ctx, ticket); err != nil {
@@ -192,31 +220,19 @@ func (s *TicketService) GenerateTicket(ctx context.Context, userID uint, ttlMinu
 	}
 
 	// 安全异步清理过期凭证，脱钩请求上下文，防 context canceled
-	go func() {
+	safego.Go("ticket-clean-expired", func() {
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = s.ticketRepo.CleanExpired(cleanCtx)
-	}()
-
-	// 优先从配置项读取中立门户域名（portal_url），其次读取面板公网域名（public_url）
-	var baseURL string
-	if s.settingRepo != nil {
-		baseURL, _ = s.settingRepo.Get(ctx, "portal_url")
-		if baseURL == "" {
-			baseURL, _ = s.settingRepo.Get(ctx, "public_url")
+		if err := s.ticketRepo.CleanExpired(cleanCtx); err != nil {
+			slog.Warn("Failed to clean expired tickets asynchronously", slog.String("error", err.Error()))
 		}
+	})
+
+	var fallbackHost string
+	if len(fallbackBaseURL) > 0 {
+		fallbackHost = fallbackBaseURL[0]
 	}
-	// 若配置未指定，或为本地环回 (127.0.0.1 / localhost)，则优先降级为当前请求实际访问的 Host
-	isLoopback := baseURL == "" || strings.Contains(baseURL, "127.0.0.1") || strings.Contains(baseURL, "localhost")
-	if isLoopback && len(fallbackBaseURL) > 0 && fallbackBaseURL[0] != "" {
-		baseURL = fallbackBaseURL[0]
-	}
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:9000"
-	}
-	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		baseURL = "https://" + baseURL
-	}
+	baseURL := s.resolvePortalBaseURL(ctx, fallbackHost, "http://127.0.0.1:9000")
 
 	portalURL := fmt.Sprintf("%s/portal", strings.TrimRight(baseURL, "/"))
 	shareText := fmt.Sprintf("提取入口：%s ，提件码：%s（%d分钟内有效）", portalURL, code, ttlMinutes)
@@ -248,11 +264,17 @@ func (s *TicketService) ClaimTicket(ctx context.Context, rawCode string, clientI
 
 	// 若兑换后剩余次数已归零（阅后即焚），立即异步物理销毁该凭据数据库记录
 	if ticket.RemainingUses <= 0 {
-		go func(tid uint) {
+		tid := ticket.ID
+		safego.Go("ticket-delete-consumed", func() {
 			delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			_ = s.ticketRepo.Delete(delCtx, tid)
-		}(ticket.ID)
+			if err := s.ticketRepo.Delete(delCtx, tid); err != nil {
+				slog.Warn("Failed to delete consumed ticket asynchronously",
+					slog.Uint64("ticket_id", uint64(tid)),
+					slog.String("error", err.Error()),
+				)
+			}
+		})
 	}
 
 	// 二次安全核验用户状态：若账号已禁用或欠费超额，阻断下发
@@ -270,21 +292,7 @@ func (s *TicketService) ClaimTicket(ctx context.Context, rawCode string, clientI
 		return nil, domain.ErrQuotaExceeded
 	}
 
-	// 解析中立或公网基础 URL
-	var baseURL string
-	if s.settingRepo != nil {
-		baseURL, _ = s.settingRepo.Get(ctx, "portal_url")
-		if baseURL == "" {
-			baseURL, _ = s.settingRepo.Get(ctx, "public_url")
-		}
-	}
-	isLoopback := baseURL == "" || strings.Contains(baseURL, "127.0.0.1") || strings.Contains(baseURL, "localhost")
-	if isLoopback && reqHost != "" {
-		baseURL = reqHost
-	}
-	if baseURL != "" && !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		baseURL = "https://" + baseURL
-	}
+	baseURL := s.resolvePortalBaseURL(ctx, reqHost, "")
 
 	shareInfo, err := s.subSvc.GetUserShareInfo(ctx, user.ID, baseURL)
 	if err != nil {

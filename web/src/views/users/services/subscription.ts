@@ -1,3 +1,4 @@
+import { safeJsonParse } from '../../../utils/json'
 import type { UserItem } from '../types'
 
 export interface ParsedSubRouteMeta {
@@ -36,20 +37,16 @@ export class UserSubscriptionService {
       const isVless = !protocol || protocol === 'vless'
       const enabledSubRoutes: ParsedSubRouteMeta[] = []
       if (isVless) {
-        try {
-          const srs = JSON.parse(inb.subRoutesJson || '[]')
-          if (Array.isArray(srs)) {
-            for (const s of srs) {
-              if (!s || s.enabled === false) continue
-              const allowedUsersSet =
-                Array.isArray(s.allowedUsers) && s.allowedUsers.length > 0
-                  ? new Set<string>(s.allowedUsers)
-                  : null
-              enabledSubRoutes.push({ allowedUsersSet })
-            }
+        const srs = safeJsonParse<any[]>(inb.subRoutesJson, [])
+        if (Array.isArray(srs)) {
+          for (const s of srs) {
+            if (!s || s.enabled === false) continue
+            const allowedUsersSet =
+              Array.isArray(s.allowedUsers) && s.allowedUsers.length > 0
+                ? new Set<string>(s.allowedUsers)
+                : null
+            enabledSubRoutes.push({ allowedUsersSet })
           }
-        } catch {
-          // 忽略异常 subRoutesJson
         }
       }
       map.set(tag, {
@@ -114,17 +111,14 @@ export class UserSubscriptionService {
     if (!inb) return 0
     const isVless = !inb.protocol || inb.protocol.toLowerCase() === 'vless'
     if (!isVless) return 0
-    try {
-      const srs = JSON.parse(inb.subRoutesJson || '[]')
-      return srs.filter((s: any) => {
-        if (s.enabled === false) return false
-        if (user && s.allowedUsers && s.allowedUsers.length > 0) {
-          return s.allowedUsers.includes(user.email)
-        }
-        return true
-      }).length
-    } catch {
-      return 0
-    }
+    const srs = safeJsonParse<any[]>(inb.subRoutesJson, [])
+    if (!Array.isArray(srs)) return 0
+    return srs.filter((s: any) => {
+      if (s.enabled === false) return false
+      if (user && s.allowedUsers && s.allowedUsers.length > 0) {
+        return s.allowedUsers.includes(user.email)
+      }
+      return true
+    }).length
   }
 }

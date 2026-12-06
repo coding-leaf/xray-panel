@@ -131,80 +131,75 @@
     </div>
 
     <!-- History Snapshots Modal -->
-    <div
-      v-if="showSnapshots"
-      class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75"
+    <Modal
+      v-model="showSnapshots"
+      title="配置文件历史快照"
+      description="保存前自动备份的快照版本，支持一键安全回滚"
+      size="lg"
     >
-      <div class="w-full max-w-lg p-5 rounded-lg border border-border bg-card shadow-2xl space-y-4">
-        <div class="flex items-center justify-between pb-2 border-b border-border">
-          <div>
-            <h2 class="text-sm font-bold text-foreground flex items-center gap-1.5">
-              <History class="w-4 h-4 text-cyan-400" />
-              <span>配置文件历史快照</span>
-            </h2>
-            <p class="text-xs text-muted-foreground mt-0.5">
-              保存前自动备份的快照版本，支持一键安全回滚
-            </p>
+      <template #icon>
+        <History class="w-4 h-4 text-cyan-400 shrink-0" />
+      </template>
+
+      <div class="space-y-2 max-h-80 overflow-y-auto">
+        <div
+          v-for="snap in snapshots"
+          :key="snap.id"
+          class="p-2.5 bg-neutral-950 rounded-md border border-border flex items-center justify-between gap-3 hover:border-neutral-700 transition-colors"
+        >
+          <div class="space-y-0.5 text-xs font-mono">
+            <span class="font-bold text-foreground text-[11px]">{{
+              snap.remark || '系统自动快照'
+            }}</span>
+            <p class="text-[10px] text-muted-foreground">{{ formatDate(snap.createdAt) }}</p>
           </div>
-          <button
-            type="button"
-            aria-label="关闭"
-            @click="showSnapshots = false"
-            class="text-muted-foreground hover:text-foreground text-base"
+
+          <Button
+            variant="secondary"
+            size="sm"
+            class="h-7 text-xs text-brand-400 hover:text-brand-300"
+            :disabled="rollingBack"
+            @click="rollbackToSnapshot(snap.id)"
           >
-            ✕
-          </button>
+            回滚至此版本
+          </Button>
         </div>
 
-        <div class="space-y-2 max-h-80 overflow-y-auto">
-          <div
-            v-for="snap in snapshots"
-            :key="snap.id"
-            class="p-2.5 bg-neutral-950 rounded-md border border-border flex items-center justify-between gap-3 hover:border-neutral-700 transition-colors"
-          >
-            <div class="space-y-0.5 text-xs font-mono">
-              <span class="font-bold text-foreground text-[11px]">{{
-                snap.remark || '系统自动快照'
-              }}</span>
-              <p class="text-[10px] text-muted-foreground">{{ formatDate(snap.createdAt) }}</p>
-            </div>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              class="h-7 text-xs text-brand-400 hover:text-brand-300"
-              :disabled="rollingBack"
-              @click="rollbackToSnapshot(snap.id)"
-            >
-              回滚至此版本
-            </Button>
-          </div>
-
-          <div v-if="!snapshots.length" class="text-center py-8 text-xs text-muted-foreground">
-            暂无历史快照记录，在修改保存配置后将自动生成
-          </div>
-        </div>
-
-        <div class="flex justify-end pt-2 border-t border-border">
-          <Button variant="secondary" size="sm" @click="showSnapshots = false"> 关闭 </Button>
+        <div v-if="!snapshots.length" class="text-center py-8 text-xs text-muted-foreground">
+          暂无历史快照记录，在修改保存配置后将自动生成
         </div>
       </div>
-    </div>
+
+      <template #footer>
+        <Button variant="secondary" size="sm" @click="showSnapshots = false"> 关闭 </Button>
+      </template>
+    </Modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onActivated, onDeactivated } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 
 defineOptions({ name: 'ConfigView' })
 import { CheckCircle2, AlertCircle, Save, History, Lock, RefreshCw, Copy } from 'lucide-vue-next'
 import Button from '../components/ui/Button.vue'
+import Modal from '../components/ui/Modal.vue'
 import { toast } from '../utils/toast'
 import { confirmDialog } from '../utils/confirm'
 import { copyText } from '../utils/clipboard'
+import { getErrorMessage } from '../utils/error'
 import { formatDateTime as formatDate } from '../utils/format'
-import api from '../api'
+import {
+  getRawConfig,
+  listConfigSnapshots,
+  rollbackConfigSnapshot,
+  saveRawConfig,
+  validateRawConfig,
+  type ConfigSnapshot,
+} from '../api/config'
 import { useActiveNode } from '../composables/useActiveNode'
+import { runConfirmedAction } from '../composables/useConfirmedAction'
+import { useKeepAliveRefresh } from '../composables/useKeepAliveRefresh'
 
 const props = defineProps<{
   nodeId?: number
@@ -231,16 +226,24 @@ let fetchConfigSeq = 0
 const isReadOnly = computed(() => isEffectiveRemoteNode.value || remoteReadOnlyFlag.value)
 
 const showSnapshots = ref(false)
-const snapshots = ref<any[]>([])
+const snapshots = ref<ConfigSnapshot[]>([])
 
 const fetchRawConfig = async () => {
   const seq = ++fetchConfigSeq
   const nodeId = effectiveNodeId.value
   try {
-    const res: any = await api.get(`/config/raw?nodeId=${nodeId}`)
+    const res = await getRawConfig(nodeId)
     if (seq !== fetchConfigSeq) return
     if (res && typeof res === 'object' && typeof res.raw === 'string' && 'readOnly' in res) {
       remoteReadOnlyFlag.value = Boolean(res.readOnly)
+      try {
+        const parsed = JSON.parse(res.raw)
+        rawContent.value = JSON.stringify(parsed, null, 4)
+      } catch {
+        rawContent.value = res.raw
+      }
+    } else if (res && typeof res === 'object' && typeof res.raw === 'string') {
+      remoteReadOnlyFlag.value = false
       try {
         const parsed = JSON.parse(res.raw)
         rawContent.value = JSON.stringify(parsed, null, 4)
@@ -251,9 +254,9 @@ const fetchRawConfig = async () => {
       remoteReadOnlyFlag.value = false
       rawContent.value = typeof res === 'string' ? res : JSON.stringify(res, null, 4)
     }
-  } catch (err: any) {
+  } catch (err) {
     if (seq !== fetchConfigSeq) return
-    toast.error('加载配置失败：' + err)
+    toast.error('加载配置失败：' + getErrorMessage(err))
   }
 }
 
@@ -264,42 +267,36 @@ const copyRawConfig = () => {
 
 const openSnapshotsModal = async () => {
   try {
-    const res: any = await api.get('/config/snapshots')
-    snapshots.value = res || []
+    snapshots.value = await listConfigSnapshots()
     showSnapshots.value = true
-  } catch (err: any) {
-    toast.error('获取快照列表失败：' + err)
+  } catch (err) {
+    toast.error('获取快照列表失败：' + getErrorMessage(err))
   }
 }
 
-const rollbackToSnapshot = async (id: number) => {
-  const confirmed = await confirmDialog({
+const rollbackToSnapshot = (id: number) =>
+  runConfirmedAction({
     title: '回滚历史快照',
     message: '确定回滚至该历史快照版本吗？当前配置将被替换并自动重载。',
     confirmText: '确认回滚',
     variant: 'warning',
+    loading: rollingBack,
+    action: () => rollbackConfigSnapshot(id),
+    successMessage: '已回滚至历史版本并重载 Xray 核心',
+    errorPrefix: '回滚失败',
+    onSuccess: async () => {
+      showSnapshots.value = false
+      await fetchRawConfig()
+    },
   })
-  if (!confirmed) return
-  rollingBack.value = true
-  try {
-    await api.post(`/config/snapshots/${id}/rollback`)
-    toast.success('已回滚至历史版本并重载 Xray 核心')
-    showSnapshots.value = false
-    await fetchRawConfig()
-  } catch (err: any) {
-    toast.error('回滚失败：' + err)
-  } finally {
-    rollingBack.value = false
-  }
-}
 
 const formatJSON = () => {
   try {
     const obj = JSON.parse(rawContent.value)
     rawContent.value = JSON.stringify(obj, null, 4)
     toast.info('JSON 配置已格式化排版')
-  } catch (err: any) {
-    toast.error('无法美化，JSON 语法存在错误：' + err.message)
+  } catch (err) {
+    toast.error('无法美化，JSON 语法存在错误：' + getErrorMessage(err))
   }
 }
 
@@ -307,15 +304,13 @@ const validateConfig = async () => {
   validating.value = true
   testResult.value = null
   try {
-    const res: any = await api.post('/config/validate', rawContent.value, {
-      headers: { 'Content-Type': 'application/json' },
-    })
+    const res = await validateRawConfig(rawContent.value)
     testResult.value = {
-      valid: true,
-      message: res.message || 'Xray 核心已解析并确认此配置有效',
+      valid: res?.valid !== false,
+      message: res?.message || res?.error || 'Xray 核心已解析并确认此配置有效',
     }
-  } catch (err: any) {
-    testResult.value = { valid: false, message: typeof err === 'string' ? err : '校验未通过' }
+  } catch (err) {
+    testResult.value = { valid: false, message: getErrorMessage(err, '校验未通过') }
   } finally {
     validating.value = false
   }
@@ -332,13 +327,11 @@ const saveConfig = async () => {
   saving.value = true
   testResult.value = null
   try {
-    await api.post('/config/save', rawContent.value, {
-      headers: { 'Content-Type': 'application/json' },
-    })
+    await saveRawConfig(rawContent.value)
     testResult.value = { valid: true, message: '配置已保存落盘并完成重载' }
     await fetchRawConfig()
-  } catch (err: any) {
-    testResult.value = { valid: false, message: '保存失败：' + err }
+  } catch (err) {
+    testResult.value = { valid: false, message: '保存失败：' + getErrorMessage(err) }
   } finally {
     saving.value = false
   }
@@ -351,19 +344,9 @@ watch(effectiveNodeId, () => {
   fetchRawConfig()
 })
 
-let isDeactivated = false
-
 onMounted(() => {
   fetchRawConfig()
 })
 
-onActivated(() => {
-  if (!isDeactivated) return
-  isDeactivated = false
-  fetchRawConfig()
-})
-
-onDeactivated(() => {
-  isDeactivated = true
-})
+useKeepAliveRefresh(fetchRawConfig)
 </script>

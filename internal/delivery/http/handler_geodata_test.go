@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,5 +200,60 @@ func TestGeoDataHandler_UpdateGeoData_RemoteBranchingAndWakeup(t *testing.T) {
 		snap.GeoResult.GeoIPSize != 10485760 || snap.GeoResult.GeoSiteSize != 5242880 ||
 		snap.GeoResult.DurationMs != 2850 || snap.GeoResult.UpdatedAt != expectedUpdatedAt {
 		t.Fatalf("unexpected succeeded geo command snapshot: %+v", snap)
+	}
+}
+
+func TestGeoDataHandler_UpdateGeoData_ConflictAndShuttingDownCodes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	geoDir := t.TempDir()
+	geoSvc := service.NewGeoDataService(filepath.Join(geoDir, "xray"), nil, nil)
+	handler := NewGeoDataHandler(geoSvc)
+
+	// Shutting down -> 503 SERVICE_UNAVAILABLE
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := geoSvc.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	w503 := httptest.NewRecorder()
+	c503, _ := gin.CreateTestContext(w503)
+	c503.Request = httptest.NewRequest(http.MethodPost, "/api/geodata/update", nil)
+	handler.UpdateGeoData(c503)
+	if w503.Code != http.StatusServiceUnavailable || !strings.Contains(w503.Body.String(), `"code":"SERVICE_UNAVAILABLE"`) {
+		t.Fatalf("expected 503 SERVICE_UNAVAILABLE when shutting down, got %d (%s)", w503.Code, w503.Body.String())
+	}
+
+	// Already updating -> 409 CONFLICT
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer ln.Close()
+	t.Setenv("HTTP_PROXY", "http://"+ln.Addr().String())
+	t.Setenv("HTTPS_PROXY", "http://"+ln.Addr().String())
+
+	geoSvc2 := service.NewGeoDataService(filepath.Join(geoDir, "xray"), nil, nil)
+	handler2 := NewGeoDataHandler(geoSvc2)
+	t.Cleanup(func() {
+		ctx, c := context.WithTimeout(context.Background(), 3*time.Second)
+		defer c()
+		_ = geoSvc2.Shutdown(ctx)
+	})
+
+	wFirst := httptest.NewRecorder()
+	cFirst, _ := gin.CreateTestContext(wFirst)
+	cFirst.Request = httptest.NewRequest(http.MethodPost, "/api/geodata/update", nil)
+	handler2.UpdateGeoData(cFirst)
+	if wFirst.Code != http.StatusAccepted {
+		t.Fatalf("expected first update 202, got %d (%s)", wFirst.Code, wFirst.Body.String())
+	}
+
+	w409 := httptest.NewRecorder()
+	c409, _ := gin.CreateTestContext(w409)
+	c409.Request = httptest.NewRequest(http.MethodPost, "/api/geodata/update", nil)
+	handler2.UpdateGeoData(c409)
+	if w409.Code != http.StatusConflict || !strings.Contains(w409.Body.String(), `"code":"CONFLICT"`) {
+		t.Fatalf("expected 409 CONFLICT when already updating, got %d (%s)", w409.Code, w409.Body.String())
 	}
 }

@@ -4,53 +4,28 @@
     <div
       class="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-3.5 rounded-lg bg-card border border-border"
     >
-      <!-- Status Summary Chips -->
       <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
         <span
+          v-for="chip in summaryChips"
+          :key="chip.label"
           class="px-2.5 py-1 rounded-md bg-muted text-foreground border border-border flex items-center gap-1.5"
         >
-          <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
+          <span class="w-1.5 h-1.5 rounded-full" :class="chip.dotClass" />
+          <span>
+            {{ chip.label }}：
+            <strong class="font-bold" :class="chip.valueClass">{{ chip.value }}</strong>
+            {{ chip.suffix }}
+          </span>
           <span
-            >网关:
-            <strong class="text-cyan-400 font-bold"
-              >{{ activeGatewaysCount }}/{{ graph.inboundNodes.length }}</strong
-            >
-            在线</span
-          >
-        </span>
-
-        <span
-          class="px-2.5 py-1 rounded-md bg-muted text-foreground border border-border flex items-center gap-1.5"
-        >
-          <span class="w-1.5 h-1.5 rounded-full bg-indigo-400"></span>
-          <span
-            >分流线路/规则:
-            <strong class="text-indigo-300 font-bold">{{ graph.channelNodes.length }}</strong>
-            条</span
-          >
-        </span>
-
-        <span
-          class="px-2.5 py-1 rounded-md bg-muted text-foreground border border-border flex items-center gap-1.5"
-        >
-          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-          <span
-            >落地出口:
-            <strong class="text-emerald-400 font-bold">{{ graph.outboundNodes.length }}</strong>
-            个</span
-          >
-          <span
-            v-if="idleOutboundsCount > 0"
+            v-if="chip.extraBadge"
             class="ml-1 px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px]"
           >
-            {{ idleOutboundsCount }} 闲置
+            {{ chip.extraBadge }}
           </span>
         </span>
 
-        <!-- Global Rules Toggle Button -->
         <button
           type="button"
-          @click="$emit('toggleGlobalRules')"
           class="px-2.5 py-1 rounded-md text-xs font-mono transition-colors flex items-center gap-1.5 border"
           :class="
             showGlobalRules
@@ -58,37 +33,17 @@
               : 'bg-muted text-muted-foreground border-border hover:text-foreground'
           "
           :title="showGlobalRules ? '收起全局分流规则' : '展开显示全部底层域名/IP分流规则'"
+          @click="$emit('toggleGlobalRules')"
         >
           <Filter class="w-3 h-3" />
-          <span>{{
-            showGlobalRules
-              ? '收起全局分流规则'
-              : hiddenGlobalRulesCount && hiddenGlobalRulesCount > 0
-                ? `显示全局分流规则 (${hiddenGlobalRulesCount}组)`
-                : '显示全局分流规则'
-          }}</span>
+          <span>{{ globalRulesLabel }}</span>
         </button>
       </div>
 
-      <!-- Canvas Legend (Visual Guide) -->
       <div class="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground select-none">
-        <span class="flex items-center gap-1">
-          <span
-            class="w-3 h-0.5 bg-cyan-400 rounded-full shadow-[0_0_6px_rgba(34,211,238,0.8)]"
-          ></span>
-          <span>脉冲虚线：活跃分流</span>
-        </span>
-        <span class="flex items-center gap-1">
-          <span class="w-3 h-0.5 bg-indigo-400/80 rounded-full"></span>
-          <span>规则直通</span>
-        </span>
-        <span class="flex items-center gap-1">
-          <span class="w-3 h-0.5 bg-neutral-600 rounded-full"></span>
-          <span>已暂停</span>
-        </span>
-        <span class="flex items-center gap-1">
-          <span class="w-3 h-0.5 bg-rose-500 rounded-full"></span>
-          <span>阻断拦截</span>
+        <span v-for="item in LEGEND_ITEMS" :key="item.label" class="flex items-center gap-1">
+          <span class="w-3 h-0.5 rounded-full" :class="item.barClass" />
+          <span>{{ item.label }}</span>
         </span>
       </div>
     </div>
@@ -98,7 +53,6 @@
       ref="canvasRef"
       class="relative hidden lg:block rounded-xl border border-border bg-neutral-950/40 p-5 min-h-[360px]"
     >
-      <!-- SVG Connecting Curves Layer -->
       <svg
         class="absolute inset-0 w-full h-full pointer-events-none z-0 overflow-visible"
         xmlns="http://www.w3.org/2000/svg"
@@ -113,9 +67,7 @@
           </filter>
         </defs>
 
-        <!-- Render All Computed Edges -->
         <g v-for="ce in computedEdges" :key="ce.edge.id">
-          <!-- 1. Underlying Baseline Path (Soft clear 0.45 when inactive, 1.0 when active, 0.08 dimmed) -->
           <path
             :id="`edge-path-${ce.edge.id}`"
             :d="ce.pathD"
@@ -127,7 +79,6 @@
             class="transition-all duration-200"
           />
 
-          <!-- 2. Active Flowing Dash Layer (Moving dashed stroke) -->
           <path
             v-if="ce.status === 'active'"
             :d="ce.pathD"
@@ -136,11 +87,12 @@
             stroke-dasharray="6 14"
             :stroke-width="ce.isActive ? 2.8 : 1.8"
             :opacity="ce.isDimmed ? 0.05 : ce.isActive ? 1 : 0.65"
-            :class="ce.isActive ? 'flowing-dash-fast' : 'flowing-dash'"
-            class="transition-all duration-200"
+            :class="[
+              ce.isActive ? 'flowing-dash-fast' : 'flowing-dash',
+              'transition-all duration-200',
+            ]"
           />
 
-          <!-- 3. Glowing Pulse Particle (animateMotion dot) -->
           <circle
             v-if="ce.status === 'active' && !ce.isDimmed"
             :key="`${ce.edge.id}-${ce.pathD}-${ce.isActive}`"
@@ -160,26 +112,24 @@
         </g>
       </svg>
 
-      <!-- 3-Column Nodes Grid (Centered vertically to prevent slanted noodle lines) -->
+      <!-- 3-Column Nodes Grid -->
       <div class="grid grid-cols-3 gap-10 lg:gap-14 relative z-10 items-center">
-        <!-- COLUMN 1: Inbound Gateways -->
         <div class="space-y-3">
           <div class="flex items-center justify-between pb-2 border-b border-border/80">
             <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+              <span class="w-2 h-2 rounded-full bg-cyan-400" />
               <h3 class="text-xs font-bold text-foreground uppercase tracking-wider font-mono">
                 接入网关 (Gateways)
               </h3>
             </div>
             <button
               type="button"
-              @click="$emit('openCreateGateway')"
               class="text-[11px] text-muted-foreground hover:text-foreground font-medium transition-colors"
+              @click="$emit('openCreateGateway')"
             >
               + 新增
             </button>
           </div>
-
           <div class="space-y-2.5">
             <InboundNodeCard
               v-for="inb in graph.inboundNodes"
@@ -196,17 +146,13 @@
           </div>
         </div>
 
-        <!-- COLUMN 2: Routing Pipeline & Channels -->
         <div class="space-y-3">
-          <div class="flex items-center justify-between pb-2 border-b border-border/80">
-            <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-indigo-400"></span>
-              <h3 class="text-xs font-bold text-foreground uppercase tracking-wider font-mono">
-                分流通道与规则 (Pipeline)
-              </h3>
-            </div>
+          <div class="flex items-center gap-2 pb-2 border-b border-border/80">
+            <span class="w-2 h-2 rounded-full bg-indigo-400" />
+            <h3 class="text-xs font-bold text-foreground uppercase tracking-wider font-mono">
+              分流通道与规则 (Pipeline)
+            </h3>
           </div>
-
           <div class="space-y-2.5">
             <ChannelNodeCard
               v-for="ch in graph.channelNodes"
@@ -222,24 +168,22 @@
           </div>
         </div>
 
-        <!-- COLUMN 3: Exit Nodes -->
         <div class="space-y-3">
           <div class="flex items-center justify-between pb-2 border-b border-border/80">
             <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span class="w-2 h-2 rounded-full bg-emerald-400" />
               <h3 class="text-xs font-bold text-foreground uppercase tracking-wider font-mono">
                 落地出口 (Exit Nodes)
               </h3>
             </div>
             <button
               type="button"
-              @click="$emit('openCreateExit')"
               class="text-[11px] text-muted-foreground hover:text-foreground font-medium transition-colors"
+              @click="$emit('openCreateExit')"
             >
               + 新增
             </button>
           </div>
-
           <div class="space-y-2.5">
             <OutboundNodeCard
               v-for="ob in graph.outboundNodes"
@@ -271,7 +215,6 @@
           :key="unit.id"
           class="p-4 rounded-lg bg-card border border-border space-y-3"
         >
-          <!-- Stream Header -->
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
               <span class="text-sm font-bold text-foreground">{{ unit.name }}</span>
@@ -282,47 +225,29 @@
                 Route #{{ unit.routeId }}
               </span>
             </div>
-            <span
-              class="text-xs font-mono"
-              :class="
-                unit.status === 'active'
-                  ? 'text-emerald-400'
-                  : unit.status === 'blocked'
-                    ? 'text-rose-400'
-                    : 'text-neutral-500'
-              "
-            >
-              {{
-                unit.status === 'active'
-                  ? '● 启用'
-                  : unit.status === 'blocked'
-                    ? '● 拦截'
-                    : '○ 暂停'
-              }}
+            <span class="text-xs font-mono" :class="getMobileStatusMeta(unit.status).cls">
+              {{ getMobileStatusMeta(unit.status).label }}
             </span>
           </div>
 
-          <!-- Flow Stream: Gateway -> Route -> Exit -->
           <div
             class="bg-background p-3 rounded-md border border-border text-xs font-mono space-y-2"
           >
             <div class="flex items-center justify-between">
-              <span class="text-muted-foreground">接入网关:</span>
-              <span class="text-cyan-400 font-semibold"
-                >{{ unit.inbound.tag }} (:{{
-                  unit.inbound.externalPort || unit.inbound.listenPort
-                }})</span
-              >
+              <span class="text-muted-foreground">接入网关：</span>
+              <span class="text-cyan-400 font-semibold">
+                {{ unit.inbound.tag }} (:{{ unit.inbound.externalPort || unit.inbound.listenPort }})
+              </span>
             </div>
             <div class="flex items-center justify-center text-neutral-600 text-[10px]">
               <span>↓ {{ unit.channel.title }}</span>
             </div>
             <div class="flex items-center justify-between gap-2">
-              <span class="text-muted-foreground">落地出口:</span>
+              <span class="text-muted-foreground">落地出口：</span>
               <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-emerald-400 font-semibold truncate"
-                  >{{ unit.outbound.tag }} ({{ unit.outbound.protocol }})</span
-                >
+                <span class="text-emerald-400 font-semibold truncate">
+                  {{ unit.outbound.tag }} ({{ unit.outbound.protocol }})
+                </span>
                 <span
                   v-if="props.rttByTag?.[unit.outbound.tag]"
                   class="px-1.5 py-0 rounded text-[10px] font-mono border shrink-0"
@@ -334,22 +259,21 @@
             </div>
           </div>
 
-          <!-- Quick Actions on mobile -->
           <div
             v-if="unit.channel.category === 'subroute'"
             class="pt-2 border-t border-border flex items-center justify-between text-xs"
           >
             <button
               type="button"
-              @click="$emit('toggleChannelStatus', unit.channel)"
               class="text-muted-foreground hover:text-foreground font-medium"
+              @click="$emit('toggleChannelStatus', unit.channel)"
             >
               {{ unit.channel.status === 'paused' ? '启用线路' : '暂停线路' }}
             </button>
             <button
               type="button"
-              @click="$emit('deleteChannel', unit.channel)"
               class="text-rose-400 hover:text-rose-300 font-medium"
+              @click="$emit('deleteChannel', unit.channel)"
             >
               删除线路
             </button>
@@ -401,8 +325,26 @@ defineEmits<{
   (e: 'toggleGlobalRules'): void
 }>()
 
-const canvasRef = ref<HTMLElement | null>(null)
+const LEGEND_ITEMS = [
+  { label: '脉冲虚线：活跃分流', barClass: 'bg-cyan-400 shadow-[0_0_6px_rgba(34,211,238,0.8)]' },
+  { label: '规则直通', barClass: 'bg-indigo-400/80' },
+  { label: '已暂停', barClass: 'bg-neutral-600' },
+  { label: '阻断拦截', barClass: 'bg-rose-500' },
+]
 
+const MOBILE_STATUS_META: Record<string, { label: string; cls: string }> = {
+  active: { label: '● 启用', cls: 'text-emerald-400' },
+  blocked: { label: '● 拦截', cls: 'text-rose-400' },
+  paused: { label: '○ 暂停', cls: 'text-neutral-500' },
+}
+
+const EDGE_CATEGORY_COLOR: Record<string, string> = {
+  subroute: '#38bdf8',
+  scoped_rule: '#a78bfa',
+  global_rule: '#38bdf8',
+}
+
+const canvasRef = ref<HTMLElement | null>(null)
 const highlightState = ref<HoverHighlightState>({
   hoveredNodeId: null,
   hoveredEdgeId: null,
@@ -411,15 +353,43 @@ const highlightState = ref<HoverHighlightState>({
 })
 
 const edgesRef = computed(() => props.graph.edges)
-
 const { computedEdges } = useSvgBezier(canvasRef, edgesRef, highlightState)
 
-const activeGatewaysCount = computed(() => {
-  return props.graph.inboundNodes.filter((i) => i.status === 'online').length
+const summaryChips = computed(() => {
+  const activeGateways = props.graph.inboundNodes.filter((i) => i.status === 'online').length
+  const idleOutbounds = props.graph.outboundNodes.filter((o) => o.metrics?.isIdle).length
+  return [
+    {
+      label: '网关',
+      value: `${activeGateways}/${props.graph.inboundNodes.length}`,
+      suffix: '在线',
+      dotClass: 'bg-cyan-400',
+      valueClass: 'text-cyan-400',
+    },
+    {
+      label: '分流线路/规则',
+      value: props.graph.channelNodes.length,
+      suffix: '条',
+      dotClass: 'bg-indigo-400',
+      valueClass: 'text-indigo-300',
+    },
+    {
+      label: '落地出口',
+      value: props.graph.outboundNodes.length,
+      suffix: '个',
+      dotClass: 'bg-emerald-400',
+      valueClass: 'text-emerald-400',
+      extraBadge: idleOutbounds > 0 ? `${idleOutbounds} 闲置` : '',
+    },
+  ]
 })
 
-const idleOutboundsCount = computed(() => {
-  return props.graph.outboundNodes.filter((o) => o.metrics?.isIdle).length
+const globalRulesLabel = computed(() => {
+  if (props.showGlobalRules) return '收起全局分流规则'
+  if (props.hiddenGlobalRulesCount && props.hiddenGlobalRulesCount > 0) {
+    return `显示全局分流规则 (${props.hiddenGlobalRulesCount}组)`
+  }
+  return '显示全局分流规则'
 })
 
 const onNodeHover = (nodeId: string) => {
@@ -431,11 +401,12 @@ const onNodeLeave = () => {
 }
 
 const isNodeDimmed = (nodeId: string) => {
-  const hasActive =
-    highlightState.value.activeNodeIds.size > 0 || highlightState.value.activeEdgeIds.size > 0
-  if (!hasActive) return false
-  return !highlightState.value.activeNodeIds.has(nodeId)
+  const { activeNodeIds, activeEdgeIds } = highlightState.value
+  return (activeNodeIds.size > 0 || activeEdgeIds.size > 0) && !activeNodeIds.has(nodeId)
 }
+
+const getMobileStatusMeta = (status: string) =>
+  MOBILE_STATUS_META[status] || MOBILE_STATUS_META.paused
 
 const getMobileRttClass = (rtt: OutboundProbeResult): string => {
   if (!rtt.ok) return 'bg-rose-500/15 text-rose-300 border-rose-500/30'
@@ -445,28 +416,17 @@ const getMobileRttClass = (rtt: OutboundProbeResult): string => {
   return 'bg-rose-500/15 text-rose-300 border-rose-500/30'
 }
 
-const formatMobileRtt = (rtt: OutboundProbeResult): string => {
-  if (!rtt.ok) return '探测失败'
-  return rtt.tlsRttMs > 0 ? `${rtt.tcpRttMs}/${rtt.tlsRttMs}ms` : `${rtt.tcpRttMs}ms`
-}
+const formatMobileRtt = (rtt: OutboundProbeResult): string =>
+  !rtt.ok
+    ? '探测失败'
+    : rtt.tlsRttMs > 0
+      ? `${rtt.tcpRttMs}/${rtt.tlsRttMs}ms`
+      : `${rtt.tcpRttMs}ms`
 
 const getEdgeColor = (ce: ComputedBezierEdge) => {
-  if (ce.status === 'paused') {
-    return '#525252'
-  }
-  if (ce.status === 'blocked') {
-    return '#f43f5e'
-  }
-  if (ce.category === 'subroute') {
-    return '#38bdf8'
-  }
-  if (ce.category === 'scoped_rule') {
-    return '#a78bfa'
-  }
-  if (ce.category === 'global_rule') {
-    return '#38bdf8'
-  }
-  return '#34d399'
+  if (ce.status === 'paused') return '#525252'
+  if (ce.status === 'blocked') return '#f43f5e'
+  return EDGE_CATEGORY_COLOR[ce.category || ''] || '#34d399'
 }
 </script>
 

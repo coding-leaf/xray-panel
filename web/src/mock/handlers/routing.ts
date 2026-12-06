@@ -1,4 +1,10 @@
-import { delay, getMockNodeRouting, parseMockNodeId, saveMockState } from '../state/storage'
+import {
+  delay,
+  findMockNodeOrThrow,
+  getMockNodeRouting,
+  parseMockNodeId,
+  saveAndDelay,
+} from '../state/storage'
 import type { MockRequestContext } from '../state/types'
 
 export function handleRoutingMock({
@@ -11,9 +17,7 @@ export function handleRoutingMock({
   if (cleanUrl.endsWith('/routing') && method === 'GET') {
     const nodeId = parseMockNodeId(url)
     if (nodeId > 0) {
-      const node = (state.nodes || []).find((n: any) => Number(n?.id) === nodeId)
-      if (!node) return Promise.reject('节点不存在')
-      return delay(getMockNodeRouting(node))
+      return delay(getMockNodeRouting(findMockNodeOrThrow(state, nodeId)))
     }
     const routing =
       state.routing && typeof state.routing === 'object'
@@ -34,16 +38,13 @@ export function handleRoutingMock({
     }
     const nodeId = parseMockNodeId(url)
     if (nodeId > 0) {
-      const node = (state.nodes || []).find((n: any) => Number(n?.id) === nodeId)
-      if (!node) return Promise.reject('节点不存在')
+      const node = findMockNodeOrThrow(state, nodeId)
       node.routingJson = JSON.stringify(nextRouting)
       node.updatedAt = new Date().toISOString()
-      saveMockState(state)
-      return delay({ success: true })
+    } else {
+      state.routing = nextRouting
     }
-    state.routing = nextRouting
-    saveMockState(state)
-    return delay({ success: true })
+    return saveAndDelay(state, { message: 'routing saved' })
   }
 
   return null

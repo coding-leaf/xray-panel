@@ -2,6 +2,9 @@ package xray
 
 import (
 	"testing"
+
+	"panel/internal/pkg/crypto"
+	"panel/internal/xrayrpc"
 )
 
 func TestInboundStreamAccessor_VisionFlowResolution(t *testing.T) {
@@ -66,7 +69,7 @@ func TestInboundStreamAccessor_VisionFlowResolution(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			accessor := NewInboundStreamAccessor(tt.streamJSON, tt.settingsJSON)
+			accessor := xrayrpc.NewStreamAccessor(tt.streamJSON, tt.settingsJSON)
 			got := accessor.ResolveVisionFlow(tt.protocol)
 			if got != tt.wantFlow {
 				t.Errorf("ResolveVisionFlow() = %q, want %q", got, tt.wantFlow)
@@ -100,7 +103,7 @@ func TestInboundStreamAccessor_ShadowsocksMethod(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			accessor := NewInboundStreamAccessor("", tt.settingsJSON)
+			accessor := xrayrpc.NewStreamAccessor("", tt.settingsJSON)
 			if got := accessor.ResolveShadowsocksMethod(); got != tt.wantMethod {
 				t.Errorf("ResolveShadowsocksMethod() = %q, want %q", got, tt.wantMethod)
 			}
@@ -128,7 +131,7 @@ func TestInboundStreamAccessor_RealityAndTransports(t *testing.T) {
 		}
 	}`
 
-	accessor := NewInboundStreamAccessor(streamJSON, "")
+	accessor := xrayrpc.NewStreamAccessor(streamJSON, "")
 
 	if accessor.Network() != "ws" {
 		t.Errorf("Network() = %s, want ws", accessor.Network())
@@ -142,7 +145,7 @@ func TestInboundStreamAccessor_RealityAndTransports(t *testing.T) {
 	if accessor.GetRealityShortID() != "0123456789abcdef" {
 		t.Errorf("GetRealityShortID() = %s, want 0123456789abcdef", accessor.GetRealityShortID())
 	}
-	if accessor.GetRealityPublicKey() == "" {
+	if crypto.DerivePublicKeyFromPrivate(accessor.StreamSettings.RealitySettings.PrivateKey) == "" {
 		t.Errorf("expected auto-derived public key from private key")
 	}
 	if accessor.GetWSPath() != "/websocket" {

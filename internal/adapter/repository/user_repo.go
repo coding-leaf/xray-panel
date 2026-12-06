@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"panel/internal/domain"
@@ -10,8 +9,7 @@ import (
 )
 
 type GORMUserRepository struct {
-	db     *gorm.DB
-	readDB *gorm.DB
+	readWriteDB
 }
 
 var (
@@ -22,22 +20,13 @@ var (
 )
 
 func NewUserRepository(db *gorm.DB) *GORMUserRepository {
-	return &GORMUserRepository{db: db, readDB: db}
+	return &GORMUserRepository{readWriteDB: newReadWriteDB(db)}
 }
 
 // WithReadDB injects the concurrent read-only DB pool (defaults to write db when nil).
 func (r *GORMUserRepository) WithReadDB(readDB *gorm.DB) *GORMUserRepository {
-	if readDB != nil {
-		r.readDB = readDB
-	}
+	r.setReadDB(readDB)
 	return r
-}
-
-func (r *GORMUserRepository) reader() *gorm.DB {
-	if r.readDB != nil {
-		return r.readDB
-	}
-	return r.db
 }
 
 func (r *GORMUserRepository) Create(ctx context.Context, user *domain.User) error {
@@ -53,39 +42,19 @@ func (r *GORMUserRepository) Delete(ctx context.Context, id uint) error {
 }
 
 func (r *GORMUserRepository) GetByID(ctx context.Context, id uint) (*domain.User, error) {
-	var user domain.User
-	err := r.reader().WithContext(ctx).First(&user, id).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	return &user, err
+	return firstOrNotFound[domain.User](r.reader().WithContext(ctx).Where("id = ?", id))
 }
 
 func (r *GORMUserRepository) GetByUUID(ctx context.Context, uuid string) (*domain.User, error) {
-	var user domain.User
-	err := r.reader().WithContext(ctx).Where("uuid = ?", uuid).First(&user).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	return &user, err
+	return firstOrNotFound[domain.User](r.reader().WithContext(ctx).Where("uuid = ?", uuid))
 }
 
 func (r *GORMUserRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
-	var user domain.User
-	err := r.reader().WithContext(ctx).Where("email = ?", email).First(&user).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	return &user, err
+	return firstOrNotFound[domain.User](r.reader().WithContext(ctx).Where("email = ?", email))
 }
 
 func (r *GORMUserRepository) GetBySubToken(ctx context.Context, token string) (*domain.User, error) {
-	var user domain.User
-	err := r.reader().WithContext(ctx).Where("sub_token = ?", token).First(&user).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domain.ErrNotFound
-	}
-	return &user, err
+	return firstOrNotFound[domain.User](r.reader().WithContext(ctx).Where("sub_token = ?", token))
 }
 
 func (r *GORMUserRepository) UpdateFields(ctx context.Context, id uint, values map[string]interface{}) error {

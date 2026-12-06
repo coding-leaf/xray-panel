@@ -70,33 +70,28 @@ func newDefaultHTTPClient() *http.Client {
 	}
 }
 
-// Sync posts a heartbeat and optional traffic batch to Master and decodes the SyncResponse.
-func (c *Client) Sync(ctx context.Context, req *SyncRequest) (*SyncResponse, error) {
-	if req == nil {
-		return nil, errors.New("sync request is nil")
+func (c *Client) postJSON(ctx context.Context, endpoint, label string, payloadObj any) ([]byte, error) {
+	payload, err := json.Marshal(payloadObj)
+	if err != nil {
+		return nil, fmt.Errorf("marshal %s: %w", label, err)
 	}
 
-	payload, err := json.Marshal(req)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("marshal sync request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.syncURL, bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("create sync http request: %w", err)
+		return nil, fmt.Errorf("create %s http request: %w", label, err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.token)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("post sync request: %w", err)
+		return nil, fmt.Errorf("post %s: %w", label, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSyncResponseBytes))
 	if err != nil {
-		return nil, fmt.Errorf("read sync response body: %w", err)
+		return nil, fmt.Errorf("read %s response body: %w", label, err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -104,7 +99,20 @@ func (c *Client) Sync(ctx context.Context, req *SyncRequest) (*SyncResponse, err
 		if len(preview) > maxErrorBodyPreview {
 			preview = preview[:maxErrorBodyPreview] + "..."
 		}
-		return nil, fmt.Errorf("master sync returned status %d: %s", resp.StatusCode, preview)
+		return nil, fmt.Errorf("master %s returned status %d: %s", label, resp.StatusCode, preview)
+	}
+	return body, nil
+}
+
+// Sync posts a heartbeat and optional traffic batch to Master and decodes the SyncResponse.
+func (c *Client) Sync(ctx context.Context, req *SyncRequest) (*SyncResponse, error) {
+	if req == nil {
+		return nil, errors.New("sync request is nil")
+	}
+
+	body, err := c.postJSON(ctx, c.syncURL, "sync", req)
+	if err != nil {
+		return nil, err
 	}
 
 	var syncResp SyncResponse
@@ -123,36 +131,7 @@ func (c *Client) ReportCommandResult(ctx context.Context, res *CommandResult) er
 		return errors.New("command result and id are required")
 	}
 
-	payload, err := json.Marshal(res)
-	if err != nil {
-		return fmt.Errorf("marshal command result: %w", err)
-	}
-
 	endpoint := c.baseURL + "/api/agent/commands/" + url.PathEscape(strings.TrimSpace(res.ID)) + "/result"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("create command result http request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+c.token)
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("post command result: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSyncResponseBytes))
-	if err != nil {
-		return fmt.Errorf("read command result response body: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		preview := strings.TrimSpace(string(body))
-		if len(preview) > maxErrorBodyPreview {
-			preview = preview[:maxErrorBodyPreview] + "..."
-		}
-		return fmt.Errorf("master command result returned status %d: %s", resp.StatusCode, preview)
-	}
-	return nil
+	_, err := c.postJSON(ctx, endpoint, "command result", res)
+	return err
 }

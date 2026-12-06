@@ -118,6 +118,7 @@ import { computed } from 'vue'
 import { Pencil, Trash2 } from 'lucide-vue-next'
 import type { OutboundProbeResult } from '../../../api/nodes'
 import { useActiveNode } from '../../../composables/useActiveNode'
+import { parseJsonObject } from '../../../utils/xrayStream'
 import { matchManagedNodeForOutbound, type TopologyNode } from '../types'
 
 interface Props {
@@ -216,17 +217,9 @@ const formatSettingsSummary = (ob: any) => {
   if (ob.protocol === 'freedom') return '直连公网 (Freedom)'
   if (ob.protocol === 'blackhole') return '黑洞拦截 (Blackhole)'
   if (ob.protocol === 'wireguard') return 'Cloudflare WARP'
-  try {
-    const s = JSON.parse(ob.settingsJson || '{}')
-    if (s.vnext && s.vnext[0]) {
-      return `${s.vnext[0].address}:${s.vnext[0].port}`
-    }
-    if (s.servers && s.servers[0]) {
-      return `${s.servers[0].address}:${s.servers[0].port}`
-    }
-  } catch {
-    /* ignore */
-  }
+  const s = parseJsonObject(ob.settingsJson)
+  if (s.vnext?.[0]) return `${s.vnext[0].address}:${s.vnext[0].port}`
+  if (s.servers?.[0]) return `${s.servers[0].address}:${s.servers[0].port}`
   return ob.settingsJson || '{}'
 }
 </script>

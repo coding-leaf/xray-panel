@@ -19,8 +19,9 @@ import (
 	"time"
 
 	"panel/internal/adapter/xray"
-	xproto "panel/internal/adapter/xray/proto"
 	"panel/internal/domain"
+	"panel/internal/xrayrpc"
+	xproto "panel/internal/xrayrpc/proto"
 )
 
 func createTempCertAndKey(t *testing.T) (certFile, keyFile string) {
@@ -458,7 +459,7 @@ func TestBuildAccountMessage_ShadowsocksCipher(t *testing.T) {
 				Protocol:     "shadowsocks",
 				SettingsJSON: tt.settingsJSON,
 			}
-			msg, err := xray.BuildAccountMessage(inbound, user)
+			msg, err := xrayrpc.BuildAccountMessage(inbound, user)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -2340,7 +2341,7 @@ func TestXrayCompiler_VLESSFlowOverrideAndPriority(t *testing.T) {
 		}
 
 		// gRPC BuildAccountMessage consistency checks
-		reg := xray.DefaultProtocolRegistry()
+		reg := xrayrpc.DefaultProtocolRegistry()
 		msg, err := reg.BuildAccountMessage(&inbounds[0], &users[0])
 		if err != nil {
 			t.Fatalf("BuildAccountMessage failed: %v", err)
@@ -2742,6 +2743,91 @@ func TestXrayCompiler_EnablesStatsUserOnline(t *testing.T) {
 		t.Fatalf("expected remote policy.levels[0].statsUserOnline=true, got %+v", remoteCfg.Policy)
 	}
 	validateWithXrayCore(t, rawRemote)
+}
+
+func TestXrayCompiler_RejectsMalformedJSON(t *testing.T) {
+	compiler := xray.NewXrayCompiler()
+
+	t.Run("inbound malformed streamSettings", func(t *testing.T) {
+		inbounds := []domain.Inbound{{
+			Tag:            "bad-stream",
+			Port:           10001,
+			Protocol:       "vless",
+			Enabled:        true,
+			StreamSettings: `{invalid`,
+		}}
+		_, err := compiler.Compile(inbounds, nil, nil, nil, nil)
+		if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "streamSettings") {
+			t.Fatalf("expected ErrInvalidInput for malformed streamSettings, got %v", err)
+		}
+	})
+
+	t.Run("inbound malformed sniffing", func(t *testing.T) {
+		inbounds := []domain.Inbound{{
+			Tag:          "bad-sniff",
+			Port:         10002,
+			Protocol:     "vless",
+			Enabled:      true,
+			SniffingJSON: `{bad`,
+		}}
+		_, err := compiler.Compile(inbounds, nil, nil, nil, nil)
+		if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "sniffing") {
+			t.Fatalf("expected ErrInvalidInput for malformed sniffing, got %v", err)
+		}
+	})
+
+	t.Run("inbound malformed settings", func(t *testing.T) {
+		inbounds := []domain.Inbound{{
+			Tag:          "bad-settings",
+			Port:         10003,
+			Protocol:     "vless",
+			Enabled:      true,
+			SettingsJSON: `[not-an-object]`,
+		}}
+		_, err := compiler.Compile(inbounds, nil, nil, nil, nil)
+		if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "settings") {
+			t.Fatalf("expected ErrInvalidInput for malformed settings, got %v", err)
+		}
+	})
+
+	t.Run("inbound whitespace-only json remains valid", func(t *testing.T) {
+		inbounds := []domain.Inbound{{
+			Tag:            "ws-defaults",
+			Port:           10004,
+			Protocol:       "vless",
+			Enabled:        true,
+			StreamSettings: "   ",
+			SniffingJSON:   "\t\n",
+			SettingsJSON:   "  ",
+		}}
+		if _, err := compiler.Compile(inbounds, nil, nil, nil, nil); err != nil {
+			t.Fatalf("expected whitespace-only json to remain valid, got %v", err)
+		}
+	})
+
+	t.Run("outbound malformed streamSettings", func(t *testing.T) {
+		outbounds := []domain.Outbound{{
+			Tag:            "bad-ob-stream",
+			Protocol:       "vless",
+			StreamSettings: `{broken`,
+		}}
+		_, err := compiler.Compile(nil, outbounds, nil, nil, nil)
+		if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "streamSettings") {
+			t.Fatalf("expected ErrInvalidInput for malformed outbound streamSettings, got %v", err)
+		}
+	})
+
+	t.Run("outbound mux wrong json type rejected", func(t *testing.T) {
+		outbounds := []domain.Outbound{{
+			Tag:      "bad-ob-mux-type",
+			Protocol: "vless",
+			Mux:      `{"enabled":"not-a-bool"}`,
+		}}
+		_, err := compiler.Compile(nil, outbounds, nil, nil, nil)
+		if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "invalid mux json") {
+			t.Fatalf("expected ErrInvalidInput for wrong-type mux json, got %v", err)
+		}
+	})
 }
 
 

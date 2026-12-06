@@ -196,3 +196,115 @@ func TestGeoDataService_ShutdownCancelsInFlightUpdate(t *testing.T) {
 		t.Fatalf("expected TriggerUpdate after Shutdown to fail")
 	}
 }
+
+type panicCoreController struct{}
+
+func (panicCoreController) GetVersion(ctx context.Context) (string, error) {
+	return "Xray 1.8.24", nil
+}
+
+func (panicCoreController) RestartService(ctx context.Context) error {
+	panic("simulated restart panic")
+}
+
+func TestGeoDataService_RestartFailureSetsErrorState(t *testing.T) {
+	validPayload := bytes.Repeat([]byte("G"), int(geodata.DefaultMinFileSize)+1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(validPayload)
+	}))
+	defer srv.Close()
+
+	origGeoIP := geodata.DefaultGeoIPURLs
+	origGeoSite := geodata.DefaultGeoSiteURLs
+	geodata.DefaultGeoIPURLs = []string{srv.URL + "/geoip.dat"}
+	geodata.DefaultGeoSiteURLs = []string{srv.URL + "/geosite.dat"}
+	t.Cleanup(func() {
+		geodata.DefaultGeoIPURLs = origGeoIP
+		geodata.DefaultGeoSiteURLs = origGeoSite
+	})
+
+	tmpDir := t.TempDir()
+	mockCtrl := &mockCoreController{
+		version: "Xray 1.8.24",
+		err:     errors.New("systemd restart failed"),
+	}
+	svc := NewGeoDataService(filepath.Join(tmpDir, "xray"), mockCtrl, nil).WithGeoDataDir(tmpDir)
+
+	if err := svc.TriggerUpdate(); err != nil {
+		t.Fatalf("TriggerUpdate failed: %v", err)
+	}
+	svc.workerWG.Wait()
+
+	prog := svc.GetProgress()
+	if prog.IsUpdating {
+		t.Fatalf("expected IsUpdating=false after restart failure, got %+v", prog)
+	}
+	if prog.Step != "error" {
+		t.Fatalf("expected Step=error after restart failure, got %+v", prog)
+	}
+	if prog.Percentage == 100 {
+		t.Fatalf("expected Percentage not to claim 100 on restart failure, got %+v", prog)
+	}
+	if !strings.Contains(prog.Error, "systemd restart failed") {
+		t.Fatalf("expected restart error message in progress.Error, got %+v", prog)
+	}
+}
+
+func TestGeoDataService_WorkerPanicClearsIsUpdatingAndRecordsError(t *testing.T) {
+	validPayload := bytes.Repeat([]byte("G"), int(geodata.DefaultMinFileSize)+1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(validPayload)
+	}))
+	defer srv.Close()
+
+	origGeoIP := geodata.DefaultGeoIPURLs
+	origGeoSite := geodata.DefaultGeoSiteURLs
+	geodata.DefaultGeoIPURLs = []string{srv.URL + "/geoip.dat"}
+	geodata.DefaultGeoSiteURLs = []string{srv.URL + "/geosite.dat"}
+	t.Cleanup(func() {
+		geodata.DefaultGeoIPURLs = origGeoIP
+		geodata.DefaultGeoSiteURLs = origGeoSite
+	})
+
+	tmpDir := t.TempDir()
+	svc := NewGeoDataService(filepath.Join(tmpDir, "xray"), panicCoreController{}, nil).WithGeoDataDir(tmpDir)
+
+	if err := svc.TriggerUpdate(); err != nil {
+		t.Fatalf("TriggerUpdate failed: %v", err)
+	}
+	svc.workerWG.Wait()
+
+	prog := svc.GetProgress()
+	if prog.IsUpdating {
+		t.Fatalf("expected IsUpdating=false after worker panic, got %+v", prog)
+	}
+	if prog.Step != "error" {
+		t.Fatalf("expected Step=error after worker panic, got %+v", prog)
+	}
+	if !strings.Contains(prog.Error, "simulated restart panic") {
+		t.Fatalf("expected panic description in progress.Error, got %+v", prog)
+	}
+}
+
+func TestGeoDataService_MkdirAllFailureSetsErrorState(t *testing.T) {
+	tmpDir := t.TempDir()
+	blockingFile := filepath.Join(tmpDir, "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("create blocking file failed: %v", err)
+	}
+	badDir := filepath.Join(blockingFile, "subdir")
+
+	svc := NewGeoDataService(filepath.Join(tmpDir, "xray"), nil, nil).WithGeoDataDir(badDir)
+	if err := svc.TriggerUpdate(); err != nil {
+		t.Fatalf("TriggerUpdate failed: %v", err)
+	}
+	svc.workerWG.Wait()
+
+	prog := svc.GetProgress()
+	if prog.IsUpdating || prog.Step != "error" || prog.Error == "" {
+		t.Fatalf("expected error state on MkdirAll failure, got %+v", prog)
+	}
+}
+

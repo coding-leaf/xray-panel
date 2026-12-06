@@ -37,22 +37,8 @@ func NewNodeHandler(nodeSvc *service.NodeService, auditSvc ...*service.AuditLogS
 	return h
 }
 
-func parseUintIDParam(c *gin.Context, name string) (uint, bool) {
-	id, err := strconv.Atoi(c.Param(name))
-	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid node id"})
-		return 0, false
-	}
-	return uint(id), true
-}
-
 func parseNodeOrMasterIDParam(c *gin.Context, name string) (uint, bool) {
-	id, err := strconv.Atoi(c.Param(name))
-	if err != nil || id < 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid node id"})
-		return 0, false
-	}
-	return uint(id), true
+	return parseUintParam(c, name, "node id", true)
 }
 
 func (h *NodeHandler) List(c *gin.Context) {
@@ -65,36 +51,27 @@ func (h *NodeHandler) List(c *gin.Context) {
 }
 
 func (h *NodeHandler) Get(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
 	node, err := h.nodeSvc.GetNode(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		writeInternalError(c, "failed to get node", err)
+		writeDomainError(c, err, "failed to get node")
 		return
 	}
 	c.JSON(http.StatusOK, node)
 }
 
 func (h *NodeHandler) Create(c *gin.Context) {
-	var dto domain.CreateNodeDTO
-	if err := c.ShouldBindJSON(&dto); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	dto, ok := bindJSON[domain.CreateNodeDTO](c)
+	if !ok {
 		return
 	}
 
 	res, err := h.nodeSvc.CreateNode(c.Request.Context(), dto)
 	if err != nil {
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to create node", err)
+		writeDomainError(c, err, "failed to create node")
 		return
 	}
 
@@ -104,27 +81,18 @@ func (h *NodeHandler) Create(c *gin.Context) {
 }
 
 func (h *NodeHandler) Update(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
-	var dto domain.UpdateNodeDTO
-	if err := c.ShouldBindJSON(&dto); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	dto, ok := bindJSON[domain.UpdateNodeDTO](c)
+	if !ok {
 		return
 	}
 
 	node, err := h.nodeSvc.UpdateNode(c.Request.Context(), id, dto)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to update node", err)
+		writeDomainError(c, err, "failed to update node")
 		return
 	}
 
@@ -133,43 +101,27 @@ func (h *NodeHandler) Update(c *gin.Context) {
 }
 
 func (h *NodeHandler) Dependencies(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
 	deps, err := h.nodeSvc.GetNodeDependencies(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		writeInternalError(c, "failed to get node dependencies", err)
+		writeDomainError(c, err, "failed to get node dependencies")
 		return
 	}
 	c.JSON(http.StatusOK, deps)
 }
 
 func (h *NodeHandler) Delete(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
 	action := strings.TrimSpace(c.Query("action"))
 	deletedTags, err := h.nodeSvc.DeleteNodeWithAction(c.Request.Context(), id, action)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		if errors.Is(err, domain.ErrNodeHasInbounds) {
-			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to delete node", err)
+		writeDomainError(c, err, "failed to delete node")
 		return
 	}
 
@@ -192,17 +144,13 @@ func (h *NodeHandler) Delete(c *gin.Context) {
 }
 
 func (h *NodeHandler) RotateToken(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
 	res, err := h.nodeSvc.RotateToken(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		writeInternalError(c, "failed to rotate node token", err)
+		writeDomainError(c, err, "failed to rotate node token")
 		return
 	}
 
@@ -212,17 +160,13 @@ func (h *NodeHandler) RotateToken(c *gin.Context) {
 }
 
 func (h *NodeHandler) ResetTraffic(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
 	node, err := h.nodeSvc.ResetNodeCycleTraffic(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		writeInternalError(c, "failed to reset node traffic", err)
+		writeDomainError(c, err, "failed to reset node traffic")
 		return
 	}
 
@@ -231,7 +175,7 @@ func (h *NodeHandler) ResetTraffic(c *gin.Context) {
 }
 
 func (h *NodeHandler) InstallScript(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
@@ -243,15 +187,7 @@ func (h *NodeHandler) InstallScript(c *gin.Context) {
 
 	script, err := h.nodeSvc.RenderInstallScript(c.Request.Context(), id, masterURL)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to render node install script", err)
+		writeDomainError(c, err, "failed to render node install script")
 		return
 	}
 
@@ -266,27 +202,19 @@ func (h *NodeHandler) InstallScript(c *gin.Context) {
 }
 
 func (h *NodeHandler) GetCommandStatus(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
 	commandID := strings.TrimSpace(c.Param("commandId"))
 	if commandID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid command id"})
+		writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, "invalid command id")
 		return
 	}
 
 	snap, err := h.nodeSvc.GetNodeCommandStatus(c.Request.Context(), id, commandID)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "command not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to get node command status", err)
+		writeDomainError(c, err, "failed to get node command status")
 		return
 	}
 
@@ -294,7 +222,7 @@ func (h *NodeHandler) GetCommandStatus(c *gin.Context) {
 }
 
 func (h *NodeHandler) TriggerAgentUpgrade(c *gin.Context) {
-	id, ok := parseUintIDParam(c, "id")
+	id, ok := parsePositiveUintID(c, "id", "node id")
 	if !ok {
 		return
 	}
@@ -302,22 +230,14 @@ func (h *NodeHandler) TriggerAgentUpgrade(c *gin.Context) {
 	var req domain.AgentUpgradeRequest
 	if c.Request.Body != nil && c.Request.ContentLength != 0 {
 		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			writeJSONError(c, http.StatusBadRequest, ErrCodeInvalidInput, err.Error())
 			return
 		}
 	}
 
 	res, err := h.nodeSvc.TriggerAgentUpgrade(c.Request.Context(), id, req)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to trigger agent upgrade", err)
+		writeDomainError(c, err, "failed to trigger agent upgrade")
 		return
 	}
 
@@ -337,15 +257,7 @@ func (h *NodeHandler) GetOutboundRTT(c *gin.Context) {
 
 	res, err := h.nodeSvc.GetNodeOutboundRTT(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to get outbound rtt", err)
+		writeDomainError(c, err, "failed to get outbound rtt")
 		return
 	}
 
@@ -360,15 +272,7 @@ func (h *NodeHandler) ProbeOutboundRTT(c *gin.Context) {
 
 	res, err := h.nodeSvc.TriggerNodeOutboundProbe(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
-			return
-		}
-		if errors.Is(err, domain.ErrInvalidInput) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		writeInternalError(c, "failed to probe outbound rtt", err)
+		writeDomainError(c, err, "failed to probe outbound rtt")
 		return
 	}
 

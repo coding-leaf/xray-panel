@@ -276,7 +276,8 @@
 import { ref, computed, watch } from 'vue'
 import { Zap, Copy, QrCode, ShieldCheck, Sparkles, AlertCircle, RotateCcw } from 'lucide-vue-next'
 import QrcodeVue from 'qrcode.vue'
-import api from '../../../api'
+import { createUserTicket } from '../../../api'
+import { getErrorMessage } from '../../../utils/error'
 import { toast } from '../../../utils/toast'
 import { copyText } from '../../../utils/clipboard'
 import { UserSubscriptionService } from '../services/subscription'
@@ -353,14 +354,14 @@ const generateUserTicket = async () => {
   if (!userId.value) return
   generatingTicket.value = true
   try {
-    const res: any = await api.post(`/users/${userId.value}/tickets`, {
+    const res = await createUserTicket(userId.value, {
       ttl_minutes: ticketTTL.value,
       max_uses: ticketMaxUses.value,
     })
     generatedTicket.value = res
     toast.success('安全提取码已生成')
-  } catch (err: any) {
-    toast.error('生成提取码失败：' + (err.message || err))
+  } catch (err) {
+    toast.error('生成提取码失败：' + getErrorMessage(err))
   } finally {
     generatingTicket.value = false
   }

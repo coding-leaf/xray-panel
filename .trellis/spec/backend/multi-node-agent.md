@@ -33,7 +33,7 @@ ignore:
 
 ## 2. Agent 状态持久化、stat 缓存与 ACK 节流
 
-- **Agent 状态持久化（`spoolDir` 三文件）与稳态零无谓 `fsync`**：`pending_batch.json`（单未确认流量批次，损坏隔离为 `.corrupt`，`Ack` 校验 `BatchID`）、`quota_state.json`（离线配额与 95% 本地硬熔断标记，复用 `domain.CalcTrafficByMode`/`ReachedQuotaThreshold`）、`sync_state.json`（与磁盘 SHA-256 比对避免 Agent 健康重启触发 Xray reload）。稳态下 `SyncStateStore.Save`（对比 `syncStateEqual` 且文件存在）与 `QuotaStore.UpdatePolicy`（策略/熔断/待计字节无变化）均跳过写盘与 `f.Sync()`，实现零无谓 `fsync`。
+- **Agent 状态持久化（`spoolDir` 三文件）与稳态零无谓 `fsync`**：`pending_batch.json`（单未确认流量批次，损坏隔离为 `.corrupt`，`Ack` 校验 `BatchID`）、`quota_state.json`（离线配额与 95% 本地硬熔断标记，复用 `domain.CalcTrafficByMode`/`ReachedQuotaThreshold`）、`sync_state.json`（与磁盘 SHA-256 比对避免 Agent 健康重启触发 Xray reload）统一由零重依赖泛型 `atomicJSONFile[T]`（`internal/agent/atomic_json.go`）承载原子落盘与 `.corrupt` 隔离。稳态下 `SyncStateStore.Save`（对比 `syncStateEqual` 且文件存在）与 `QuotaStore.UpdatePolicy`（策略/熔断/待计字节无变化）均跳过写盘与 `f.Sync()`，实现零无谓 `fsync`。
 - **`ConfigManager` stat 缓存与 ACK 节流红线**：`ConfigManager` 对 `HashCurrentConfig` 与 `InspectConfigInbounds` 按 `(size, modTime)` 缓存哈希与入站元数据（写盘或回滚后立即失效），消除稳态心跳重复读盘；`reconcileSyncResponse` 仅在配置落盘或用户列表变更（`!resp.UsersUnchanged || persisted`）时返回 `applied=true` 触发 1 次轻量确认 `sendConfigAck`（`HostMetrics: nil, TrafficBatch: nil`），纯本机漂移自愈严禁额外发 ACK，且 Master 对 `ConfigUnchanged && UsersUnchanged` 的响应不得触发递归 ACK。
 
 ---

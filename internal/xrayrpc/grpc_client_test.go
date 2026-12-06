@@ -2,6 +2,7 @@ package xrayrpc
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -267,5 +268,28 @@ func TestIsOnlineStatNotFoundError_ToleratesUnimplemented(t *testing.T) {
 	}
 	if isOnlineStatNotFoundError(status.Error(codes.Unavailable, "connection refused")) {
 		t.Fatal("expected gRPC Unavailable to remain an error")
+	}
+}
+
+func TestTrojanAdapter_CompileClients_RejectsMalformedSettingsJSON(t *testing.T) {
+	adapter := &TrojanAdapter{}
+
+	_, err := adapter.CompileClients(&domain.Inbound{
+		Tag:          "trojan-bad",
+		Protocol:     "trojan",
+		SettingsJSON: `{malformed`,
+	}, nil, nil)
+	if !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for malformed trojan settings json, got %v", err)
+	}
+
+	for _, validEmpty := range []string{"", "   ", "null", "{}"} {
+		if _, err := adapter.CompileClients(&domain.Inbound{
+			Tag:          "trojan-empty",
+			Protocol:     "trojan",
+			SettingsJSON: validEmpty,
+		}, nil, nil); err != nil {
+			t.Fatalf("expected %q to succeed, got %v", validEmpty, err)
+		}
 	}
 }

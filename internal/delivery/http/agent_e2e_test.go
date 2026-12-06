@@ -21,12 +21,13 @@ import (
 
 	"panel/internal/adapter/repository"
 	"panel/internal/adapter/xray"
-	"panel/internal/adapter/xray/proto"
 	"panel/internal/agent"
 	deliveryHTTP "panel/internal/delivery/http"
 	"panel/internal/delivery/http/middleware"
 	"panel/internal/domain"
 	"panel/internal/service"
+	"panel/internal/xrayrpc"
+	"panel/internal/xrayrpc/proto"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -1993,7 +1994,7 @@ func (s *liveXrayGRPCSimulator) reloadFromDisk(cfgPath string) {
 			if ib.Settings.Method != "" {
 				domInb.SettingsJSON = fmt.Sprintf(`{"method":%q}`, ib.Settings.Method)
 			}
-			accMsg, accErr := xray.BuildAccountMessage(domInb, &domain.User{
+			accMsg, accErr := xrayrpc.BuildAccountMessage(domInb, &domain.User{
 				Email: cl.Email,
 				UUID:  uid,
 				Flow:  cl.Flow,

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"panel/internal/domain"
+	"panel/internal/pkg/safego"
 	"panel/internal/xrayrpc/proto"
 
 	"golang.org/x/sync/errgroup"
@@ -472,27 +473,29 @@ func (c *GRPCClient) QueryUsersOnlineIPs(ctx context.Context, emails []string) (
 	for _, email := range unique {
 		email := email
 		g.Go(func() error {
-			if gCtx.Err() != nil {
-				return nil
-			}
-			ips, err := c.GetUserOnlineIPs(gCtx, email)
-			if err != nil {
-				mu.Lock()
-				if firstErr == nil {
-					firstErr = err
+			return safego.RunErr("xrayrpc.query_online_ips", func() error {
+				if gCtx.Err() != nil {
+					return nil
 				}
-				mu.Unlock()
-				if status.Code(err) == codes.Unimplemented || status.Code(err) == codes.Unavailable {
-					return err
+				ips, err := c.GetUserOnlineIPs(gCtx, email)
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					if status.Code(err) == codes.Unimplemented || status.Code(err) == codes.Unavailable {
+						return err
+					}
+					return nil
+				}
+				if len(ips) > 0 {
+					mu.Lock()
+					result[email] = ips
+					mu.Unlock()
 				}
 				return nil
-			}
-			if len(ips) > 0 {
-				mu.Lock()
-				result[email] = ips
-				mu.Unlock()
-			}
-			return nil
+			})
 		})
 	}
 

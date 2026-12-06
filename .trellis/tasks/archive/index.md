@@ -8,3 +8,4 @@
 | 2026-12-04 | online-ip-limit | online-ip-limit | [delivery.md](2026-12-04-online-ip-limit/delivery.md) |
 | 2026-12-04 | agent-ota-and-rtt-probe | agent-ota-and-rtt-probe | [delivery.md](2026-12-04-agent-ota-and-rtt-probe/delivery.md) |
 | 2026-12-06 | web-perf-turbo | Web loading and route switching performance optimization | [plan.md](2026-12-06-web-perf-turbo/plan.md) |
+| 2026-12-06 | codebase-hardening-and-slimming | codebase-hardening-and-slimming | [plan.md](2026-12-06-codebase-hardening-and-slimming/plan.md) |

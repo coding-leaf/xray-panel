@@ -12,7 +12,13 @@ import {
 import { getErrorMessage } from '../../../utils/error'
 import { safeJsonParse } from '../../../utils/json'
 import { toast } from '../../../utils/toast'
-import { parseInboundStream, parseJsonObject, splitDelimitedList } from '../../../utils/xrayStream'
+import {
+  extractInboundClients,
+  extractRealityTarget,
+  parseInboundStream,
+  parseJsonObject,
+  splitDelimitedList,
+} from '../../../utils/xrayStream'
 import { useActiveNode } from '../../../composables/useActiveNode'
 import { runConfirmedAction } from '../../../composables/useConfirmedAction'
 import type { InboundItem } from '../types'
@@ -96,7 +102,19 @@ export function getInboundRuntimeState(
     if (inb.isAlive) {
       const proto = String(inb.protocol || '').toLowerCase()
       const network = getStreamNetwork(inb).toLowerCase()
-      const isUdp = proto === 'hysteria2' || network === 'mkcp' || network === 'kcp'
+      const dokoNet =
+        proto === 'dokodemo-door'
+          ? (() => {
+              const s = parseJsonObject(inb.settingsJson)
+              const raw =
+                (typeof s.network === 'string' && s.network.trim()) ||
+                (typeof s.allowedNetwork === 'string' && s.allowedNetwork.trim()) ||
+                ''
+              return raw.toLowerCase()
+            })()
+          : ''
+      const isUdp =
+        proto === 'hysteria2' || network === 'mkcp' || network === 'kcp' || dokoNet === 'udp'
       if (isUdp) {
         return {
           label: '核心运行中',
@@ -243,14 +261,16 @@ export function getSniffingConfig(inb: any): {
   return Object.keys(s).length > 0 ? (s as any) : null
 }
 
+const DYNAMIC_USER_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks']
+
 export function getClientCount(inb: any, usersList: any[] = []): number {
-  if (['socks', 'http', 'dokodemo-door'].includes(inb.protocol)) return 0
+  if (!DYNAMIC_USER_PROTOCOLS.includes(inb?.protocol)) return 0
   if (Array.isArray(usersList) && usersList.length > 0) {
     return usersList.filter((u: any) =>
       splitDelimitedList(u.inboundTags || u.inboundTag).includes(inb.tag)
     ).length
   }
-  return parseJsonObject(inb?.settingsJson).clients?.length || 0
+  return extractInboundClients(parseJsonObject(inb?.settingsJson)).length
 }
 
 export function getInboundRealityOverallStatus(tag: string, summary: RealitySummaryStatus | null) {
@@ -288,6 +308,9 @@ export function getInboundRealityOverallStatus(tag: string, summary: RealitySumm
 export function getInboundRealityField(inb: any, field: string): string {
   const reality = parseInboundStream(inb).realitySettings
   if (!reality) return ''
+  if (field === 'target' || field === 'dest') {
+    return extractRealityTarget(reality)
+  }
   if ((field === 'serverNames' || field === 'shortIds') && Array.isArray(reality[field])) {
     return reality[field].join(', ')
   }
@@ -295,12 +318,10 @@ export function getInboundRealityField(inb: any, field: string): string {
 }
 
 export function getAssignedUserEmails(inb: any, usersList: any[] = []): string[] {
+  if (!DYNAMIC_USER_PROTOCOLS.includes(inb?.protocol)) return []
   const result: string[] = []
-  const clients = parseJsonObject(inb?.settingsJson).clients
-  if (Array.isArray(clients)) {
-    for (const c of clients) {
-      if (c.email) result.push(c.email)
-    }
+  for (const c of extractInboundClients(parseJsonObject(inb?.settingsJson))) {
+    if (c?.email) result.push(c.email)
   }
   if (Array.isArray(usersList)) {
     for (const u of usersList) {

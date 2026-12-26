@@ -188,42 +188,47 @@
           >{{ formatJsonPretty(outbound.streamSettings) }}</pre>
       </div>
 
-      <!-- Mux & XUDP details -->
-      <div
-        v-if="parseMuxConfig(outbound.mux)"
-        class="p-4 rounded-lg bg-card border border-border space-y-3"
-      >
+      <!-- Multiplex & XUDP details -->
+      <div v-if="muxConfig" class="p-4 rounded-lg bg-card border border-border space-y-3">
         <h4 class="text-xs font-semibold text-purple-400 font-mono flex items-center gap-1.5">
           <Shuffle class="w-3.5 h-3.5" />
-          <span>连接多路复用 (Mux & XUDP)</span>
+          <span>连接多路复用 (Multiplex & XUDP)</span>
         </h4>
         <div class="space-y-2 text-xs font-mono">
           <div class="flex justify-between py-1 border-b border-border/40">
             <span class="text-muted-foreground">多路复用状态</span>
-            <span class="text-purple-300 font-semibold">已启用 (Enabled)</span>
-          </div>
-          <div class="flex justify-between py-1 border-b border-border/40">
-            <span class="text-muted-foreground">TCP 最大并发 (concurrency)</span>
-            <span class="text-foreground">{{
-              parseMuxConfig(outbound.mux)!.concurrency === -1
-                ? '关闭 TCP 复用 (-1)'
-                : parseMuxConfig(outbound.mux)!.concurrency
+            <span class="text-purple-300 font-semibold">{{
+              muxConfig.isLegacy
+                ? '已启用 (遗留 mux，重存后迁入 settings.multiplex)'
+                : '已启用 (settings.multiplex)'
             }}</span>
           </div>
           <div class="flex justify-between py-1 border-b border-border/40">
-            <span class="text-muted-foreground">XUDP 最大并发 (xudpConcurrency)</span>
+            <span class="text-muted-foreground">共享主池最大子连接 (maxInnerConns)</span>
             <span class="text-foreground">{{
-              parseMuxConfig(outbound.mux)!.xudpConcurrency === -1
-                ? '关闭 UDP 复用 (-1)'
-                : parseMuxConfig(outbound.mux)!.xudpConcurrency === 0
-                  ? '与 TCP 共享连接 (0)'
-                  : parseMuxConfig(outbound.mux)!.xudpConcurrency
+              muxConfig.maxInnerConns === 0 ? '已关闭 (0)' : muxConfig.maxInnerConns
+            }}</span>
+          </div>
+          <div class="flex justify-between py-1 border-b border-border/40">
+            <span class="text-muted-foreground">独立 XUDP 池 (xudpMaxInnerConns)</span>
+            <span class="text-foreground">{{
+              muxConfig.xudpMaxInnerConns > 0 ? muxConfig.xudpMaxInnerConns : '共享主池 (0)'
             }}</span>
           </div>
           <div class="flex justify-between py-1 border-b border-border/40">
             <span class="text-muted-foreground">UDP 443 (QUIC) 策略</span>
-            <span class="text-foreground font-semibold">{{
-              parseMuxConfig(outbound.mux)!.xudpProxyUDP443
+            <span class="text-foreground font-semibold">{{ muxConfig.xudpProxyUDP443 }}</span>
+          </div>
+          <div class="flex justify-between py-1 border-b border-border/40">
+            <span class="text-muted-foreground">主池最大复用次数 (maxReuseTimes)</span>
+            <span class="text-foreground">{{
+              muxConfig.maxReuseTimes > 0 ? muxConfig.maxReuseTimes : '1024 (默认)'
+            }}</span>
+          </div>
+          <div class="flex justify-between py-1 border-b border-border/40">
+            <span class="text-muted-foreground">XUDP 最大复用次数 (xudpMaxReuseTimes)</span>
+            <span class="text-foreground">{{
+              muxConfig.xudpMaxReuseTimes > 0 ? muxConfig.xudpMaxReuseTimes : '1024 (默认)'
             }}</span>
           </div>
         </div>
@@ -286,7 +291,7 @@
       >
         <div class="flex items-center justify-between">
           <h4 class="text-xs font-semibold text-muted-foreground font-mono">
-            多路复用配置 JSON (mux)
+            遗留顶层 mux（Xray v26.12+ 已忽略，重新保存后自动清理）
           </h4>
           <Button
             variant="ghost"
@@ -357,4 +362,6 @@ const isOpen = computed({
   get: () => props.modelValue,
   set: (val: boolean) => emit('update:modelValue', val),
 })
+
+const muxConfig = computed(() => (props.outbound ? parseMuxConfig(props.outbound) : null))
 </script>

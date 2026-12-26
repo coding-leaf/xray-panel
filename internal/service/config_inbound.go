@@ -193,11 +193,16 @@ func isPureUDPInbound(ib domain.Inbound) bool {
 		return false
 	}
 	var settings struct {
-		Network string `json:"network"`
+		Network        string `json:"network"`
+		AllowedNetwork string `json:"allowedNetwork"`
 	}
 	if ib.SettingsJSON != "" {
 		if err := json.Unmarshal([]byte(ib.SettingsJSON), &settings); err == nil {
-			if netVal := strings.TrimSpace(settings.Network); netVal != "" {
+			netVal := strings.TrimSpace(settings.Network)
+			if netVal == "" {
+				netVal = strings.TrimSpace(settings.AllowedNetwork)
+			}
+			if netVal != "" {
 				return isPureUDPNetwork(netVal)
 			}
 		}
@@ -254,10 +259,23 @@ func probeInboundAddr(ctx context.Context, addr string) (int64, bool) {
 	return elapsed, true
 }
 
-func (s *ConfigService) CreateInbound(ctx context.Context, inbound *domain.Inbound) error {
-	if inbound.Tag == "" {
-		return fmt.Errorf("%w: tag is required", domain.ErrInvalidInput)
+func normalizeAndValidateInboundTag(tag string) (string, error) {
+	trimmed := strings.TrimSpace(tag)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: tag is required", domain.ErrInvalidInput)
 	}
+	if strings.EqualFold(trimmed, "api") {
+		return "", fmt.Errorf("%w: inbound tag %q is reserved", domain.ErrInvalidInput, trimmed)
+	}
+	return trimmed, nil
+}
+
+func (s *ConfigService) CreateInbound(ctx context.Context, inbound *domain.Inbound) error {
+	tag, err := normalizeAndValidateInboundTag(inbound.Tag)
+	if err != nil {
+		return err
+	}
+	inbound.Tag = tag
 	if inbound.SubExposed == nil {
 		v := true
 		inbound.SubExposed = &v
@@ -308,6 +326,15 @@ func (s *ConfigService) CreateInbound(ctx context.Context, inbound *domain.Inbou
 }
 
 func (s *ConfigService) UpdateInbound(ctx context.Context, inbound *domain.Inbound) error {
+	if inbound.ID == 0 {
+		return fmt.Errorf("%w: inbound id is required", domain.ErrInvalidInput)
+	}
+	tag, err := normalizeAndValidateInboundTag(inbound.Tag)
+	if err != nil {
+		return err
+	}
+	inbound.Tag = tag
+
 	if inbound.NodeID != 0 && s.nodeRepo != nil {
 		if _, err := s.nodeRepo.GetByID(ctx, inbound.NodeID); err != nil {
 			return fmt.Errorf("target node %d lookup failed: %w", inbound.NodeID, err)
@@ -317,60 +344,191 @@ func (s *ConfigService) UpdateInbound(ctx context.Context, inbound *domain.Inbou
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var prevNodeID uint
-	hasPrev := false
-	var existing *domain.Inbound
-	var existingSnapshot *domain.Inbound
-	if inbound.ID > 0 {
-		if ex, err := s.inboundRepo.GetByID(ctx, inbound.ID); err == nil && ex != nil {
-			existing = ex
-			cp := *ex
-			if ex.SubExposed != nil {
-				subExp := *ex.SubExposed
-				cp.SubExposed = &subExp
-			}
-			existingSnapshot = &cp
-			prevNodeID = ex.NodeID
-			hasPrev = true
-		}
+	ex, err := s.inboundRepo.GetByID(ctx, inbound.ID)
+	if err != nil {
+		return err
 	}
+	if ex == nil {
+		return domain.ErrNotFound
+	}
+
+	existingSnapshot := *ex
+	if ex.SubExposed != nil {
+		subExp := *ex.SubExposed
+		existingSnapshot.SubExposed = &subExp
+	}
+	prevNodeID := ex.NodeID
+	oldTag := strings.TrimSpace(ex.Tag)
+	newTag := inbound.Tag
+	tagChanged := oldTag != "" && oldTag != newTag
+
 	if inbound.SubExposed == nil {
 		v := true
-		if existing != nil && existing.SubExposed != nil {
-			v = *existing.SubExposed
+		if ex.SubExposed != nil {
+			v = *ex.SubExposed
 		}
 		inbound.SubExposed = &v
+	}
+
+	if tagChanged {
+		if other, lookupErr := s.inboundRepo.GetByTag(ctx, newTag); lookupErr == nil && other != nil && other.ID != inbound.ID {
+			return fmt.Errorf("%w: inbound tag %q already exists", domain.ErrAlreadyExists, newTag)
+		} else if lookupErr != nil && !errors.Is(lookupErr, domain.ErrNotFound) {
+			return fmt.Errorf("check existing inbound %q failed: %w", newTag, lookupErr)
+		}
+	}
+
+	// Pre-read and compute user tag patches & remote routing patch before mutating DB.
+	type userTagPatch struct {
+		orig         domain.User
+		newTags      string
+		newLegacyTag string
+	}
+	var affectedUsers []userTagPatch
+	if tagChanged && s.userRepo != nil {
+		users, listErr := s.userRepo.ListAll(ctx)
+		if listErr != nil {
+			return fmt.Errorf("list users before renaming inbound %q to %q failed: %w", oldTag, newTag, listErr)
+		}
+		for _, u := range users {
+			newTags, newLegacyTag, changed := domain.RenameInboundTag(u.InboundTags, u.InboundTag, oldTag, newTag)
+			if !changed {
+				continue
+			}
+			affectedUsers = append(affectedUsers, userTagPatch{
+				orig:         u,
+				newTags:      newTags,
+				newLegacyTag: newLegacyTag,
+			})
+		}
+	}
+
+	type remoteRoutingPatch struct {
+		nodeID          uint
+		outboundsJSON   string
+		origRoutingJSON string
+		newRoutingJSON  string
+		dnsJSON         string
+		applied         bool
+	}
+	var remotePatch *remoteRoutingPatch
+	if tagChanged && prevNodeID != 0 && prevNodeID == inbound.NodeID && s.nodeRepo != nil {
+		prevNode, nodeErr := s.nodeRepo.GetByID(ctx, prevNodeID)
+		if nodeErr != nil {
+			return fmt.Errorf("load node %d before renaming inbound %q to %q failed: %w", prevNodeID, oldTag, newTag, nodeErr)
+		}
+		if strings.TrimSpace(prevNode.RoutingJSON) != "" {
+			rawCfg, parseErr := parseNodeRouting(prevNode.RoutingJSON)
+			if parseErr != nil {
+				return fmt.Errorf("parse node %d routing before renaming inbound %q to %q failed: %w", prevNodeID, oldTag, newTag, parseErr)
+			}
+			if rawCfg != nil && renameInboundTagInRouting(rawCfg, oldTag, newTag) {
+				encoded, marshalErr := json.Marshal(rawCfg)
+				if marshalErr != nil {
+					return fmt.Errorf("marshal node %d routing after renaming inbound %q to %q failed: %w", prevNodeID, oldTag, newTag, marshalErr)
+				}
+				remotePatch = &remoteRoutingPatch{
+					nodeID:          prevNodeID,
+					outboundsJSON:   prevNode.OutboundsJSON,
+					origRoutingJSON: prevNode.RoutingJSON,
+					newRoutingJSON:  string(encoded),
+					dnsJSON:         prevNode.DNSJSON,
+				}
+			}
+		}
+	}
+
+	invalidateAffected := func() {
+		if prevNodeID != 0 {
+			s.invalidateNodeCache(prevNodeID)
+		}
+		if inbound.NodeID != 0 && inbound.NodeID != prevNodeID {
+			s.invalidateNodeCache(inbound.NodeID)
+		}
+	}
+
+	var updatedUserSnapshots []domain.User
+	rollback := func(includeCacheInvalidation bool) {
+		compCtx, cancel := createCompensatingContext(ctx, 15*time.Second)
+		defer cancel()
+		if remotePatch != nil && remotePatch.applied {
+			if rbErr := s.nodeRepo.UpdateNodeConfig(compCtx, remotePatch.nodeID, remotePatch.outboundsJSON, remotePatch.origRoutingJSON, remotePatch.dnsJSON); rbErr != nil {
+				slog.Error("compensation: failed to rollback node routing after inbound rename failure",
+					slog.Uint64("node_id", uint64(remotePatch.nodeID)),
+					slog.String("old_tag", oldTag),
+					slog.String("new_tag", newTag),
+					slog.Any("error", rbErr))
+			}
+		}
+		for i := len(updatedUserSnapshots) - 1; i >= 0; i-- {
+			prevUser := updatedUserSnapshots[i]
+			if rbErr := s.userRepo.Update(compCtx, &prevUser); rbErr != nil {
+				slog.Error("compensation: failed to rollback user inbound tags after inbound update failure",
+					slog.Uint64("user_id", uint64(prevUser.ID)),
+					slog.String("old_tag", oldTag),
+					slog.String("new_tag", newTag),
+					slog.Any("error", rbErr))
+			}
+		}
+		if rbErr := s.inboundRepo.Update(compCtx, &existingSnapshot); rbErr != nil {
+			slog.Error("compensation: failed to rollback inbound in db after update failure",
+				slog.Uint64("inbound_id", uint64(existingSnapshot.ID)),
+				slog.String("tag", existingSnapshot.Tag),
+				slog.Any("error", rbErr))
+		}
+		if includeCacheInvalidation {
+			invalidateAffected()
+		}
 	}
 
 	if err := s.inboundRepo.Update(ctx, inbound); err != nil {
 		return err
 	}
 
-	if hasPrev && prevNodeID != 0 {
-		s.invalidateNodeCache(prevNodeID)
-	}
-	if inbound.NodeID != 0 {
-		s.invalidateNodeCache(inbound.NodeID)
+	for _, patch := range affectedUsers {
+		updated := patch.orig
+		updated.InboundTags = patch.newTags
+		updated.InboundTag = patch.newLegacyTag
+		updated.UpdatedAt = time.Now()
+		if err := s.userRepo.Update(ctx, &updated); err != nil {
+			rollback(false)
+			return fmt.Errorf("rename user %d inbound tag %q to %q failed: %w", patch.orig.ID, oldTag, newTag, err)
+		}
+		updatedUserSnapshots = append(updatedUserSnapshots, patch.orig)
 	}
 
-	if inbound.NodeID == 0 || (hasPrev && prevNodeID == 0) {
-		if err := s.recompileAndApplyLocked(ctx, fmt.Sprintf("更新入站节点 %s", inbound.Tag)); err != nil {
-			if existingSnapshot != nil {
-				compCtx, cancel := createCompensatingContext(ctx, 15*time.Second)
-				defer cancel()
-				if rbErr := s.inboundRepo.Update(compCtx, existingSnapshot); rbErr != nil {
-					slog.Error("compensation: failed to rollback inbound in db after recompile failure",
-						slog.Uint64("inbound_id", uint64(existingSnapshot.ID)),
-						slog.String("tag", existingSnapshot.Tag),
-						slog.Any("error", rbErr))
+	if remotePatch != nil {
+		if err := s.nodeRepo.UpdateNodeConfig(ctx, remotePatch.nodeID, remotePatch.outboundsJSON, remotePatch.newRoutingJSON, remotePatch.dnsJSON); err != nil {
+			rollback(false)
+			return fmt.Errorf("update node %d routing for inbound rename %q to %q failed: %w", remotePatch.nodeID, oldTag, newTag, err)
+		}
+		remotePatch.applied = true
+	}
+
+	invalidateAffected()
+
+	if inbound.NodeID == 0 || prevNodeID == 0 {
+		var preNormalize func(*domain.RoutingConfig)
+		if tagChanged && prevNodeID == 0 && inbound.NodeID == 0 {
+			preNormalize = func(cfg *domain.RoutingConfig) {
+				renameInboundTagInRouting(cfg, oldTag, newTag)
+			}
+		}
+		err := s.recompileLocalConfigWithHookLocked(
+			ctx,
+			fmt.Sprintf("更新入站节点 %s", inbound.Tag),
+			true,
+			preNormalize,
+			func(inbounds []domain.Inbound, _ *[]domain.Outbound, routing **domain.RoutingConfig, _ **domain.DNSConfig, sectionsErr error) {
+				if sectionsErr != nil {
+					r := &domain.RoutingConfig{DomainStrategy: "IPIfNonMatch"}
+					ensureSubRouteRules(r, inbounds)
+					*routing = r
 				}
-			}
-			if hasPrev && prevNodeID != 0 {
-				s.invalidateNodeCache(prevNodeID)
-			}
-			if inbound.NodeID != 0 {
-				s.invalidateNodeCache(inbound.NodeID)
-			}
+			},
+		)
+		if err != nil {
+			rollback(true)
 			return err
 		}
 	}

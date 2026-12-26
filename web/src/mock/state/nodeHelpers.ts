@@ -1,3 +1,4 @@
+import { extractOutboundEndpoints } from '../../utils/outboundEndpoint'
 import { delay, mockNodeCommands } from './storage'
 
 function hasNonEmptyMockConfig(raw: any): boolean {
@@ -48,10 +49,8 @@ export function extractMockReferencingOutbounds(
         }
       }
       if (!settings || typeof settings !== 'object') continue
-      const candidates: Array<{ address?: string; port?: number }> = []
-      if (Array.isArray(settings.vnext)) candidates.push(...settings.vnext)
-      if (Array.isArray(settings.servers)) candidates.push(...settings.servers)
-      for (const ep of candidates) {
+      // 同时兼容扁平格式与旧缓存的 vnext/servers 嵌套格式
+      for (const ep of extractOutboundEndpoints(settings)) {
         if (!ep || !hostSet.has(normalizeMockHost(ep.address))) continue
         const targetAddress = String(ep.address || '').trim()
         const targetPort = Number(ep.port || 0)
@@ -115,6 +114,75 @@ export function removeDeletedTagsFromMockUsers(users: any[], deletedTags: string
       user.inboundTag = remaining[0] || ''
     }
   }
+}
+
+function dedupeMockTags(tags: string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const tag of tags) {
+    if (!tag || seen.has(tag)) continue
+    seen.add(tag)
+    result.push(tag)
+  }
+  return result
+}
+
+export function renameInboundTagInMockUsers(users: any[], oldTag: string, newTag: string): boolean {
+  const fromTag = String(oldTag || '').trim()
+  const toTag = String(newTag || '').trim()
+  if (!Array.isArray(users) || !fromTag || !toTag || fromTag === toTag) return false
+  let anyChanged = false
+  for (const user of users) {
+    if (!user) continue
+    let userChanged = false
+    const hasTagsField = Array.isArray(user.inboundTags) || typeof user.inboundTags === 'string'
+    if (hasTagsField) {
+      const rawList = Array.isArray(user.inboundTags)
+        ? user.inboundTags.map((t: any) => String(t || '').trim()).filter(Boolean)
+        : user.inboundTags
+            .split(',')
+            .map((t: string) => t.trim())
+            .filter(Boolean)
+      if (rawList.includes(fromTag)) {
+        const replaced = dedupeMockTags(rawList.map((t: string) => (t === fromTag ? toTag : t)))
+        user.inboundTags = replaced.join(',')
+        userChanged = true
+      }
+    }
+    if (typeof user.inboundTag === 'string' && user.inboundTag.trim() === fromTag) {
+      user.inboundTag = toTag
+      userChanged = true
+    }
+    if (userChanged) anyChanged = true
+  }
+  return anyChanged
+}
+
+export function renameInboundTagInMockRouting(
+  routing: any,
+  oldTag: string,
+  newTag: string
+): boolean {
+  const fromTag = String(oldTag || '').trim()
+  const toTag = String(newTag || '').trim()
+  if (!routing || typeof routing !== 'object' || !Array.isArray(routing.rules)) return false
+  if (!fromTag || !toTag || fromTag === toTag) return false
+  let anyChanged = false
+  for (const rule of routing.rules) {
+    if (!rule || rule.inboundTag === undefined || rule.inboundTag === null) continue
+    if (Array.isArray(rule.inboundTag)) {
+      const rawTags = rule.inboundTag.map((t: any) => String(t ?? '').trim())
+      if (!rawTags.includes(fromTag)) continue
+      rule.inboundTag = dedupeMockTags(
+        rawTags.map((t: string) => (t === fromTag ? toTag : t)).filter(Boolean)
+      )
+      anyChanged = true
+    } else if (typeof rule.inboundTag === 'string' && rule.inboundTag.trim() === fromTag) {
+      rule.inboundTag = toTag
+      anyChanged = true
+    }
+  }
+  return anyChanged
 }
 
 export function generateMockNodeToken() {

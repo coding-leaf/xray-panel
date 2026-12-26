@@ -1,0 +1,1 @@
+import{c as a}from"./index-vw_4R3k_.js";const s=async()=>a.get("/geodata/status"),r=async()=>a.get("/geodata/progress"),g=async t=>{const e=t!==void 0&&t>0?`?nodeId=${encodeURIComponent(String(t))}`:"";return a.post(`/geodata/update${e}`)};export{r as a,s as g,g as t};

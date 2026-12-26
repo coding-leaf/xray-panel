@@ -989,5 +989,70 @@ func TestNodeConverter_ExtendedNamingMetadataTemplateAndDeduplication(t *testing
 	}
 }
 
+func TestNodeConverter_Slice3ACompatAndDeprecatedSSSkip(t *testing.T) {
+	user := &domain.User{UUID: "11111111-2222-3333-4444-555555555555", Email: "u@example.test"}
+
+	// 1. Deprecated plaintext Shadowsocks inbounds return nil without breaking full subscription list
+	inbounds := []domain.Inbound{
+		{Tag: "ss-none", Protocol: "shadowsocks", Port: 9001, SettingsJSON: `{"method":"none"}`, Enabled: true},
+		{Tag: "ss-plain", Protocol: "shadowsocks", Port: 9002, SettingsJSON: `{"method":"plain"}`, Enabled: true},
+		{Tag: "ss-dup", Protocol: "shadowsocks", Port: 9003, SettingsJSON: `{"method":"aes-128-gcm","Method":"none"}`, Enabled: true},
+		{Tag: "ss-ok", Protocol: "shadowsocks", Port: 9004, SettingsJSON: `{"method":"aes-256-gcm"}`, Enabled: true},
+	}
+	user.InboundTags = "ss-none,ss-plain,ss-dup,ss-ok"
+	nodes := protocol.InboundsToNodeConfigs(inbounds, user, "example.test", 0, "")
+	if len(nodes) != 1 || nodes[0].GetParam("method") != "aes-256-gcm" {
+		t.Fatalf("expected only ss-ok exported, got %+v", nodes)
+	}
+
+	// 2. wsSettings.host preferred over headers.Host
+	wsInb := &domain.Inbound{
+		Tag:            "vless-ws",
+		Protocol:       "vless",
+		Port:           443,
+		StreamSettings: `{"network":"ws","security":"tls","wsSettings":{"path":"/w","host":"new.example.test","headers":{"Host":"old.example.test"}}}`,
+		Enabled:        true,
+	}
+	wsNode := protocol.InboundToNodeConfig(wsInb, user, "example.test", 0)
+	if wsNode == nil || wsNode.GetParam("host") != "new.example.test" {
+		t.Fatalf("expected ws.host priority new.example.test, got %+v", wsNode)
+	}
+
+	// 3. socks/http accounts > users precedence (incl. empty accounts: [] shielding stale users)
+	socksAccountsWin := &domain.Inbound{
+		Tag:          "socks-acc",
+		Protocol:     "socks",
+		Port:         1080,
+		SettingsJSON: `{"accounts":[{"user":"acc-user","pass":"acc-pass"}],"users":[{"user":"usr-user","pass":"usr-pass"}]}`,
+		Enabled:      true,
+	}
+	s1 := protocol.InboundToNodeConfig(socksAccountsWin, user, "example.test", 0)
+	if s1 == nil || s1.GetParam("user") != "acc-user" || s1.GetParam("pass") != "acc-pass" {
+		t.Fatalf("expected accounts priority, got %+v", s1)
+	}
+	socksEmptyShield := &domain.Inbound{
+		Tag:          "socks-empty-acc",
+		Protocol:     "socks",
+		Port:         1081,
+		SettingsJSON: `{"accounts":[],"users":[{"user":"usr-user","pass":"usr-pass"}]}`,
+		Enabled:      true,
+	}
+	s2 := protocol.InboundToNodeConfig(socksEmptyShield, user, "example.test", 0)
+	if s2 == nil || s2.GetParam("user") != "" || s2.GetParam("pass") != "" {
+		t.Fatalf("expected empty non-nil accounts to shield users, got %+v", s2)
+	}
+	httpUsersFallback := &domain.Inbound{
+		Tag:          "http-users",
+		Protocol:     "http",
+		Port:         8080,
+		SettingsJSON: `{"Users":[{"user":"fb-user","pass":"fb-pass"}]}`,
+		Enabled:      true,
+	}
+	s3 := protocol.InboundToNodeConfig(httpUsersFallback, user, "example.test", 0)
+	if s3 == nil || s3.GetParam("user") != "fb-user" || s3.GetParam("pass") != "fb-pass" {
+		t.Fatalf("expected case-insensitive users fallback, got %+v", s3)
+	}
+}
+
 
 

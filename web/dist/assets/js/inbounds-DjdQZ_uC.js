@@ -1,0 +1,1 @@
+import{c as e}from"./index-vw_4R3k_.js";const a=async n=>{const t=n!==void 0?`?nodeId=${encodeURIComponent(String(n))}`:"",s=await e.get(`/inbounds${t}`);return Array.isArray(s)?s:[]},o=async n=>e.post("/inbounds",n),u=async(n,t)=>e.put(`/inbounds/${n}`,t),c=async n=>e.delete(`/inbounds/${n}`),d=async()=>e.get("/inbounds/reality-keypair");export{d as a,o as c,c as d,a as g,u};

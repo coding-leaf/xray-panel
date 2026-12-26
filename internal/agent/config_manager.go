@@ -257,14 +257,16 @@ func (m *ConfigManager) InspectConfigInbounds() ([]ConfigInboundMeta, error) {
 		return nil, fmt.Errorf("read xray config for inspection: %w", err)
 	}
 
+	type inboundCredEntry struct {
+		Email string `json:"email"`
+	}
 	var doc struct {
 		Inbounds []struct {
 			Tag      string `json:"tag"`
 			Protocol string `json:"protocol"`
 			Settings struct {
-				Clients []struct {
-					Email string `json:"email"`
-				} `json:"clients"`
+				Clients *[]inboundCredEntry `json:"clients"`
+				Users   []inboundCredEntry  `json:"users"`
 			} `json:"settings"`
 		} `json:"inbounds"`
 	}
@@ -282,9 +284,19 @@ func (m *ConfigManager) InspectConfigInbounds() ([]ConfigInboundMeta, error) {
 			Tag:      tag,
 			Protocol: strings.ToLower(strings.TrimSpace(inb.Protocol)),
 		}
-		for _, cl := range inb.Settings.Clients {
+		// Match Xray-core runtime precedence: non-nil "clients" (incl. empty []) wins over "users".
+		creds := inb.Settings.Users
+		if inb.Settings.Clients != nil {
+			creds = *inb.Settings.Clients
+		}
+		seen := make(map[string]struct{}, len(creds))
+		for _, cl := range creds {
 			email := strings.TrimSpace(cl.Email)
 			if isBuiltinStaticClientEmail(email) {
+				if _, dup := seen[email]; dup {
+					continue
+				}
+				seen[email] = struct{}{}
 				meta.StaticEmails = append(meta.StaticEmails, email)
 			}
 		}
@@ -491,7 +503,7 @@ func buildSilenceConfigJSON(grpcAddr string) (string, error) {
 				"port":     port,
 				"protocol": "dokodemo-door",
 				"settings": map[string]any{
-					"address": host,
+					"rewriteAddress": host,
 				},
 			},
 		},

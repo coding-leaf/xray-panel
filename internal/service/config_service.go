@@ -242,6 +242,22 @@ func (s *ConfigService) recompileLocalConfigLocked(
 		sectionsErr error,
 	),
 ) error {
+	return s.recompileLocalConfigWithHookLocked(ctx, remark, reload, nil, patch)
+}
+
+func (s *ConfigService) recompileLocalConfigWithHookLocked(
+	ctx context.Context,
+	remark string,
+	reload bool,
+	preNormalizeRouting func(*domain.RoutingConfig),
+	patch func(
+		inbounds []domain.Inbound,
+		outbounds *[]domain.Outbound,
+		routing **domain.RoutingConfig,
+		dns **domain.DNSConfig,
+		sectionsErr error,
+	),
+) error {
 	var inbounds []domain.Inbound
 	if s.inboundRepo != nil {
 		allInbounds, err := s.inboundRepo.ListAll(ctx)
@@ -257,7 +273,7 @@ func (s *ConfigService) recompileLocalConfigLocked(
 		dns       *domain.DNSConfig
 		oldRaw    []byte
 	)
-	sections, sectionsErr := s.readParsedSectionsLocked(ctx, inbounds, true)
+	sections, sectionsErr := s.readParsedSectionsWithHookLocked(ctx, inbounds, true, preNormalizeRouting)
 	if sectionsErr != nil {
 		if !errors.Is(sectionsErr, domain.ErrNotFound) {
 			return fmt.Errorf("read config sections failed, abort saving to protect config: %w", sectionsErr)

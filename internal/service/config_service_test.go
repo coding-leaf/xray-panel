@@ -47,13 +47,34 @@ type mockInboundRepoForConfig struct {
 }
 
 func (m *mockInboundRepoForConfig) Create(ctx context.Context, inbound *domain.Inbound) error {
-	m.created = append(m.created, inbound)
+	if inbound.ID == 0 {
+		inbound.ID = uint(len(m.created) + 1)
+	}
+	cp := *inbound
+	m.created = append(m.created, &cp)
 	return nil
 }
 
 func (m *mockInboundRepoForConfig) Update(ctx context.Context, inbound *domain.Inbound) error {
-	m.updated = append(m.updated, inbound)
+	cp := *inbound
+	m.updated = append(m.updated, &cp)
+	for i, existing := range m.created {
+		if existing.ID == inbound.ID {
+			m.created[i] = &cp
+			break
+		}
+	}
 	return nil
+}
+
+func (m *mockInboundRepoForConfig) GetByID(ctx context.Context, id uint) (*domain.Inbound, error) {
+	for _, inb := range m.created {
+		if inb.ID == id {
+			cp := *inb
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrNotFound
 }
 
 func (m *mockInboundRepoForConfig) ListAll(ctx context.Context) ([]domain.Inbound, error) {
@@ -63,7 +84,8 @@ func (m *mockInboundRepoForConfig) ListAll(ctx context.Context) ([]domain.Inboun
 func (m *mockInboundRepoForConfig) GetByTag(ctx context.Context, tag string) (*domain.Inbound, error) {
 	for _, inb := range m.created {
 		if inb.Tag == tag {
-			return inb, nil
+			cp := *inb
+			return &cp, nil
 		}
 	}
 	return nil, domain.ErrNotFound
@@ -123,13 +145,14 @@ func TestConfigService_LegacyBoundUser_DoesNotBlockEditOrCreation(t *testing.T) 
 	}
 
 	// 3. Create with deleted/non-existing legacy BoundUserEmail should ALSO succeed (does not block creation)
-	err = svc.CreateInbound(ctx, &domain.Inbound{Tag: "socks-legacy", BoundUserEmail: "deleted-user@example.com"})
+	legacyInb := &domain.Inbound{Tag: "socks-legacy", BoundUserEmail: "deleted-user@example.com"}
+	err = svc.CreateInbound(ctx, legacyInb)
 	if err != nil {
 		t.Fatalf("expected nil error for legacy nonexistent bound user on create, got %v", err)
 	}
 
 	// 4. Update with deleted/nonexistent BoundUserEmail should ALSO succeed (does not block edit)
-	err = svc.UpdateInbound(ctx, &domain.Inbound{Tag: "socks-legacy", BoundUserEmail: "deleted-user@example.com"})
+	err = svc.UpdateInbound(ctx, &domain.Inbound{ID: legacyInb.ID, Tag: "socks-legacy", BoundUserEmail: "deleted-user@example.com"})
 	if err != nil {
 		t.Fatalf("expected nil error for legacy nonexistent bound user on update, got %v", err)
 	}
@@ -594,7 +617,7 @@ func TestConfigService_OutboundMuxAndSchemaAlignment_RoundTrip(t *testing.T) {
 		t.Errorf("Expected mux to be read correctly with enabled=true, concurrency=8, got %q (err: %v)", proxyUs.Mux, err)
 	}
 
-	// 2. 测试 SaveOutbound 更新节点但不传 mux（空字符串）时，继承保留原有 Mux 配置
+	// 2. 测试 SaveOutbound 更新节点但不传 mux（空字符串）时，非 vless/vmess 协议自动丢弃旧 Mux 并产出扁平配置
 	updateWithoutMux := domain.Outbound{
 		Tag:            "proxy-us",
 		Protocol:       "trojan",
@@ -609,8 +632,73 @@ func TestConfigService_OutboundMuxAndSchemaAlignment_RoundTrip(t *testing.T) {
 	}
 
 	outboundsAfterEmptySave, _ := svc.ListOutbounds(ctx)
-	if outboundsAfterEmptySave[0].Mux == "" {
-		t.Errorf("SaveOutbound with empty mux should have preserved existing Mux, but Mux was cleared")
+	if outboundsAfterEmptySave[0].Mux != "" {
+		t.Errorf("SaveOutbound on trojan must clear legacy Mux, got %q", outboundsAfterEmptySave[0].Mux)
+	}
+	var savedCfg struct {
+		Outbounds []struct {
+			Tag      string          `json:"tag"`
+			Settings json.RawMessage `json:"settings"`
+			Mux      json.RawMessage `json:"mux"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(cfgStorage.content, &savedCfg); err != nil {
+		t.Fatalf("unmarshal persisted config failed: %v", err)
+	}
+	for _, ob := range savedCfg.Outbounds {
+		if len(ob.Mux) > 0 {
+			t.Errorf("persisted outbound %q must not emit top-level mux: %s", ob.Tag, string(ob.Mux))
+		}
+		if len(ob.Settings) == 0 {
+			continue
+		}
+		var sm map[string]interface{}
+		if err := json.Unmarshal(ob.Settings, &sm); err != nil {
+			continue
+		}
+		for k := range sm {
+			if strings.EqualFold(k, "vnext") || strings.EqualFold(k, "servers") {
+				t.Errorf("persisted outbound %q still contains legacy key %q: %s", ob.Tag, k, string(ob.Settings))
+			}
+		}
+	}
+	var reloadedSettings map[string]interface{}
+	if err := json.Unmarshal([]byte(outboundsAfterEmptySave[0].SettingsJSON), &reloadedSettings); err != nil {
+		t.Fatalf("unmarshal reloaded settingsJson failed: %v", err)
+	}
+	if reloadedSettings["address"] != "us-new.node.com" || int(reloadedSettings["port"].(float64)) != 443 {
+		t.Errorf("expected flat address/port in reloaded settingsJson, got %+v", reloadedSettings)
+	}
+
+	// 2b. Master vless outbound migrates legacy top-level mux into settings.multiplex and clears top-level Mux
+	if err := svc.SaveOutbound(ctx, domain.Outbound{
+		Tag:            "vless-mux-rt",
+		Protocol:       "vless",
+		SettingsJSON:   `{"address":"example.com","port":443,"id":"11111111-2222-3333-4444-555555555555","encryption":"none"}`,
+		StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+		Mux:            `{"enabled":true,"concurrency":8,"xudpConcurrency":12,"xudpProxyUDP443":"reject"}`,
+	}); err != nil {
+		t.Fatalf("SaveOutbound vless-mux-rt failed: %v", err)
+	}
+	obsAfterVless, _ := svc.ListOutbounds(ctx)
+	var foundVless *domain.Outbound
+	for i := range obsAfterVless {
+		if obsAfterVless[i].Tag == "vless-mux-rt" {
+			foundVless = &obsAfterVless[i]
+			break
+		}
+	}
+	if foundVless == nil || foundVless.Mux != "" {
+		t.Fatalf("expected migrated vless-mux-rt with empty top-level Mux, got %+v", foundVless)
+	}
+	var vlessSet struct {
+		Multiplex *xray.XrayMultiplexConfig `json:"multiplex"`
+	}
+	if err := json.Unmarshal([]byte(foundVless.SettingsJSON), &vlessSet); err != nil || vlessSet.Multiplex == nil {
+		t.Fatalf("expected migrated settings.multiplex on vless-mux-rt, got %s (err=%v)", foundVless.SettingsJSON, err)
+	}
+	if vlessSet.Multiplex.MaxInnerConns != 8 || vlessSet.Multiplex.XudpMaxInnerConns != 12 || vlessSet.Multiplex.XudpProxyUDP443 != "reject" {
+		t.Fatalf("unexpected migrated multiplex on vless-mux-rt: %+v", vlessSet.Multiplex)
 	}
 
 	// 3. 测试 SaveOutbound 传入 "{}" 或 `{"enabled":false}` 时，显式清空 Mux
@@ -1674,6 +1762,85 @@ func TestConfigService_PerNodeConfigAndCacheInvalidation(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error for invalid outbound mux")
 	}
+	if err := svc.SaveOutboundByNode(ctx, node.ID, domain.Outbound{
+		Tag:          "bad-ob-type",
+		Protocol:     "trojan",
+		SettingsJSON: `{"address":"127.0.0.1","port":443,"password":"pw"}`,
+		Mux:          `{"enabled":true,"concurrency":"not-int"}`,
+	}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for bad mux field type on remote trojan, got %v", err)
+	}
+
+	// 2b. Remote node ghost-resurrection prevention, protocol switch cleanup, and non-multiplex clearing
+	if err := svc.SaveOutboundByNode(ctx, node.ID, domain.Outbound{
+		Tag:            "remote-mp",
+		Protocol:       "vless",
+		SettingsJSON:   `{"address":"127.0.0.1","port":443,"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","encryption":"none"}`,
+		StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+		Mux:            `{"enabled":true,"concurrency":8}`,
+	}); err != nil {
+		t.Fatalf("seed remote-mp with legacy mux failed: %v", err)
+	}
+	// Save with explicit settings.multiplex and empty Mux -> legacy Mux must NOT resurrect
+	if err := svc.SaveOutboundByNode(ctx, node.ID, domain.Outbound{
+		Tag:            "remote-mp",
+		Protocol:       "vless",
+		SettingsJSON:   `{"address":"127.0.0.1","port":443,"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","encryption":"none","Multiplex":{"maxInnerConns":4,"xudpMaxInnerConns":0,"xudpProxyUDP443":"reject"}}`,
+		StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+		Mux:            "",
+	}); err != nil {
+		t.Fatalf("update remote-mp with explicit Multiplex failed: %v", err)
+	}
+	findRemoteOb := func(tag string) *domain.Outbound {
+		list, err := svc.ListOutboundsByNode(ctx, node.ID)
+		if err != nil {
+			t.Fatalf("ListOutboundsByNode failed: %v", err)
+		}
+		for i := range list {
+			if list[i].Tag == tag {
+				return &list[i]
+			}
+		}
+		return nil
+	}
+	if got := findRemoteOb("remote-mp"); got == nil || got.Mux != "" {
+		t.Fatalf("expected remote-mp legacy Mux cleared on explicit Multiplex save, got %+v", got)
+	}
+	// Re-seed legacy Mux and verify protocol switch to trojan clears it cleanly
+	if err := svc.SaveOutboundByNode(ctx, node.ID, domain.Outbound{
+		Tag:            "remote-mp-switch",
+		Protocol:       "vless",
+		SettingsJSON:   `{"address":"127.0.0.1","port":443,"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","encryption":"none"}`,
+		StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+		Mux:            `{"enabled":true,"concurrency":8}`,
+	}); err != nil {
+		t.Fatalf("seed remote-mp-switch failed: %v", err)
+	}
+	if err := svc.SaveOutboundByNode(ctx, node.ID, domain.Outbound{
+		Tag:            "remote-mp-switch",
+		Protocol:       "trojan",
+		SettingsJSON:   `{"address":"127.0.0.1","port":443,"password":"pw"}`,
+		StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+		Mux:            "",
+	}); err != nil {
+		t.Fatalf("switch remote-mp-switch to trojan failed: %v", err)
+	}
+	if got := findRemoteOb("remote-mp-switch"); got == nil || got.Mux != "" {
+		t.Fatalf("expected legacy Mux cleared on protocol switch to trojan, got %+v", got)
+	}
+	// Valid legacy Mux sent directly on new trojan outbound is cleared before persisting
+	if err := svc.SaveOutboundByNode(ctx, node.ID, domain.Outbound{
+		Tag:            "remote-trojan-valid-mux",
+		Protocol:       "trojan",
+		SettingsJSON:   `{"address":"127.0.0.1","port":443,"password":"pw"}`,
+		StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+		Mux:            `{"enabled":true,"concurrency":8}`,
+	}); err != nil {
+		t.Fatalf("save remote-trojan-valid-mux failed: %v", err)
+	}
+	if got := findRemoteOb("remote-trojan-valid-mux"); got == nil || got.Mux != "" {
+		t.Fatalf("expected valid legacy Mux cleared on remote trojan save, got %+v", got)
+	}
 
 	// 3. Save custom warp-out on remote node -> persisted & all node caches invalidated (cross-node relay refresh), local config untouched
 	beforeRemoteSaveAll := inv.invalidateAllCnt
@@ -1743,6 +1910,29 @@ func TestConfigService_PerNodeConfigAndCacheInvalidation(t *testing.T) {
 	rawStr := string(rawCompiled)
 	if !strings.Contains(rawStr, "warp-out") || !strings.Contains(rawStr, "UseIPv4") || !strings.Contains(rawStr, "relay-auto:relay-to-us@internal") {
 		t.Fatalf("compiled remote preview missing expected fields: %s", rawStr)
+	}
+	var previewCfg struct {
+		Outbounds []struct {
+			Tag      string          `json:"tag"`
+			Settings json.RawMessage `json:"settings"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(rawCompiled, &previewCfg); err != nil {
+		t.Fatalf("unmarshal compiled remote preview failed: %v", err)
+	}
+	for _, ob := range previewCfg.Outbounds {
+		if len(ob.Settings) == 0 {
+			continue
+		}
+		var sm map[string]interface{}
+		if err := json.Unmarshal(ob.Settings, &sm); err != nil {
+			continue
+		}
+		for k := range sm {
+			if strings.EqualFold(k, "vnext") || strings.EqualFold(k, "servers") {
+				t.Fatalf("compiled remote preview outbound %q still contains legacy key %q: %s", ob.Tag, k, string(ob.Settings))
+			}
+		}
 	}
 
 	// 7. Delete remote & local outbounds (both trigger InvalidateAll for cross-node relay refresh)
@@ -2483,6 +2673,545 @@ func TestConfigService_ListInbounds_ProbeCacheAndInvalidation(t *testing.T) {
 	if len(afterInvalidate) != 1 || afterInvalidate[0].IsAlive {
 		t.Fatalf("expected closed listener after invalidation, got %+v", afterInvalidate)
 	}
+}
+
+func TestConfigService_Slice3A_SyncFromFileUsersPrecedence_And_AllowedNetworkUDP(t *testing.T) {
+	ctx := context.Background()
+
+	rawCfg := `{
+		"inbounds": [
+			{
+				"tag": "clients-shield",
+				"port": 12001,
+				"listen": "127.0.0.1",
+				"protocol": "vless",
+				"settings": {
+					"clients": [],
+					"users": [{"id": "11111111-1111-1111-1111-111111111111", "email": "stale@example.test"}]
+				}
+			},
+			{
+				"tag": "users-fallback",
+				"port": 12002,
+				"listen": "127.0.0.1",
+				"protocol": "vless",
+				"settings": {
+					"users": [{"id": "22222222-2222-2222-2222-222222222222", "email": "valid@example.test"}]
+				}
+			},
+			{
+				"tag": "socks-users",
+				"port": 12003,
+				"listen": "127.0.0.1",
+				"protocol": "socks",
+				"settings": {
+					"users": [{"user": "socks-u", "pass": "socks-p", "email": "should-not-create@example.test", "id": "33333333-3333-3333-3333-333333333333"}]
+				}
+			}
+		]
+	}`
+
+	inboundRepo := &mockStatefulInboundRepo{byTag: map[string]*domain.Inbound{}}
+	userRepo := &mockStatefulUserRepo{byEmail: map[string]*domain.User{}}
+	cfgStorage := &mockConfigStorageWithContent{content: []byte(rawCfg)}
+	svc := service.NewConfigService(cfgStorage, &mockStatusSupervisor{active: true}, inboundRepo, userRepo, nil, nil)
+
+	if err := svc.SyncFromFile(ctx); err != nil {
+		t.Fatalf("SyncFromFile failed: %v", err)
+	}
+	if _, exists := userRepo.byEmail["stale@example.test"]; exists {
+		t.Fatalf("empty non-nil clients[] must shield stale users[] during SyncFromFile")
+	}
+	if u := userRepo.byEmail["valid@example.test"]; u == nil || u.InboundTag != "users-fallback" {
+		t.Fatalf("expected users[] fallback to create valid@example.test, got %+v", u)
+	}
+	if _, exists := userRepo.byEmail["should-not-create@example.test"]; exists {
+		t.Fatalf("non-dynamic socks users[] must NOT create domain.User rows")
+	}
+
+	// Verify VLESS flow inference sees empty users-fallback flow="none" when clients is absent
+	inbFallback := inboundRepo.byTag["users-fallback"]
+	if inbFallback == nil || !strings.Contains(inbFallback.SettingsJSON, `"flow":"none"`) {
+		t.Fatalf("expected users[] fallback VLESS flow inference to set flow=none, got %+v", inbFallback)
+	}
+
+	// dokodemo-door allowedNetwork:"udp" is recognized as pure UDP (alive follows coreRunning=true)
+	udpRepo := &mockInboundRepoWithList{
+		inbounds: []domain.Inbound{
+			{Tag: "doko-udp", Listen: "127.0.0.1", Port: 12004, Protocol: "dokodemo-door", SettingsJSON: `{"allowedNetwork":"udp"}`, Enabled: true},
+			{Tag: "doko-tcp-wins", Listen: "127.0.0.1", Port: 12005, Protocol: "dokodemo-door", SettingsJSON: `{"network":"tcp","allowedNetwork":"udp"}`, Enabled: true},
+		},
+	}
+	udpSvc := service.NewConfigService(&mockConfigStorage{}, &mockStatusSupervisor{active: true}, udpRepo, nil, nil, nil)
+	listed, err := udpSvc.ListInbounds(ctx)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("ListInbounds failed: %v list=%+v", err, listed)
+	}
+	if !listed[0].IsAlive {
+		t.Fatalf("expected allowedNetwork=udp dokodemo-door to be treated as pure UDP (alive=true), got %+v", listed[0])
+	}
+	if listed[1].IsAlive {
+		t.Fatalf("expected network=tcp to take precedence over allowedNetwork=udp (unbound port alive=false), got %+v", listed[1])
+	}
+}
+
+type faultUserRepoForRename struct {
+	domain.UserRepository
+	failOnEmail string
+	failErr     error
+}
+
+func (f *faultUserRepoForRename) Update(ctx context.Context, user *domain.User) error {
+	if f.failErr != nil && user.Email == f.failOnEmail {
+		return f.failErr
+	}
+	return f.UserRepository.Update(ctx, user)
+}
+
+type faultNodeRepoForRename struct {
+	domain.NodeRepository
+	failUpdateConfig error
+	updateConfigCnt  int
+}
+
+func (f *faultNodeRepoForRename) UpdateNodeConfig(ctx context.Context, nodeID uint, outboundsJSON, routingJSON, dnsJSON string) error {
+	f.updateConfigCnt++
+	if f.failUpdateConfig != nil {
+		return f.failUpdateConfig
+	}
+	return f.NodeRepository.UpdateNodeConfig(ctx, nodeID, outboundsJSON, routingJSON, dnsJSON)
+}
+
+func TestConfigService_CreateInbound_And_UpdateInbound_TagAndIDValidation(t *testing.T) {
+	ctx := context.Background()
+	db, err := repository.InitSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+	compiler := xray.NewXrayCompiler(8080)
+	storage := &failingConfigStorage{}
+	svc := service.NewConfigService(storage, nil, inboundRepo, userRepo, snapshotRepo, compiler)
+
+	for _, badTag := range []string{"", "   \t ", "api", "API", " Api "} {
+		err := svc.CreateInbound(ctx, &domain.Inbound{Tag: badTag, Port: 10001, Protocol: "vless", SettingsJSON: `{"decryption":"none"}`})
+		if !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("CreateInbound(%q) expected ErrInvalidInput, got %v", badTag, err)
+		}
+	}
+
+	inA := &domain.Inbound{Tag: "  tag-a  ", Port: 10002, Protocol: "vless", SettingsJSON: `{"decryption":"none"}`, Enabled: true}
+	if err := svc.CreateInbound(ctx, inA); err != nil {
+		t.Fatalf("CreateInbound valid padded tag failed: %v", err)
+	}
+	if inA.Tag != "tag-a" {
+		t.Fatalf("expected CreateInbound to trim tag to 'tag-a', got %q", inA.Tag)
+	}
+
+	inB := &domain.Inbound{Tag: "tag-b", Port: 10003, Protocol: "vless", SettingsJSON: `{"decryption":"none"}`, Enabled: true}
+	if err := svc.CreateInbound(ctx, inB); err != nil {
+		t.Fatalf("CreateInbound tag-b failed: %v", err)
+	}
+
+	// UpdateInbound with ID == 0 must fail with ErrInvalidInput
+	err = svc.UpdateInbound(ctx, &domain.Inbound{ID: 0, Tag: "tag-new", Port: 10004, Protocol: "vless"})
+	if !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("UpdateInbound(ID=0) expected ErrInvalidInput, got %v", err)
+	}
+
+	// UpdateInbound with empty/whitespace or reserved api tag -> ErrInvalidInput
+	for _, badTag := range []string{"", "   ", "api", "API"} {
+		err := svc.UpdateInbound(ctx, &domain.Inbound{ID: inA.ID, Tag: badTag, Port: 10002, Protocol: "vless"})
+		if !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("UpdateInbound(%q) expected ErrInvalidInput, got %v", badTag, err)
+		}
+	}
+
+	// UpdateInbound with non-existent ID -> ErrNotFound
+	err = svc.UpdateInbound(ctx, &domain.Inbound{ID: 99999, Tag: "tag-missing", Port: 10005, Protocol: "vless"})
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("UpdateInbound(99999) expected ErrNotFound, got %v", err)
+	}
+
+	// UpdateInbound renaming tag-a -> tag-b -> ErrAlreadyExists
+	err = svc.UpdateInbound(ctx, &domain.Inbound{ID: inA.ID, Tag: " tag-b ", Port: 10002, Protocol: "vless"})
+	if !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Fatalf("UpdateInbound duplicate tag expected ErrAlreadyExists, got %v", err)
+	}
+}
+
+func TestConfigService_UpdateInbound_LocalRenameCascade_PreservesRoutingPriority(t *testing.T) {
+	ctx := context.Background()
+	db, err := repository.InitSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+	compiler := xray.NewXrayCompiler(8080)
+	storage := &failingConfigStorage{
+		raw: []byte(`{
+			"inbounds": [],
+			"outbounds": [
+				{"tag": "direct", "protocol": "freedom"},
+				{"tag": "jp-out", "protocol": "freedom"},
+				{"tag": "us-out", "protocol": "freedom"}
+			],
+			"routing": {
+				"domainStrategy": "IPIfNonMatch",
+				"rules": [
+					{"type": "field", "inboundTag": ["a", "old-in", "new-in", "b"], "domain": ["geosite:netflix"], "outboundTag": "us-out"},
+					{"type": "field", "inboundTag": ["old-in"], "vlessRoute": "7", "outboundTag": "jp-out"},
+					{"type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"},
+					{"type": "field", "inboundTag": ["old-in-2"], "outboundTag": "us-out"}
+				]
+			}
+		}`),
+	}
+	svc := service.NewConfigService(storage, nil, inboundRepo, userRepo, snapshotRepo, compiler)
+
+	inb := &domain.Inbound{
+		Tag:           "old-in",
+		Port:          15440,
+		Listen:        "0.0.0.0",
+		Protocol:      "vless",
+		SettingsJSON:  `{"decryption":"none"}`,
+		SubRoutesJson: `[{"routeId":7,"name":"JP","outboundTag":"jp-out","enabled":true}]`,
+		Enabled:       true,
+	}
+	if err := svc.CreateInbound(ctx, inb); err != nil {
+		t.Fatalf("CreateInbound failed: %v", err)
+	}
+
+	uMulti := &domain.User{
+		UUID:        "33333333-3333-3333-3333-333333333331",
+		Email:       "multi-rename@example.com",
+		InboundTag:  "old-in",
+		InboundTags: "a,old-in,new-in,b",
+		SubToken:    "tok-rename-1",
+		Enabled:     true,
+	}
+	uLegacy := &domain.User{
+		UUID:       "33333333-3333-3333-3333-333333333332",
+		Email:      "legacy-rename@example.com",
+		InboundTag: "old-in",
+		SubToken:   "tok-rename-2",
+		Enabled:    true,
+	}
+	uPrefix := &domain.User{
+		UUID:        "33333333-3333-3333-3333-333333333333",
+		Email:       "prefix-rename@example.com",
+		InboundTag:  "old-in-2",
+		InboundTags: "old-in-2",
+		SubToken:    "tok-rename-3",
+		Enabled:     true,
+	}
+	for _, u := range []*domain.User{uMulti, uLegacy, uPrefix} {
+		if err := userRepo.Create(ctx, u); err != nil {
+			t.Fatalf("create user %s failed: %v", u.Email, err)
+		}
+	}
+
+	renamed := *inb
+	renamed.Tag = "  new-in  "
+	if err := svc.UpdateInbound(ctx, &renamed); err != nil {
+		t.Fatalf("UpdateInbound rename failed: %v", err)
+	}
+	if renamed.Tag != "new-in" {
+		t.Fatalf("expected trimmed tag 'new-in', got %q", renamed.Tag)
+	}
+
+	gotMulti, _ := userRepo.GetByID(ctx, uMulti.ID)
+	if gotMulti.InboundTags != "a,new-in,b" || gotMulti.InboundTag != "new-in" {
+		t.Fatalf("expected uMulti ('a,new-in,b', 'new-in'), got (%q, %q)", gotMulti.InboundTags, gotMulti.InboundTag)
+	}
+	gotLegacy, _ := userRepo.GetByID(ctx, uLegacy.ID)
+	if gotLegacy.InboundTags != "" || gotLegacy.InboundTag != "new-in" {
+		t.Fatalf("expected uLegacy ('', 'new-in'), got (%q, %q)", gotLegacy.InboundTags, gotLegacy.InboundTag)
+	}
+	gotPrefix, _ := userRepo.GetByID(ctx, uPrefix.ID)
+	if gotPrefix.InboundTags != "old-in-2" || gotPrefix.InboundTag != "old-in-2" {
+		t.Fatalf("expected uPrefix untouched, got (%q, %q)", gotPrefix.InboundTags, gotPrefix.InboundTag)
+	}
+
+	routing, err := svc.GetRoutingConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetRoutingConfig failed: %v", err)
+	}
+	if len(routing.Rules) != 4 {
+		t.Fatalf("expected 4 routing rules preserved in order, got %d: %+v", len(routing.Rules), routing.Rules)
+	}
+	// Rule 0: custom rule renamed and order-preserving deduped
+	if strings.Join(routing.Rules[0].InboundTag, ",") != "a,new-in,b" {
+		t.Fatalf("expected rule 0 inboundTag [a new-in b], got %v", routing.Rules[0].InboundTag)
+	}
+	// Rule 1: SubRoute fallback rule MUST stay at index 1 (NOT deleted and re-appended at tail index 3)
+	if routing.Rules[1].VlessRoute != "7" || strings.Join(routing.Rules[1].InboundTag, ",") != "new-in" {
+		t.Fatalf("expected rule 1 SubRoute 7 renamed in-place to new-in, got %+v", routing.Rules[1])
+	}
+	// Rule 2: cn rule stays at index 2
+	if len(routing.Rules[2].Domain) != 1 || routing.Rules[2].Domain[0] != "geosite:cn" {
+		t.Fatalf("expected rule 2 geosite:cn intact, got %+v", routing.Rules[2])
+	}
+	// Rule 3: prefix rule stays untouched
+	if strings.Join(routing.Rules[3].InboundTag, ",") != "old-in-2" {
+		t.Fatalf("expected rule 3 old-in-2 untouched, got %+v", routing.Rules[3])
+	}
+}
+
+func TestConfigService_UpdateInbound_RemoteRenameCascade_And_CrossNodeMove(t *testing.T) {
+	ctx := context.Background()
+	db, err := repository.InitSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("InitSQLite failed: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	inboundRepo := repository.NewInboundRepository(db)
+	userRepo := repository.NewUserRepository(db)
+	nodeRepo := repository.NewNodeRepository(db)
+	snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+	compiler := xray.NewXrayCompiler(8080)
+	inv := &spyNodeCacheInvalidator{}
+	storage := &failingConfigStorage{}
+	svc := service.NewConfigService(storage, nil, inboundRepo, userRepo, snapshotRepo, compiler).
+		WithNodeRepo(nodeRepo).
+		WithNodeCacheInvalidator(inv)
+
+	node1 := &domain.Node{Name: "node-1", Host: "198.51.100.1", TokenHash: "hash-rn-1", TokenPrefix: "hashrn1", Enabled: true}
+	node2 := &domain.Node{Name: "node-2", Host: "198.51.100.2", TokenHash: "hash-rn-2", TokenPrefix: "hashrn2", Enabled: true}
+	if err := nodeRepo.Create(ctx, node1); err != nil {
+		t.Fatalf("create node1 failed: %v", err)
+	}
+	if err := nodeRepo.Create(ctx, node2); err != nil {
+		t.Fatalf("create node2 failed: %v", err)
+	}
+	origNode1Routing := `{"domainStrategy":"IPIfNonMatch","rules":[{"type":"field","inboundTag":["rem-old","rem-new"],"outboundTag":"direct"},{"type":"field","inboundTag":["rem-old-2"],"outboundTag":"block"}]}`
+	if err := nodeRepo.UpdateNodeConfig(ctx, node1.ID, `[{"tag":"direct","protocol":"freedom"}]`, origNode1Routing, `{"servers":["8.8.8.8"]}`); err != nil {
+		t.Fatalf("seed node1 config failed: %v", err)
+	}
+
+	inb := &domain.Inbound{
+		NodeID:       node1.ID,
+		Tag:          "rem-old",
+		Port:         16443,
+		Listen:       "0.0.0.0",
+		Protocol:     "vless",
+		SettingsJSON: `{"decryption":"none"}`,
+		Enabled:      true,
+	}
+	if err := svc.CreateInbound(ctx, inb); err != nil {
+		t.Fatalf("CreateInbound remote failed: %v", err)
+	}
+	u := &domain.User{
+		UUID:        "44444444-4444-4444-4444-444444444441",
+		Email:       "remote-user@example.com",
+		InboundTag:  "rem-old",
+		InboundTags: "rem-old,other",
+		SubToken:    "tok-rem-1",
+		Enabled:     true,
+	}
+	if err := userRepo.Create(ctx, u); err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+	inv.invalidatedNodes = nil
+
+	// Same node rename cascades user + node1.RoutingJSON + invalidates node1 cache
+	updSameNode := *inb
+	updSameNode.Tag = "rem-new"
+	if err := svc.UpdateInbound(ctx, &updSameNode); err != nil {
+		t.Fatalf("UpdateInbound same remote node rename failed: %v", err)
+	}
+	gotU, _ := userRepo.GetByID(ctx, u.ID)
+	if gotU.InboundTags != "rem-new,other" || gotU.InboundTag != "rem-new" {
+		t.Fatalf("expected user tags ('rem-new,other', 'rem-new'), got (%q, %q)", gotU.InboundTags, gotU.InboundTag)
+	}
+	gotNode1, _ := nodeRepo.GetByID(ctx, node1.ID)
+	var node1Cfg domain.RoutingConfig
+	if err := json.Unmarshal([]byte(gotNode1.RoutingJSON), &node1Cfg); err != nil {
+		t.Fatalf("unmarshal node1 routing failed: %v", err)
+	}
+	if len(node1Cfg.Rules) != 2 || strings.Join(node1Cfg.Rules[0].InboundTag, ",") != "rem-new" {
+		t.Fatalf("expected rule 0 deduped to [rem-new], got %+v", node1Cfg.Rules)
+	}
+	if strings.Join(node1Cfg.Rules[1].InboundTag, ",") != "rem-old-2" {
+		t.Fatalf("expected rule 1 rem-old-2 untouched, got %+v", node1Cfg.Rules[1])
+	}
+	if len(inv.invalidatedNodes) == 0 || inv.invalidatedNodes[0] != node1.ID {
+		t.Fatalf("expected node1 cache invalidated, got %v", inv.invalidatedNodes)
+	}
+
+	// Cross-node move with rename must NOT rewrite prevNode's custom routing rules
+	beforeMoveRouting := gotNode1.RoutingJSON
+	inv.invalidatedNodes = nil
+	updMove := updSameNode
+	updMove.NodeID = node2.ID
+	updMove.Tag = "rem-moved"
+	if err := svc.UpdateInbound(ctx, &updMove); err != nil {
+		t.Fatalf("UpdateInbound cross-node move+rename failed: %v", err)
+	}
+	afterMoveNode1, _ := nodeRepo.GetByID(ctx, node1.ID)
+	if afterMoveNode1.RoutingJSON != beforeMoveRouting {
+		t.Fatalf("expected prevNode routing untouched on cross-node move, got %s", afterMoveNode1.RoutingJSON)
+	}
+	gotU2, _ := userRepo.GetByID(ctx, u.ID)
+	if gotU2.InboundTags != "rem-moved,other" || gotU2.InboundTag != "rem-moved" {
+		t.Fatalf("expected user tags updated on move+rename, got (%q, %q)", gotU2.InboundTags, gotU2.InboundTag)
+	}
+}
+
+func TestConfigService_UpdateInbound_RenameSagaRollback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("user_update_failure_rolls_back_inbound_and_previous_users", func(t *testing.T) {
+		db, err := repository.InitSQLite(":memory:")
+		if err != nil {
+			t.Fatalf("InitSQLite failed: %v", err)
+		}
+		if sqlDB, err := db.DB(); err == nil {
+			t.Cleanup(func() { _ = sqlDB.Close() })
+		}
+		inboundRepo := repository.NewInboundRepository(db)
+		baseUserRepo := repository.NewUserRepository(db)
+		userRepo := &faultUserRepoForRename{UserRepository: baseUserRepo}
+		snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+		storage := &failingConfigStorage{}
+		svc := service.NewConfigService(storage, nil, inboundRepo, userRepo, snapshotRepo, xray.NewXrayCompiler(8080))
+
+		inb := &domain.Inbound{Tag: "rb-old", Port: 17001, Protocol: "vless", SettingsJSON: `{"decryption":"none"}`, Enabled: true}
+		if err := svc.CreateInbound(ctx, inb); err != nil {
+			t.Fatalf("seed inbound failed: %v", err)
+		}
+		u1 := &domain.User{UUID: "55555555-5555-5555-5555-555555555551", Email: "u1@example.com", InboundTag: "rb-old", InboundTags: "rb-old", SubToken: "rb-t1", Enabled: true}
+		u2 := &domain.User{UUID: "55555555-5555-5555-5555-555555555552", Email: "u2@example.com", InboundTag: "rb-old", InboundTags: "rb-old", SubToken: "rb-t2", Enabled: true}
+		_ = baseUserRepo.Create(ctx, u1)
+		_ = baseUserRepo.Create(ctx, u2)
+
+		userRepo.failOnEmail = "u2@example.com"
+		userRepo.failErr = errors.New("simulated user update failure")
+
+		upd := *inb
+		upd.Tag = "rb-new"
+		if err := svc.UpdateInbound(ctx, &upd); err == nil {
+			t.Fatalf("expected UpdateInbound to fail when user update fails")
+		}
+		gotInb, _ := inboundRepo.GetByID(ctx, inb.ID)
+		if gotInb.Tag != "rb-old" {
+			t.Fatalf("expected inbound tag rolled back to 'rb-old', got %q", gotInb.Tag)
+		}
+		gotU1, _ := baseUserRepo.GetByID(ctx, u1.ID)
+		gotU2, _ := baseUserRepo.GetByID(ctx, u2.ID)
+		if gotU1.InboundTags != "rb-old" || gotU1.InboundTag != "rb-old" || gotU2.InboundTags != "rb-old" || gotU2.InboundTag != "rb-old" {
+			t.Fatalf("expected both users rolled back to 'rb-old', got u1=(%q,%q) u2=(%q,%q)", gotU1.InboundTags, gotU1.InboundTag, gotU2.InboundTags, gotU2.InboundTag)
+		}
+	})
+
+	t.Run("remote_update_node_config_failure_rolls_back_inbound_and_users", func(t *testing.T) {
+		db, err := repository.InitSQLite(":memory:")
+		if err != nil {
+			t.Fatalf("InitSQLite failed: %v", err)
+		}
+		if sqlDB, err := db.DB(); err == nil {
+			t.Cleanup(func() { _ = sqlDB.Close() })
+		}
+		inboundRepo := repository.NewInboundRepository(db)
+		userRepo := repository.NewUserRepository(db)
+		baseNodeRepo := repository.NewNodeRepository(db)
+		nodeRepo := &faultNodeRepoForRename{NodeRepository: baseNodeRepo}
+		snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+		storage := &failingConfigStorage{}
+		inv := &spyNodeCacheInvalidator{}
+		svc := service.NewConfigService(storage, nil, inboundRepo, userRepo, snapshotRepo, xray.NewXrayCompiler(8080)).
+			WithNodeRepo(nodeRepo).
+			WithNodeCacheInvalidator(inv)
+
+		node := &domain.Node{Name: "rb-node", Host: "198.51.100.9", TokenHash: "hash-rb-1", TokenPrefix: "hashrb1", Enabled: true}
+		_ = baseNodeRepo.Create(ctx, node)
+		origRouting := `{"domainStrategy":"IPIfNonMatch","rules":[{"type":"field","inboundTag":["rem-rb-old"],"outboundTag":"direct"}]}`
+		_ = baseNodeRepo.UpdateNodeConfig(ctx, node.ID, `[{"tag":"direct","protocol":"freedom"}]`, origRouting, `{"servers":["8.8.8.8"]}`)
+
+		inb := &domain.Inbound{NodeID: node.ID, Tag: "rem-rb-old", Port: 17002, Protocol: "vless", SettingsJSON: `{"decryption":"none"}`, Enabled: true}
+		if err := svc.CreateInbound(ctx, inb); err != nil {
+			t.Fatalf("seed remote inbound failed: %v", err)
+		}
+		u := &domain.User{UUID: "66666666-6666-6666-6666-666666666661", Email: "rem-rb@example.com", InboundTag: "rem-rb-old", InboundTags: "rem-rb-old", SubToken: "rem-rb-t1", Enabled: true}
+		_ = userRepo.Create(ctx, u)
+
+		nodeRepo.failUpdateConfig = errors.New("simulated remote config write failure")
+		upd := *inb
+		upd.Tag = "rem-rb-new"
+		if err := svc.UpdateInbound(ctx, &upd); err == nil {
+			t.Fatalf("expected UpdateInbound to fail when UpdateNodeConfig fails")
+		}
+		gotInb, _ := inboundRepo.GetByID(ctx, inb.ID)
+		if gotInb.Tag != "rem-rb-old" {
+			t.Fatalf("expected inbound rolled back to 'rem-rb-old', got %q", gotInb.Tag)
+		}
+		gotU, _ := userRepo.GetByID(ctx, u.ID)
+		if gotU.InboundTags != "rem-rb-old" || gotU.InboundTag != "rem-rb-old" {
+			t.Fatalf("expected user rolled back to 'rem-rb-old', got (%q, %q)", gotU.InboundTags, gotU.InboundTag)
+		}
+		gotNode, _ := baseNodeRepo.GetByID(ctx, node.ID)
+		if gotNode.RoutingJSON != origRouting {
+			t.Fatalf("expected node routing untouched, got %s", gotNode.RoutingJSON)
+		}
+	})
+
+	t.Run("local_recompile_failure_rolls_back_inbound_and_users", func(t *testing.T) {
+		db, err := repository.InitSQLite(":memory:")
+		if err != nil {
+			t.Fatalf("InitSQLite failed: %v", err)
+		}
+		if sqlDB, err := db.DB(); err == nil {
+			t.Cleanup(func() { _ = sqlDB.Close() })
+		}
+		inboundRepo := repository.NewInboundRepository(db)
+		userRepo := repository.NewUserRepository(db)
+		snapshotRepo := repository.NewGormConfigSnapshotRepository(db)
+		storage := &failingConfigStorage{
+			raw: []byte(`{
+				"inbounds": [],
+				"outbounds": [{"tag": "direct", "protocol": "freedom"}],
+				"routing": {"domainStrategy":"IPIfNonMatch","rules":[{"type":"field","inboundTag":["loc-rb-old"],"outboundTag":"direct"}]}
+			}`),
+		}
+		svc := service.NewConfigService(storage, nil, inboundRepo, userRepo, snapshotRepo, xray.NewXrayCompiler(8080))
+
+		inb := &domain.Inbound{Tag: "loc-rb-old", Port: 17003, Protocol: "vless", SettingsJSON: `{"decryption":"none"}`, Enabled: true}
+		if err := svc.CreateInbound(ctx, inb); err != nil {
+			t.Fatalf("seed local inbound failed: %v", err)
+		}
+		u := &domain.User{UUID: "77777777-7777-7777-7777-777777777771", Email: "loc-rb@example.com", InboundTag: "loc-rb-old", InboundTags: "loc-rb-old", SubToken: "loc-rb-t1", Enabled: true}
+		_ = userRepo.Create(ctx, u)
+
+		storage.failWrite = errors.New("simulated disk full")
+		upd := *inb
+		upd.Tag = "loc-rb-new"
+		if err := svc.UpdateInbound(ctx, &upd); err == nil {
+			t.Fatalf("expected UpdateInbound to fail when WriteConfig fails")
+		}
+		gotInb, _ := inboundRepo.GetByID(ctx, inb.ID)
+		if gotInb.Tag != "loc-rb-old" {
+			t.Fatalf("expected inbound rolled back to 'loc-rb-old', got %q", gotInb.Tag)
+		}
+		gotU, _ := userRepo.GetByID(ctx, u.ID)
+		if gotU.InboundTags != "loc-rb-old" || gotU.InboundTag != "loc-rb-old" {
+			t.Fatalf("expected user rolled back to 'loc-rb-old', got (%q, %q)", gotU.InboundTags, gotU.InboundTag)
+		}
+	})
 }
 
 

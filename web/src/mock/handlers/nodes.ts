@@ -19,6 +19,7 @@ import {
   saveMockState,
 } from '../state/storage'
 import type { MockRequestContext } from '../state/types'
+import { extractPrimaryOutboundEndpoint } from '../../utils/outboundEndpoint'
 
 interface MockUpgradeCommandRecord {
   id: string
@@ -74,11 +75,8 @@ function buildMockProbeResults(outbounds: any[], probedAt: string): any[] {
 
     const settings = ob.settings || parseMockNodeJSON(ob.settingsJson) || {}
     const stream = parseMockNodeJSON(ob.streamSettings) || {}
-    const ep =
-      (Array.isArray(settings?.vnext) && settings.vnext[0]) ||
-      (Array.isArray(settings?.servers) && settings.servers[0]) ||
-      null
-    if (!ep?.address || !ep?.port) continue
+    const ep = extractPrimaryOutboundEndpoint(settings)
+    if (!ep || !ep.address || !(ep.port > 0)) continue
 
     const security = String(stream?.security || 'none').toLowerCase()
     const baseTcp = 28 + ((i * 37) % 140)

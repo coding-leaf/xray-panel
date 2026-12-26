@@ -162,3 +162,159 @@ func TestUserOnlineIPTracker_MultiNodeDedupTTLCapAndRemoval(t *testing.T) {
 		t.Fatalf("expected count=80 displayed=%d, got count=%d len=%d", MaxDisplayedOnlineIPs, heavy.Count, len(heavy.IPs))
 	}
 }
+
+func TestRenameInboundTag(t *testing.T) {
+	tests := []struct {
+		name           string
+		rawTags        string
+		rawLegacyTag   string
+		oldTag         string
+		newTag         string
+		wantTags       string
+		wantLegacyTag  string
+		wantChanged    bool
+	}{
+		{
+			name:          "single_tag_rename",
+			rawTags:       "old",
+			rawLegacyTag:  "old",
+			oldTag:        "old",
+			newTag:        "new",
+			wantTags:      "new",
+			wantLegacyTag: "new",
+			wantChanged:   true,
+		},
+		{
+			name:          "multi_tag_rename_preserves_order",
+			rawTags:       "a,old,b",
+			rawLegacyTag:  "old",
+			oldTag:        "old",
+			newTag:        "new",
+			wantTags:      "a,new,b",
+			wantLegacyTag: "new",
+			wantChanged:   true,
+		},
+		{
+			name:          "order_preserving_dedupe_when_new_already_present_after",
+			rawTags:       "a,old,new,b",
+			rawLegacyTag:  "old",
+			oldTag:        "old",
+			newTag:        "new",
+			wantTags:      "a,new,b",
+			wantLegacyTag: "new",
+			wantChanged:   true,
+		},
+		{
+			name:          "order_preserving_dedupe_when_new_already_present_before",
+			rawTags:       "a,new,old,b",
+			rawLegacyTag:  "new",
+			oldTag:        "old",
+			newTag:        "new",
+			wantTags:      "a,new,b",
+			wantLegacyTag: "new",
+			wantChanged:   true,
+		},
+		{
+			name:          "prefix_safety_jp_vs_jp2",
+			rawTags:       "jp-2,my-jp",
+			rawLegacyTag:  "jp-2",
+			oldTag:        "jp",
+			newTag:        "jp-new",
+			wantTags:      "jp-2,my-jp",
+			wantLegacyTag: "jp-2",
+			wantChanged:   false,
+		},
+		{
+			name:          "legacy_only_inbound_tag",
+			rawTags:       "",
+			rawLegacyTag:  "old",
+			oldTag:        "old",
+			newTag:        "new",
+			wantTags:      "",
+			wantLegacyTag: "new",
+			wantChanged:   true,
+		},
+		{
+			name:          "unrelated_legacy_inbound_tag_untouched",
+			rawTags:       "a,old",
+			rawLegacyTag:  "unrelated",
+			oldTag:        "old",
+			newTag:        "new",
+			wantTags:      "a,new",
+			wantLegacyTag: "unrelated",
+			wantChanged:   true,
+		},
+		{
+			name:          "trim_on_old_and_new_tags_and_parts",
+			rawTags:       " a , old , b ",
+			rawLegacyTag:  " old ",
+			oldTag:        "  old  ",
+			newTag:        "  new  ",
+			wantTags:      "a,new,b",
+			wantLegacyTag: "new",
+			wantChanged:   true,
+		},
+		{
+			name:          "exact_case_match_only",
+			rawTags:       "OLD,Old",
+			rawLegacyTag:  "Old",
+			oldTag:        "old",
+			newTag:        "new",
+			wantTags:      "OLD,Old",
+			wantLegacyTag: "Old",
+			wantChanged:   false,
+		},
+		{
+			name:          "noop_on_empty_old_tag",
+			rawTags:       "a,b",
+			rawLegacyTag:  "a",
+			oldTag:        "   ",
+			newTag:        "new",
+			wantTags:      "a,b",
+			wantLegacyTag: "a",
+			wantChanged:   false,
+		},
+		{
+			name:          "noop_on_empty_new_tag",
+			rawTags:       "a,b",
+			rawLegacyTag:  "a",
+			oldTag:        "a",
+			newTag:        "   ",
+			wantTags:      "a,b",
+			wantLegacyTag: "a",
+			wantChanged:   false,
+		},
+		{
+			name:          "noop_on_same_tag",
+			rawTags:       " a , b ",
+			rawLegacyTag:  "a",
+			oldTag:        "a",
+			newTag:        " a ",
+			wantTags:      " a , b ",
+			wantLegacyTag: "a",
+			wantChanged:   false,
+		},
+		{
+			name:          "noop_on_absent_tag_preserves_formatting",
+			rawTags:       " a , b ",
+			rawLegacyTag:  "a",
+			oldTag:        "missing",
+			newTag:        "new",
+			wantTags:      " a , b ",
+			wantLegacyTag: "a",
+			wantChanged:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTags, gotLegacy, gotChanged := RenameInboundTag(tc.rawTags, tc.rawLegacyTag, tc.oldTag, tc.newTag)
+			if gotTags != tc.wantTags || gotLegacy != tc.wantLegacyTag || gotChanged != tc.wantChanged {
+				t.Fatalf("RenameInboundTag(%q, %q, %q, %q) = (%q, %q, %v), want (%q, %q, %v)",
+					tc.rawTags, tc.rawLegacyTag, tc.oldTag, tc.newTag,
+					gotTags, gotLegacy, gotChanged,
+					tc.wantTags, tc.wantLegacyTag, tc.wantChanged)
+			}
+		})
+	}
+}

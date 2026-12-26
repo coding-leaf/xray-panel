@@ -214,7 +214,8 @@ func TestConfigManager_ApplyCircuitBreaker(t *testing.T) {
 	}
 	var parsed struct {
 		Inbounds []struct {
-			Tag string `json:"tag"`
+			Tag      string         `json:"tag"`
+			Settings map[string]any `json:"settings"`
 		} `json:"inbounds"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -222,6 +223,12 @@ func TestConfigManager_ApplyCircuitBreaker(t *testing.T) {
 	}
 	if len(parsed.Inbounds) != 1 || parsed.Inbounds[0].Tag != "api" {
 		t.Fatalf("expected only api inbound in circuit-breaker config, got %+v", parsed.Inbounds)
+	}
+	if parsed.Inbounds[0].Settings["rewriteAddress"] != "127.0.0.1" {
+		t.Fatalf("expected rewriteAddress=127.0.0.1, got %+v", parsed.Inbounds[0].Settings)
+	}
+	if _, hasAddr := parsed.Inbounds[0].Settings["address"]; hasAddr {
+		t.Fatalf("did not expect legacy address key in circuit-breaker api inbound: %+v", parsed.Inbounds[0].Settings)
 	}
 }
 
@@ -568,5 +575,40 @@ func TestConfigManager_StatCacheHitAndInvalidation(t *testing.T) {
 	hMissing, err := mgr.HashCurrentConfig()
 	if err != nil || hMissing != "missing" {
 		t.Fatalf("expected missing hash after remove, got %q err=%v", hMissing, err)
+	}
+}
+
+func TestConfigManager_InspectConfigInbounds_ClientsPrecedenceAndUsersFallback(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	mgr, err := NewConfigManager(ConfigManagerConfig{ConfigPath: cfgPath}, &fakeCommandRunner{}, &fakeHealthProber{})
+	if err != nil {
+		t.Fatalf("NewConfigManager: %v", err)
+	}
+
+	raw := `{"inbounds":[
+		{"tag":"clients-wins","protocol":"vless","settings":{"clients":[],"users":[{"email":"relay-auto:stale@internal"}]}},
+		{"tag":"users-fallback","protocol":"vless","settings":{"users":[{"email":"relay-auto:a@internal"},{"email":"relay-auto:a@internal"},{"email":"normal@example.com"}]}},
+		{"tag":"clients-nonempty","protocol":"trojan","settings":{"clients":[{"email":"relay-auto:c@internal"}],"users":[{"email":"relay-auto:ignored@internal"}]}}
+	]}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	metas, err := mgr.InspectConfigInbounds()
+	if err != nil {
+		t.Fatalf("InspectConfigInbounds failed: %v", err)
+	}
+	if len(metas) != 3 {
+		t.Fatalf("expected 3 inbounds, got %+v", metas)
+	}
+	if len(metas[0].StaticEmails) != 0 {
+		t.Fatalf("empty non-nil clients must shield stale users, got %+v", metas[0].StaticEmails)
+	}
+	if len(metas[1].StaticEmails) != 1 || metas[1].StaticEmails[0] != "relay-auto:a@internal" {
+		t.Fatalf("expected deduplicated users fallback, got %+v", metas[1].StaticEmails)
+	}
+	if len(metas[2].StaticEmails) != 1 || metas[2].StaticEmails[0] != "relay-auto:c@internal" {
+		t.Fatalf("expected clients precedence over users, got %+v", metas[2].StaticEmails)
 	}
 }

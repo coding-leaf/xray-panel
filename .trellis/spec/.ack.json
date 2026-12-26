@@ -1,144 +1,65 @@
 {
   ".trellis/spec/backend/database-guidelines.md": {
-    "specHash": "82f402d0d0157d77dad33a531b5a4bd1",
+    "specHash": "a43af344614012eeaf8bdf086091839e",
     "files": {
       "internal/adapter/repository/node_repo.go": "ac8171bd826e7dca38ed5d7c5d108c54",
-      "internal/adapter/repository/sqlite_db.go": "7d8fe30677fe38a31ba3f5e73e42dd48",
-      "internal/adapter/repository/ticket_repo.go": "01230f4cd116f566f419dda48d92e7b8",
-      "internal/adapter/repository/traffic_batch_helper.go": "4b2da20805cbbdfb0bb3eee31acf6b97",
-      "internal/adapter/repository/user_repo.go": "77576b4dd612d8aaaaa78076ba8a1dec",
-      "internal/delivery/cron/traffic_sync.go": "cbacedb3040296a2a9d02001b9954095"
+      "internal/adapter/repository/sqlite_db.go": "7d8fe30677fe38a31ba3f5e73e42dd48"
     }
   },
-  ".trellis/spec/backend/index.md": {
-    "specHash": "90bef0dab5b8fcce238c3ed269732ee2",
+  ".trellis/spec/backend/error-handling.md": {
+    "specHash": "daafe5513aeebcb2d998a81cbf59c0dc",
     "files": {
-      "cmd/agent/main.go": "8cdded91e6c3e72f5d1b7efbdee40801",
-      "embedded.go": "95977f45911731070fc7387bc4d6bea3",
-      "internal/app/service.go": "31f17e3b44c17d6970cc86a0cb6e07c7",
-      "internal/config/config.go": "ad9ebf0cc791053225775ddafaa23e92",
-      "internal/delivery/http/middleware/jwt.go": "a9b15d7d5332c6c6f8e2b4b4d5a1bdcf",
-      "internal/delivery/http/router.go": "d7b98381be3bfc52c87b033809a4cc20",
-      "main.go": "fb933c99f9799b94080038c1abc59cbb"
+      "internal/delivery/http/error_response.go": "340f98533cc99195709e8c1499d79a9b"
     }
   },
   ".trellis/spec/backend/logging-guidelines.md": {
-    "specHash": "95c56220fa98056604e77b9bb0d64732",
+    "specHash": "290adc9351b2c86c943604d2df863798",
     "files": {
-      "internal/adapter/xray/log_parser.go": "867662cf15c4adc5f8de8ced2a88fed9",
-      "internal/adapter/xray/log_reader.go": "f68206bb541277a959d7330aacfb9062",
       "internal/adapter/xray/log_scanner_bytes.go": "ebc2301075cdc801871604416047eb69",
       "internal/service/log_service.go": "bd7231b74ad3c9da1bfbcdaa79b71665"
     }
   },
   ".trellis/spec/backend/multi-node-agent.md": {
-    "specHash": "7f5c262d8e725f0fd07a3cd97676f20a",
+    "specHash": "d34c18709ea1dcd30aa81a9fe02a6847",
     "files": {
-      "internal/agent/config_manager.go": "1f7b3f2cb84b5abac006368ba4860b5e",
-      "internal/agent/runner_reconcile.go": "4ec6c7029b2ece7ad2cd021baf47ccf5",
-      "internal/agent/spool.go": "c0e25eecb2c0f8d85182293141a69810",
+      "internal/agent/protocol.go": "35a8d0abe7b1b55d4997ab2a6248192c",
       "internal/agent/sync_state.go": "4454363fa5e925c55b29ca8e6c58032a",
       "internal/service/node_command_service.go": "8fa18cbf7f1cf4e93a317bf58e7841fa",
-      "internal/service/node_service.go": "46ae59090851a8579f26638421604e3d",
-      "internal/service/node_snapshot_cache.go": "8abdcd9c7a0f38565208d185e1afedde",
       "internal/service/node_sync_service.go": "c4f241479ea64b9856fc1264e1d07607"
     }
   },
-  ".trellis/spec/backend/ops-and-deploy.md": {
-    "specHash": "2a3a007cdfa8579896d1469a7980e0f8",
-    "files": {
-      ".github/workflows/release.yml": "b6c1f514971ac5d21d7071721ab6b600",
-      "deploy/cloudflare-pages/portal/index.html": "a2bb7d6299b0a3e1d8bae3f0dce1ad5a",
-      "deploy/cloudflare-worker-sub-proxy.js": "8084c4327a087781eba8318c6a119edb",
-      "deploy/install-agent.sh": "aaae3762bfdddbd55e46905160001b73",
-      "deploy/install.sh": "050aa449a8ebfa95371be307a71fe49d",
-      "internal/pkg/fileperm/fileperm_linux.go": "9162083c5e0de7c3cb40916917b1f0cc",
-      "internal/service/templates/agent-install.sh.tmpl": "4446f8d535bf0911a4a33513b3510eae"
-    }
-  },
   ".trellis/spec/backend/security-and-concurrency.md": {
-    "specHash": "23df956d69fef2db42644c801cd96261",
+    "specHash": "645672e6609d883f6ae59fa8fb7614ba",
     "files": {
-      "internal/pkg/clientip/clientip.go": "b265b72ec50409ea6c1534691c8c50d3",
       "internal/service/auth_service.go": "c8edb7c6cac1efa1f26c0ca04206bb1b",
-      "internal/service/config_service.go": "e25ae67a08c4cfcb1e16771cbb13cbea",
+      "internal/service/config_service.go": "dac688403dd42eae8040e60348964b3a",
       "internal/service/setting_service.go": "db615f6b53d2a8adbd0395c115a6d5ae"
     }
   },
   ".trellis/spec/backend/xray-and-protocol.md": {
-    "specHash": "ac25198689a4fb7d5d952b47733cad9f",
+    "specHash": "89002ade7f37f9141589aee55ce27313",
     "files": {
-      "internal/adapter/xray/compiler.go": "e6564b56e9cb919b656a6705bd0f0f3c",
-      "internal/adapter/xray/manager.go": "8a5ff91b7f00c1b9f1f2f6625e18fd15",
-      "internal/protocol/helpers.go": "91ee933a542144215dc445fb6ff79561",
-      "internal/service/config_raw_sync.go": "88c06af1a656392f401068c6e1e4de91",
-      "internal/service/node_relay.go": "f8dab7e23f08fe21c9d61ba71ebf4873",
+      "internal/adapter/xray/compiler.go": "ca8ea7a3a66e71eded7b0c15e792f99e",
+      "internal/service/config_raw_sync.go": "18e260195e87f4a1082113691a8015a7",
       "internal/sub/clash.go": "480257685e926be39567371114f1fc77",
-      "internal/xrayrpc/protocol_adapter.go": "3d828aa833f616152c436914f06dd6bb"
+      "internal/xrayrpc/protocol_adapter.go": "d8526a1fc2d7313db2f74a9e4c3a7a16"
     }
   },
   ".trellis/spec/frontend/api-and-dataflow.md": {
-    "specHash": "54cb6b1746fe46f8b9e9708c0013579d",
+    "specHash": "86fcb294c625c8731dbe0ec2522215e0",
     "files": {
-      "web/src/api/auth.ts": "0f4ae60b39edb7a414edb132da8b0c38",
-      "web/src/api/backup.ts": "3f093be29b79cbadbf414944f0867a4a",
-      "web/src/api/config.ts": "96b7d3990e58f9ae1ed77c019067b03b",
-      "web/src/api/dashboard.ts": "395c4bb5b9996c1ba2374e455bdf766b",
-      "web/src/api/dns.ts": "e6442a9907abab60b70c124bbc477200",
-      "web/src/api/geodata.ts": "5a88005fe1c7e5ee8dc3c16266e669ae",
-      "web/src/api/inbounds.ts": "c0f12acc98c267cc4b97e624fda812d9",
       "web/src/api/index.ts": "751c8f564d52a150cc357ace28da58ba",
-      "web/src/api/logs.ts": "8d6b1759b4a979d68d823b945f69ecba",
-      "web/src/api/nodes.ts": "5f57f6a6fc1f4943e77d94ff4efc7886",
-      "web/src/api/outbounds.ts": "b92c5f30e57c873433afbc461fb05432",
-      "web/src/api/reality.ts": "32f35bd9edc04b80a1485c55198a7a27",
-      "web/src/api/routing.ts": "981c7203ea19ee322431045d8a919ac6",
-      "web/src/api/settings.ts": "452bdef91bb6c552b4f6d35deee94e8c",
-      "web/src/api/types.ts": "ce8c08c11faf728fc89a84af9c217a02",
-      "web/src/api/users.ts": "1d7696c9bf299334044959f60e36dbd6",
       "web/src/constants/xray.ts": "43404286b26c6f5d4b26bad9f96e4a9e",
       "web/src/mock/env.ts": "afbcc78abc09ac8f122c132bf77235cc",
-      "web/src/mock/index.ts": "7aabfcf338ebf0adc5cd3735c403b887",
-      "web/src/utils/crypto.ts": "6a937c6519c5da334e08061eef416592"
+      "web/src/mock/index.ts": "7aabfcf338ebf0adc5cd3735c403b887"
     }
   },
   ".trellis/spec/frontend/components-and-routing.md": {
-    "specHash": "f001de0b96b493a1a98ae2c496e5534c",
+    "specHash": "bc3c43b2ff9324a2f86b6f143e8f4308",
     "files": {
-      "web/src/components/ui/Drawer.vue": "be041b56386f61273ae01574f3ca19ec",
-      "web/src/components/ui/Modal.vue": "fe4cef76352419bb91bde07c4beea47f",
-      "web/src/components/xray/SecurityTlsRealityFields.vue": "9530d6770d0aaa1b6e403ec98bf08a29",
-      "web/src/components/xray/TransportConfigFields.vue": "96112b0fb9734c741a5c1381f6cacf3b",
-      "web/src/composables/useActiveNode.ts": "a6e65deb4682766bbee7c9357a6d3ade",
       "web/src/router/index.ts": "6b0ed851d748b38901269a8a840ccde4",
       "web/src/style.css": "5cd99e47c6bfdf893585ee41b67faf2e",
-      "web/src/utils/confirm.ts": "062a517b5c02c896e418a056ad2fc154",
-      "web/src/utils/toast.ts": "89d97151b3227efa9d6fd25959fcd935",
       "web/src/utils/uid.ts": "eed7855968140f8c0f87094193619755"
-    }
-  },
-  ".trellis/spec/frontend/index.md": {
-    "specHash": "0fd719069e3741820f6967e0251be162",
-    "files": {
-      "web/package.json": "840b40908893b6cb44559572c96602e8",
-      "web/src/App.vue": "92d7befd2a222631434327ce39c2f970",
-      "web/src/composables/useActiveNode.ts": "a6e65deb4682766bbee7c9357a6d3ade",
-      "web/src/composables/useConfirmedAction.ts": "1adc15ace7e8ed92d402598394ee6678",
-      "web/src/composables/useDesktopMedia.ts": "5d25bab534e324416fec10bf0fb1b57e",
-      "web/src/composables/useKeepAliveRefresh.ts": "f1243498d270b856a727e97462f6dc7d",
-      "web/src/composables/useMasterDashboard.ts": "75a20032a9e2699c2ff640836f69cf38",
-      "web/src/composables/useNodeCommandPoll.ts": "0ae66afad5e59e4e3f0abfb1fdafaba0",
-      "web/src/composables/useVisibilityPoll.ts": "13be53d97a1aef0197783e1e1a44d18d",
-      "web/src/main.ts": "9be865108eafc238b47ab1a2c712c17c",
-      "web/vite.config.ts": "c09cf97f2866316561b0c93cc6f141e1"
-    }
-  },
-  ".trellis/spec/frontend/quality-guidelines.md": {
-    "specHash": "da9d1064036cd15aab3b74700dba6311",
-    "files": {
-      "web/eslint.config.js": "4e2eb19719c303d2719f9bc16347468b",
-      "web/index.html": "8bc8baea0eae50a9ddcc72a29f022c9f",
-      "web/tsconfig.json": "693bebc2fcbb43ea18e2475e7273818b"
     }
   }
 }

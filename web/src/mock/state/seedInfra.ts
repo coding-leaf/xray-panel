@@ -41,7 +41,7 @@ const makeVlessOutbound = (
   id,
   tag,
   protocol: 'vless',
-  settingsJson: j({ vnext: [{ address, port: 443, users: [{ id: uuid, encryption: 'none' }] }] }),
+  settingsJson: j({ address, port: 443, id: uuid, encryption: 'none' }),
   streamSettings: j(stream),
 })
 
@@ -61,7 +61,7 @@ export const SEED_INBOUNDS = [
       network: 'tcp',
       security: 'reality',
       realitySettings: {
-        dest: 'www.example.com:443',
+        target: 'www.example.com:443',
         serverNames: ['www.example.com'],
         privateKey: DEMO_REALITY_PRIV,
         publicKey: DEMO_REALITY_PUB,
@@ -113,7 +113,7 @@ export const SEED_INBOUNDS = [
     streamSettings: j({
       network: 'ws',
       security: 'none',
-      wsSettings: { path: '/vmess', headers: { Host: 'demo.example.com' } },
+      wsSettings: { path: '/vmess', host: 'demo.example.com' },
     }),
     sniffingJson: DEMO_SNIFFING,
     subRoutesJson: '[]',
@@ -139,7 +139,7 @@ export const SEED_INBOUNDS = [
       network: 'tcp',
       security: 'reality',
       realitySettings: {
-        dest: 'gateway.icloud.com:443',
+        target: 'gateway.icloud.com:443',
         serverNames: ['gateway.icloud.com'],
         privateKey: DEMO_REALITY_PRIV,
         publicKey: DEMO_REALITY_PUB,

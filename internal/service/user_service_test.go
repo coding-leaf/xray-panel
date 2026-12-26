@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,6 +13,11 @@ import (
 
 	"panel/internal/adapter/xray"
 	"panel/internal/domain"
+	"panel/internal/xrayrpc/proto"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type mockUserRepo struct {
@@ -1973,6 +1979,388 @@ func TestCheckAndResetMonthlyTrafficAt_ShortMonthAndLeapYearClamping(t *testing.
 		}
 		if u1, _ := repo.GetByID(ctx, 1); u1.UpBytes != 0 || u1.DownBytes != 0 || u1.LastResetMonth != 202504 {
 			t.Fatalf("ResetDay=31 should reset on Apr 30, got %+v", u1)
+		}
+	})
+}
+
+type fakeUserSvcHandlerServer struct {
+	proto.UnimplementedHandlerServiceServer
+	mu        sync.Mutex
+	localTags map[string]bool
+	calls     []grpcAlterInboundCall
+}
+
+type grpcAlterInboundCall struct {
+	tag    string
+	opType string
+}
+
+func (s *fakeUserSvcHandlerServer) AlterInbound(ctx context.Context, req *proto.AlterInboundRequest) (*proto.AlterInboundResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, grpcAlterInboundCall{
+		tag:    req.GetTag(),
+		opType: req.GetOperation().GetType(),
+	})
+	if !s.localTags[req.GetTag()] {
+		return nil, status.Errorf(codes.Unknown, "app/proxyman/command: failed to get handler: handler not found: %s", req.GetTag())
+	}
+	return &proto.AlterInboundResponse{}, nil
+}
+
+func (s *fakeUserSvcHandlerServer) resetCalls() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = nil
+}
+
+func (s *fakeUserSvcHandlerServer) snapshotCalls() []grpcAlterInboundCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]grpcAlterInboundCall, len(s.calls))
+	copy(out, s.calls)
+	return out
+}
+
+func startFakeUserSvcHandler(t *testing.T, localTags map[string]bool) (*xray.GRPCClient, *fakeUserSvcHandlerServer) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	srv := grpc.NewServer()
+	fake := &fakeUserSvcHandlerServer{localTags: localTags}
+	proto.RegisterHandlerServiceServer(srv, fake)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	grpcClient := xray.NewGRPCClient(lis.Addr().String())
+	t.Cleanup(func() { _ = grpcClient.Close() })
+	return grpcClient, fake
+}
+
+type errOverrideInboundRepo struct {
+	*mockInboundRepo
+	errs map[string]error
+}
+
+func (r *errOverrideInboundRepo) GetByTag(ctx context.Context, tag string) (*domain.Inbound, error) {
+	if err, ok := r.errs[tag]; ok {
+		return nil, err
+	}
+	return r.mockInboundRepo.GetByTag(ctx, tag)
+}
+
+func TestUserService_CreateUser_ValidatesInboundExistence(t *testing.T) {
+	ctx := context.Background()
+	inbRepo := &mockInboundRepo{
+		inbounds: []domain.Inbound{
+			{ID: 1, NodeID: 0, Tag: "local-vless", Protocol: "vless", Port: 443, Enabled: true},
+		},
+	}
+
+	t.Run("nonexistent tag returns ErrNotFound and does not persist user", func(t *testing.T) {
+		grpcClient, fake := startFakeUserSvcHandler(t, map[string]bool{"local-vless": true})
+		mgr := xray.NewManager(grpcClient, nil, nil, inbRepo)
+		userRepo := &mockUserRepo{}
+		svc := NewUserService(userRepo, inbRepo, nil, mgr, nil)
+
+		_, err := svc.CreateUser(ctx, CreateUserDTO{
+			Email:       "ghost@test.com",
+			InboundTags: []string{"local-vless", "missing-tag"},
+		})
+		if !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("expected domain.ErrNotFound, got: %v", err)
+		}
+		if len(userRepo.users) != 0 {
+			t.Fatalf("expected user not persisted in DB, got %+v", userRepo.users)
+		}
+		if calls := fake.snapshotCalls(); len(calls) != 0 {
+			t.Fatalf("expected 0 gRPC calls when validation fails, got %+v", calls)
+		}
+	})
+
+	t.Run("repo error fails closed and does not persist user", func(t *testing.T) {
+		dbErr := errors.New("sqlite busy")
+		errInbRepo := &errOverrideInboundRepo{
+			mockInboundRepo: inbRepo,
+			errs:            map[string]error{"local-vless": dbErr},
+		}
+		userRepo := &mockUserRepo{}
+		svc := NewUserService(userRepo, errInbRepo, nil, nil, nil)
+
+		_, err := svc.CreateUser(ctx, CreateUserDTO{
+			Email:       "dberr@test.com",
+			InboundTags: []string{"local-vless"},
+		})
+		if !errors.Is(err, dbErr) {
+			t.Fatalf("expected repo error %v, got: %v", dbErr, err)
+		}
+		if len(userRepo.users) != 0 {
+			t.Fatalf("expected user not persisted in DB, got %+v", userRepo.users)
+		}
+	})
+}
+
+func TestUserService_BatchSetStatus_OrphanAndDisabledInbounds(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("mixed orphan and valid local inbound prunes orphan on disable and adds only valid on enable", func(t *testing.T) {
+		inbRepo := &mockInboundRepo{
+			inbounds: []domain.Inbound{
+				{ID: 1, NodeID: 0, Tag: "local-vless", Protocol: "vless", Port: 443, Enabled: true},
+			},
+		}
+		grpcClient, fake := startFakeUserSvcHandler(t, map[string]bool{"local-vless": true})
+		mgr := xray.NewManager(grpcClient, nil, nil, inbRepo)
+		userRepo := &mockUserRepo{
+			users: []domain.User{
+				{
+					ID:          1,
+					UUID:        "11111111-2222-3333-4444-555555555551",
+					Email:       "mixed-orphan@test.com",
+					InboundTag:  "tr-direct",
+					InboundTags: "tr-direct,local-vless",
+					Enabled:     true,
+				},
+			},
+		}
+		svc := NewUserService(userRepo, inbRepo, nil, mgr, nil)
+
+		if err := svc.BatchSetStatus(ctx, []uint{1}, false); err != nil {
+			t.Fatalf("BatchSetStatus(false) failed: %v", err)
+		}
+		fake.resetCalls()
+		if err := svc.BatchSetStatus(ctx, []uint{1}, true); err != nil {
+			t.Fatalf("BatchSetStatus(true) failed: %v", err)
+		}
+
+		u, _ := userRepo.GetByID(ctx, 1)
+		if !u.Enabled || u.InboundTags != "local-vless" || u.InboundTag != "local-vless" {
+			t.Fatalf("expected Enabled=true InboundTags=local-vless InboundTag=local-vless, got %+v", u)
+		}
+
+		var addTags []string
+		for _, c := range fake.snapshotCalls() {
+			if c.tag != "local-vless" {
+				t.Fatalf("unexpected gRPC call for non-valid tag: %+v", c)
+			}
+			if c.opType == proto.TypeAddUserOperation {
+				addTags = append(addTags, c.tag)
+			}
+		}
+		if len(addTags) != 1 || addTags[0] != "local-vless" {
+			t.Fatalf("expected AddUser gRPC call ONLY for local-vless, got %v (all=%+v)", addTags, fake.snapshotCalls())
+		}
+	})
+
+	t.Run("disabled local inbound plus valid local inbound skips disabled gRPC calls", func(t *testing.T) {
+		inbRepo := &mockInboundRepo{
+			inbounds: []domain.Inbound{
+				{ID: 1, NodeID: 0, Tag: "disabled-local", Protocol: "vless", Port: 444, Enabled: false},
+				{ID: 2, NodeID: 0, Tag: "local-vless", Protocol: "vless", Port: 443, Enabled: true},
+			},
+		}
+		grpcClient, fake := startFakeUserSvcHandler(t, map[string]bool{"local-vless": true})
+		mgr := xray.NewManager(grpcClient, nil, nil, inbRepo)
+		userRepo := &mockUserRepo{
+			users: []domain.User{
+				{
+					ID:          1,
+					UUID:        "11111111-2222-3333-4444-555555555555",
+					Email:       "disabled-inb@test.com",
+					InboundTag:  "disabled-local",
+					InboundTags: "disabled-local,local-vless",
+					Enabled:     true,
+				},
+			},
+		}
+		svc := NewUserService(userRepo, inbRepo, nil, mgr, nil)
+
+		if err := svc.BatchSetStatus(ctx, []uint{1}, false); err != nil {
+			t.Fatalf("BatchSetStatus(false) failed: %v", err)
+		}
+		if err := svc.BatchSetStatus(ctx, []uint{1}, true); err != nil {
+			t.Fatalf("BatchSetStatus(true) failed: %v", err)
+		}
+
+		u, _ := userRepo.GetByID(ctx, 1)
+		if !u.Enabled || u.InboundTags != "disabled-local,local-vless" {
+			t.Fatalf("expected disabled inbound retained and user enabled, got %+v", u)
+		}
+
+		var addTags []string
+		for _, c := range fake.snapshotCalls() {
+			if c.tag == "disabled-local" {
+				t.Fatalf("expected 0 gRPC calls for disabled-local, got %+v", fake.snapshotCalls())
+			}
+			if c.tag != "local-vless" {
+				t.Fatalf("unexpected gRPC tag %s, all=%+v", c.tag, fake.snapshotCalls())
+			}
+			if c.opType == proto.TypeAddUserOperation {
+				addTags = append(addTags, c.tag)
+			}
+		}
+		if len(addTags) != 1 || addTags[0] != "local-vless" {
+			t.Fatalf("expected AddUser gRPC call ONLY for local-vless, got %v (all=%+v)", addTags, fake.snapshotCalls())
+		}
+	})
+}
+
+func TestUserService_SetUserEnabled_OrphanedTagsClearedAndHealed(t *testing.T) {
+	ctx := context.Background()
+	inbRepo := &mockInboundRepo{
+		inbounds: []domain.Inbound{
+			{ID: 1, NodeID: 0, Tag: "local-vless", Protocol: "vless", Port: 443, Enabled: true},
+		},
+	}
+
+	t.Run("only orphan tag is pruned to empty strings and not restored by preserveUserUpdateDTO", func(t *testing.T) {
+		grpcClient, fake := startFakeUserSvcHandler(t, map[string]bool{"local-vless": true})
+		mgr := xray.NewManager(grpcClient, nil, nil, inbRepo)
+		userRepo := &mockUserRepo{
+			users: []domain.User{
+				{
+					ID:          1,
+					UUID:        "11111111-2222-3333-4444-555555555552",
+					Email:       "only-orphan@test.com",
+					InboundTag:  "tr-direct",
+					InboundTags: "tr-direct",
+					Enabled:     true,
+				},
+			},
+		}
+		svc := NewUserService(userRepo, inbRepo, nil, mgr, nil)
+
+		if err := svc.BatchSetStatus(ctx, []uint{1}, false); err != nil {
+			t.Fatalf("BatchSetStatus(false) failed: %v", err)
+		}
+		uAfterDisable, _ := userRepo.GetByID(ctx, 1)
+		if uAfterDisable.Enabled || uAfterDisable.InboundTags != "" || uAfterDisable.InboundTag != "" {
+			t.Fatalf("expected orphan cleared on disable, got %+v", uAfterDisable)
+		}
+
+		updated, err := svc.SetUserEnabled(ctx, 1, true)
+		if err != nil {
+			t.Fatalf("SetUserEnabled(true) failed: %v", err)
+		}
+		if !updated.Enabled || updated.InboundTags != "" || updated.InboundTag != "" {
+			t.Fatalf("expected Enabled=true and empty tags, got %+v", updated)
+		}
+		uAfterEnable, _ := userRepo.GetByID(ctx, 1)
+		if !uAfterEnable.Enabled || uAfterEnable.InboundTags != "" || uAfterEnable.InboundTag != "" {
+			t.Fatalf("expected DB Enabled=true and empty tags, got %+v", uAfterEnable)
+		}
+		if calls := fake.snapshotCalls(); len(calls) != 0 {
+			t.Fatalf("expected 0 gRPC calls for orphan-only user, got %+v", calls)
+		}
+	})
+
+	t.Run("hidden stale legacy InboundTag is healed to valid tag", func(t *testing.T) {
+		grpcClient, fake := startFakeUserSvcHandler(t, map[string]bool{"local-vless": true})
+		mgr := xray.NewManager(grpcClient, nil, nil, inbRepo)
+		userRepo := &mockUserRepo{
+			users: []domain.User{
+				{
+					ID:          1,
+					UUID:        "11111111-2222-3333-4444-555555555553",
+					Email:       "legacy-stale@test.com",
+					InboundTag:  "tr-direct",
+					InboundTags: "local-vless",
+					Enabled:     false,
+				},
+			},
+		}
+		svc := NewUserService(userRepo, inbRepo, nil, mgr, nil)
+
+		updated, err := svc.SetUserEnabled(ctx, 1, true)
+		if err != nil {
+			t.Fatalf("SetUserEnabled(true) failed: %v", err)
+		}
+		if !updated.Enabled || updated.InboundTags != "local-vless" || updated.InboundTag != "local-vless" {
+			t.Fatalf("expected healed InboundTag=local-vless, got %+v", updated)
+		}
+		uDB, _ := userRepo.GetByID(ctx, 1)
+		if !uDB.Enabled || uDB.InboundTags != "local-vless" || uDB.InboundTag != "local-vless" {
+			t.Fatalf("expected DB healed InboundTag=local-vless, got %+v", uDB)
+		}
+		for _, c := range fake.snapshotCalls() {
+			if c.tag != "local-vless" {
+				t.Fatalf("unexpected gRPC call for stale legacy tag: %+v", c)
+			}
+		}
+	})
+}
+
+func TestUserService_UpdateUser_RejectsNewNonexistentTagAndRepoErrors(t *testing.T) {
+	ctx := context.Background()
+	inbRepo := &mockInboundRepo{
+		inbounds: []domain.Inbound{
+			{ID: 1, NodeID: 0, Tag: "local-vless", Protocol: "vless", Port: 443, Enabled: true},
+		},
+	}
+
+	t.Run("brand-new nonexistent tag returns ErrNotFound and leaves DB unchanged", func(t *testing.T) {
+		grpcClient, fake := startFakeUserSvcHandler(t, map[string]bool{"local-vless": true})
+		mgr := xray.NewManager(grpcClient, nil, nil, inbRepo)
+		userRepo := &mockUserRepo{
+			users: []domain.User{
+				{
+					ID:          1,
+					UUID:        "11111111-2222-3333-4444-555555555554",
+					Email:       "typo@test.com",
+					InboundTag:  "local-vless",
+					InboundTags: "local-vless",
+					Remark:      "orig",
+					Enabled:     true,
+				},
+			},
+		}
+		svc := NewUserService(userRepo, inbRepo, nil, mgr, nil)
+
+		_, err := svc.UpdateUser(ctx, 1, domain.UpdateUserDTO{
+			Remark:      "should-not-persist",
+			InboundTags: []string{"local-vless", "typo-tag"},
+			InboundTag:  "local-vless",
+		})
+		if !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("expected domain.ErrNotFound for new typo-tag, got: %v", err)
+		}
+		uDB, _ := userRepo.GetByID(ctx, 1)
+		if uDB.Remark != "orig" || uDB.InboundTags != "local-vless" || uDB.InboundTag != "local-vless" {
+			t.Fatalf("expected DB unchanged after rejected update, got %+v", uDB)
+		}
+		if calls := fake.snapshotCalls(); len(calls) != 0 {
+			t.Fatalf("expected 0 gRPC calls when update rejected, got %+v", calls)
+		}
+	})
+
+	t.Run("repo error fails closed and does not prune existing tag", func(t *testing.T) {
+		dbErr := errors.New("sqlite timeout")
+		errInbRepo := &errOverrideInboundRepo{
+			mockInboundRepo: inbRepo,
+			errs:            map[string]error{"old-tag": dbErr},
+		}
+		userRepo := &mockUserRepo{
+			users: []domain.User{
+				{
+					ID:          1,
+					Email:       "failclosed@test.com",
+					InboundTag:  "old-tag",
+					InboundTags: "old-tag,local-vless",
+					Enabled:     true,
+				},
+			},
+		}
+		svc := NewUserService(userRepo, errInbRepo, nil, nil, nil)
+
+		_, err := svc.SetUserEnabled(ctx, 1, false)
+		if !errors.Is(err, dbErr) {
+			t.Fatalf("expected repo error %v, got: %v", dbErr, err)
+		}
+		uDB, _ := userRepo.GetByID(ctx, 1)
+		if !uDB.Enabled || uDB.InboundTags != "old-tag,local-vless" || uDB.InboundTag != "old-tag" {
+			t.Fatalf("expected DB untouched on repo error, got %+v", uDB)
 		}
 	})
 }

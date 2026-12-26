@@ -93,10 +93,13 @@ import InboundFallbackSniffing from './InboundFallbackSniffing.vue'
 import InboundSubRoutesEditor from './InboundSubRoutesEditor.vue'
 import InboundUserBindCard from './InboundUserBindCard.vue'
 import { getErrorMessage } from '../../../utils/error'
+import { isDeprecatedShadowsocksMethod } from '../../../utils/outboundEndpoint'
+import { splitDelimitedList } from '../../../utils/xrayStream'
 import { toast } from '../../../utils/toast'
 import {
   createInbound,
   generateRealityKeypair,
+  getUsers,
   updateInbound,
   updateUser,
   type NodeItem,
@@ -165,7 +168,27 @@ watch(
   { immediate: true }
 )
 
+const dedupeTags = (tags: string[]): string[] => {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const tag of tags) {
+    if (!tag || seen.has(tag)) continue
+    seen.add(tag)
+    result.push(tag)
+  }
+  return result
+}
+
 const saveInbound = async () => {
+  const trimmedTag = (form.value.tag || '').trim()
+  if (!trimmedTag) {
+    toast.error('请填写节点唯一标识 (Tag)')
+    return
+  }
+  if (form.value.protocol === 'shadowsocks' && isDeprecatedShadowsocksMethod(form.value.ssMethod)) {
+    toast.error('Xray 26+ 已移除 Shadowsocks none / plain 加密，请更换为 AEAD 或 SS2022 算法')
+    return
+  }
   if (
     !['socks', 'http', 'dokodemo-door', 'shadowsocks', 'vmess'].includes(form.value.protocol) &&
     form.value.security === 'reality'
@@ -184,37 +207,37 @@ const saveInbound = async () => {
     }
   }
 
+  const oldTag = props.isEditing ? (props.initialData?.tag || '').trim() : ''
+  const tagRenamed = props.isEditing && Boolean(oldTag) && oldTag !== trimmedTag
+
   saving.value = true
+  let inboundSaved = false
   try {
-    const payload = buildInboundPayload(form.value, props.usersList)
+    const payload = buildInboundPayload({ ...form.value, tag: trimmedTag }, props.usersList)
 
     if (props.isEditing) {
       await updateInbound(form.value.id, payload)
     } else {
       await createInbound(payload)
     }
+    inboundSaved = true
 
     // 同步更新用户的 InboundTags 关系（仅对外公开订阅的入站允许自动授权用户）
     if (
       form.value.subExposed &&
       ['vless', 'vmess', 'trojan', 'shadowsocks'].includes(form.value.protocol)
     ) {
-      for (const u of props.usersList) {
-        const currentTags = (u.inboundTags || u.inboundTag || '')
-          .split(',')
-          .map((s: string) => s.trim())
-          .filter((s: string) => s)
+      // api.put / api.post 已失效 GET 缓存，此处重新拉取最新用户避免回写过期 props.usersList
+      const freshUsers = await getUsers()
+      for (const u of freshUsers) {
+        const currentTags = dedupeTags(splitDelimitedList(u.inboundTags || u.inboundTag))
         const shouldHave = form.value.selectedUserEmails.includes(u.email)
-        const has = currentTags.includes(form.value.tag)
-        if (shouldHave && !has) {
-          currentTags.push(form.value.tag)
-          await updateUser(u.id, {
-            ...u,
-            inboundTags: currentTags.join(','),
-            inboundTag: currentTags[0],
-          })
-        } else if (!shouldHave && has) {
-          const nextTags = currentTags.filter((t: string) => t !== form.value.tag)
+        const has = currentTags.includes(trimmedTag)
+        if (shouldHave !== has) {
+          const baseTags = tagRenamed ? currentTags.filter((t) => t !== oldTag) : currentTags
+          const nextTags = shouldHave
+            ? dedupeTags([...baseTags, trimmedTag])
+            : baseTags.filter((t) => t !== trimmedTag)
           await updateUser(u.id, {
             ...u,
             inboundTags: nextTags.join(','),
@@ -227,6 +250,9 @@ const saveInbound = async () => {
     emit('update:modelValue', false)
     emit('saved')
   } catch (err) {
+    if (inboundSaved) {
+      emit('saved')
+    }
     toast.error('保存失败：' + getErrorMessage(err))
   } finally {
     saving.value = false

@@ -152,6 +152,33 @@ func TestExtractRealityTargets(t *testing.T) {
 			t.Errorf("expected serverNames %v, got %v", expectedSN, serverNames)
 		}
 	})
+
+	t.Run("reality prefers target over dest and supports numeric port", func(t *testing.T) {
+		inbound := &domain.Inbound{
+			Tag: "vless-target-priority",
+			StreamSettings: `{
+				"security":"reality",
+				"realitySettings":{
+					"dest":"legacy.example:443",
+					"target":"preferred.example:8443",
+					"serverNames":["preferred.example"]
+				}
+			}`,
+		}
+		dest, port, _, isReality := domain.ExtractRealityTargets(inbound)
+		if !isReality || dest != "preferred.example" || port != 8443 {
+			t.Fatalf("expected target preferred.example:8443, got dest=%q port=%d reality=%v", dest, port, isReality)
+		}
+
+		numInbound := &domain.Inbound{
+			Tag:            "vless-num-port",
+			StreamSettings: `{"security":"reality","realitySettings":{"target":9443,"serverNames":["example.com"]}}`,
+		}
+		dest, port, _, isReality = domain.ExtractRealityTargets(numInbound)
+		if !isReality || dest != "" || port != 9443 {
+			t.Fatalf("expected numeric target port 9443, got dest=%q port=%d reality=%v", dest, port, isReality)
+		}
+	})
 }
 
 func TestEvaluateRealityProbe(t *testing.T) {

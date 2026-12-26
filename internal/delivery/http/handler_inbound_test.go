@@ -238,6 +238,93 @@ func TestInboundHandler_CRUD_NodeScope_And_Errors(t *testing.T) {
 	}
 }
 
+func TestInboundHandler_TagRenameValidationAndStatusCodes(t *testing.T) {
+	router, token, _, _ := setupInboundHandlerTestEnv(t)
+
+	// Seed two local inbounds
+	resA := execInboundReq(t, router, http.MethodPost, "/api/inbounds", token, map[string]interface{}{
+		"tag":      "alpha-in",
+		"port":     11001,
+		"protocol": "vmess",
+		"enabled":  true,
+	})
+	if resA.Code != http.StatusCreated {
+		t.Fatalf("seed alpha-in failed: %d %s", resA.Code, resA.Body.String())
+	}
+	var inA domain.Inbound
+	_ = json.Unmarshal(resA.Body.Bytes(), &inA)
+
+	resB := execInboundReq(t, router, http.MethodPost, "/api/inbounds", token, map[string]interface{}{
+		"tag":      "beta-in",
+		"port":     11002,
+		"protocol": "vmess",
+		"enabled":  true,
+	})
+	if resB.Code != http.StatusCreated {
+		t.Fatalf("seed beta-in failed: %d %s", resB.Code, resB.Body.String())
+	}
+
+	// Empty / whitespace / reserved "api" on create -> 400
+	for _, bad := range []string{"", "   ", "api", "API"} {
+		r := execInboundReq(t, router, http.MethodPost, "/api/inbounds", token, map[string]interface{}{
+			"tag":      bad,
+			"port":     11003,
+			"protocol": "vmess",
+		})
+		if r.Code != http.StatusBadRequest {
+			t.Fatalf("POST tag=%q expected 400, got %d: %s", bad, r.Code, r.Body.String())
+		}
+	}
+
+	// Empty / whitespace / reserved "api" on update -> 400
+	for _, bad := range []string{"", "   ", "api", "API"} {
+		r := execInboundReq(t, router, http.MethodPut, fmt.Sprintf("/api/inbounds/%d", inA.ID), token, map[string]interface{}{
+			"tag":      bad,
+			"port":     11001,
+			"protocol": "vmess",
+		})
+		if r.Code != http.StatusBadRequest {
+			t.Fatalf("PUT tag=%q expected 400, got %d: %s", bad, r.Code, r.Body.String())
+		}
+	}
+
+	// Non-existent ID -> 404
+	notFound := execInboundReq(t, router, http.MethodPut, "/api/inbounds/99999", token, map[string]interface{}{
+		"tag":      "ghost-in",
+		"port":     11004,
+		"protocol": "vmess",
+	})
+	if notFound.Code != http.StatusNotFound {
+		t.Fatalf("PUT non-existent ID expected 404, got %d: %s", notFound.Code, notFound.Body.String())
+	}
+
+	// Duplicate tag -> 409
+	dup := execInboundReq(t, router, http.MethodPut, fmt.Sprintf("/api/inbounds/%d", inA.ID), token, map[string]interface{}{
+		"tag":      "beta-in",
+		"port":     11001,
+		"protocol": "vmess",
+	})
+	if dup.Code != http.StatusConflict {
+		t.Fatalf("PUT duplicate tag expected 409, got %d: %s", dup.Code, dup.Body.String())
+	}
+
+	// Valid tag rename (with surrounding whitespace trimmed) -> 200
+	ok := execInboundReq(t, router, http.MethodPut, fmt.Sprintf("/api/inbounds/%d", inA.ID), token, map[string]interface{}{
+		"tag":      "  alpha-renamed  ",
+		"port":     11001,
+		"protocol": "vmess",
+		"enabled":  true,
+	})
+	if ok.Code != http.StatusOK {
+		t.Fatalf("PUT valid rename expected 200, got %d: %s", ok.Code, ok.Body.String())
+	}
+	var renamed domain.Inbound
+	_ = json.Unmarshal(ok.Body.Bytes(), &renamed)
+	if renamed.Tag != "alpha-renamed" {
+		t.Fatalf("expected trimmed tag 'alpha-renamed', got %q", renamed.Tag)
+	}
+}
+
 func TestInboundHandler_RealityContract_And_500Redaction(t *testing.T) {
 	router, token, faultRepo, _ := setupInboundHandlerTestEnv(t)
 

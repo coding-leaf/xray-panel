@@ -164,3 +164,36 @@ func TestInboundStreamAccessor_RealityAndTransports(t *testing.T) {
 		t.Errorf("GetXHTTPHost() = %s, want xhttp.example.com", accessor.GetXHTTPHost())
 	}
 }
+
+func TestStreamAccessor_FirstHeaderHost_WSHostPriority_And_RealityTarget(t *testing.T) {
+	// Deterministic precedence: "Host" > "host" > remaining case-insensitive keys sorted lexically
+	if got := xrayrpc.FirstHeaderHost(map[string]string{"hOsT": "z.example", "HOst": "a.example", "host": "lower.example", "Host": "canon.example"}); got != "canon.example" {
+		t.Fatalf("expected exact Host, got %q", got)
+	}
+	if got := xrayrpc.FirstHeaderHost(map[string]string{"hOsT": "z.example", "HOst": "a.example", "host": "lower.example"}); got != "lower.example" {
+		t.Fatalf("expected exact host, got %q", got)
+	}
+	if got := xrayrpc.FirstHeaderHost(map[string]string{"hOsT": "z.example", "HOst": "a.example"}); got != "a.example" {
+		t.Fatalf("expected lexically first variant HOst, got %q", got)
+	}
+
+	// wsSettings.host takes priority over headers.Host
+	wsAcc := xrayrpc.NewStreamAccessor(`{"network":"ws","wsSettings":{"host":" top.example ","headers":{"Host":"hdr.example"}}}`, "")
+	if got := wsAcc.GetWSHost(); got != "top.example" {
+		t.Fatalf("expected ws.host priority, got %q", got)
+	}
+
+	// REALITY target > dest and numeric uint16 port support
+	rtTarget := xrayrpc.NewStreamAccessor(`{"security":"reality","realitySettings":{"dest":"old.example:443","target":"new.example:8443"}}`, "")
+	if got := rtTarget.GetRealityTarget(); got != "new.example:8443" {
+		t.Fatalf("expected target priority, got %q", got)
+	}
+	rtNum := xrayrpc.NewStreamAccessor(`{"security":"reality","realitySettings":{"target":443}}`, "")
+	if got := rtNum.GetRealityTarget(); got != "443" {
+		t.Fatalf("expected numeric target 443, got %q", got)
+	}
+	rtBad := xrayrpc.NewStreamAccessor(`{"security":"reality","realitySettings":{"target":70000}}`, "")
+	if rtBad.StreamSettings != nil && rtBad.StreamSettings.RealitySettings != nil && rtBad.GetRealityTarget() != "" {
+		t.Fatalf("expected out-of-range uint16 port rejected, got %q", rtBad.GetRealityTarget())
+	}
+}

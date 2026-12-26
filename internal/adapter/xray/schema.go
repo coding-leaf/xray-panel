@@ -81,7 +81,7 @@ type XrayStreamSettings struct {
 	TCPSettings         json.RawMessage          `json:"tcpSettings,omitempty"`
 	RAWSettings         json.RawMessage          `json:"rawSettings,omitempty"`
 	SplitHTTPSettings   json.RawMessage          `json:"splithttpSettings,omitempty"`
-	XHTTPSettings       *XrayXHTTPSettings       `json:"xhttpSettings,omitempty"`
+	XHTTPSettings       json.RawMessage          `json:"xhttpSettings,omitempty"`
 	WSSettings          *XrayWSSettings          `json:"wsSettings,omitempty"`
 	GRPCSettings        *XrayGRPCSettings        `json:"grpcSettings,omitempty"`
 	HTTPUpgradeSettings *XrayHTTPUpgradeSettings `json:"httpupgradeSettings,omitempty"`
@@ -90,9 +90,10 @@ type XrayStreamSettings struct {
 }
 
 type XrayHTTPUpgradeSettings struct {
-	Path    string            `json:"path,omitempty"`
-	Host    string            `json:"host,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
+	Path                string            `json:"path,omitempty"`
+	Host                string            `json:"host,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	AcceptProxyProtocol bool              `json:"acceptProxyProtocol,omitempty"`
 }
 
 type XrayKCPSettings struct {
@@ -112,9 +113,9 @@ type XrayKCPHeader struct {
 }
 
 type XrayRealitySettings struct {
-	Show                  bool            `json:"show,omitempty"`
-	Dest                  string          `json:"dest,omitempty"`
-	Target                string          `json:"target,omitempty"`
+	Show                  bool                  `json:"show,omitempty"`
+	Dest                  xrayrpc.RealityTarget `json:"dest,omitempty"`
+	Target                xrayrpc.RealityTarget `json:"target,omitempty"`
 	Password              string          `json:"password,omitempty"`
 	Mldsa65Seed           string          `json:"mldsa65Seed,omitempty"`
 	Mldsa65Verify         string          `json:"mldsa65Verify,omitempty"`
@@ -147,14 +148,18 @@ type XrayCertificate struct {
 }
 
 type XrayXHTTPSettings struct {
-	Path string `json:"path,omitempty"`
-	Mode string `json:"mode,omitempty"` // auto, stream-up, stream-one, packet-up
-	Host string `json:"host,omitempty"`
+	Path  string          `json:"path,omitempty"`
+	Mode  string          `json:"mode,omitempty"` // auto, stream-up, stream-one, packet-up
+	Host  string          `json:"host,omitempty"`
+	Extra json.RawMessage `json:"extra,omitempty"`
 }
 
 type XrayWSSettings struct {
-	Path    string            `json:"path,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
+	Path                string            `json:"path,omitempty"`
+	Host                string            `json:"host,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	AcceptProxyProtocol bool              `json:"acceptProxyProtocol,omitempty"`
+	HeartbeatPeriod     uint32            `json:"heartbeatPeriod,omitempty"`
 }
 
 type XrayGRPCSettings struct {
@@ -178,6 +183,16 @@ type XraySockopt struct {
 	TcpNoDelay           bool   `json:"tcpNoDelay,omitempty"`
 }
 
+// XrayMultiplexConfig represents Xray-core v26.12.22+ settings.multiplex for vless/vmess outbounds.
+type XrayMultiplexConfig struct {
+	MaxInnerConns     int16  `json:"maxInnerConns,omitempty"`
+	XudpMaxInnerConns int16  `json:"xudpMaxInnerConns,omitempty"`
+	XudpProxyUDP443   string `json:"xudpProxyUDP443,omitempty"`
+	MaxReuseTimes     int32  `json:"maxReuseTimes,omitempty"`
+	XudpMaxReuseTimes int32  `json:"xudpMaxReuseTimes,omitempty"`
+}
+
+// Deprecated: XrayMuxConfig is retained only for parsing legacy top-level outbound.mux payloads.
 type XrayMuxConfig struct {
 	Enabled         bool   `json:"enabled"`
 	Concurrency     int16  `json:"concurrency,omitempty"`

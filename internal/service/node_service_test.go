@@ -1,12 +1,14 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -2630,5 +2632,364 @@ func TestNodeService_AgentUpgradeAndOutboundRTTLifecycle(t *testing.T) {
 	}
 	if _, err := nodeSvc.GetNodeOutboundRTT(ctx, nodeID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after node delete, got %v", err)
+	}
+}
+
+func TestNodeService_FlatOutbounds_DependenciesAndProbeTargets(t *testing.T) {
+	nodeSvc, _, _, _, _, _ := setupNodeServiceTestEnv(t)
+	ctx := context.Background()
+
+	const canarySecret = "canary-super-secret-password-98765"
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() {
+		slog.SetDefault(prevLogger)
+	})
+
+	outbounds := []domain.Outbound{
+		{Tag: "direct", Protocol: "freedom", SettingsJSON: `{}`},
+		{Tag: "block", Protocol: "blackhole", SettingsJSON: `{}`},
+		{Tag: "dns-out", Protocol: "dns", SettingsJSON: `{"address":"203.0.113.30","port":53}`},
+		{Tag: "wg-array", Protocol: "wireguard", SettingsJSON: `{"address":["172.16.0.2/32","fd00::2/128"],"peers":[{"endpoint":"203.0.113.30:51820"}]}`},
+		{Tag: "wg-str", Protocol: "wireguard", SettingsJSON: `{"address":"203.0.113.30","port":51820}`},
+		{
+			Tag:            "flat-vless",
+			Protocol:       "vless",
+			SettingsJSON:   `{"address":"203.0.113.30","port":443,"id":"11111111-1111-1111-1111-111111111111","flow":"xtls-rprx-vision","vnext":[{"address":"203.0.113.30","port":9999,"users":[{"id":"stale-id"}]}]}`,
+			StreamSettings: `{"security":"reality","realitySettings":{"serverName":"vless.example.test"}}`,
+		},
+		{
+			Tag:          "flat-vmess",
+			Protocol:     "vmess",
+			SettingsJSON: `{"address":"203.0.113.30","port":10086,"id":"22222222-2222-2222-2222-222222222222"}`,
+		},
+		{
+			Tag:            "flat-trojan",
+			Protocol:       "trojan",
+			SettingsJSON:   `{"address":"[203.0.113.30]","port":8443,"password":"pw-trojan"}`,
+			StreamSettings: `{"security":"tls","tlsSettings":{"serverName":"trojan.example.test"}}`,
+		},
+		{
+			Tag:          "flat-ss",
+			Protocol:     "shadowsocks",
+			SettingsJSON: `{"address":"203.0.113.30","port":9000,"password":"pw-ss"}`,
+		},
+		{
+			Tag:          "flat-socks",
+			Protocol:     "socks",
+			SettingsJSON: `{"address":"203.0.113.30","port":"1080","password":"pw-socks"}`,
+		},
+		{
+			Tag:          "flat-http",
+			Protocol:     "http",
+			SettingsJSON: `{"address":"203.0.113.30","port":8080,"password":"pw-http"}`,
+		},
+		{
+			Tag:          "legacy-vnext-case",
+			Protocol:     "vmess",
+			SettingsJSON: `{"Vnext":[{"address":"203.0.113.30","port":10087,"users":[{"id":"33333333-3333-3333-3333-333333333333"}]}]}`,
+		},
+		{
+			Tag:          "legacy-servers-case",
+			Protocol:     "http",
+			SettingsJSON: `{"Servers":[{"address":"203.0.113.30","port":8081,"password":"pw-http-legacy"}]}`,
+		},
+		{
+			Tag:          "custom-proto",
+			Protocol:     "hysteria2",
+			SettingsJSON: `{"address":"203.0.113.30","port":7000}`,
+		},
+		{
+			Tag:          "bad-port-type",
+			Protocol:     "vless",
+			SettingsJSON: `{"address":"203.0.113.30","port":"not-a-number","id":"44444444-4444-4444-4444-444444444444"}`,
+		},
+		{
+			Tag:          "bad-address-type",
+			Protocol:     "vless",
+			SettingsJSON: `{"address":["203.0.113.30"],"port":443}`,
+		},
+		{
+			Tag:          "malformed-json",
+			Protocol:     "trojan",
+			SettingsJSON: `{"address":"203.0.113.30","password":"` + canarySecret + `"`,
+		},
+		{
+			Tag:          "non-object-json",
+			Protocol:     "vless",
+			SettingsJSON: `["203.0.113.30"]`,
+		},
+	}
+
+	nodeSvc.WithLocalOutboundsProvider(func(context.Context) ([]domain.Outbound, error) {
+		return outbounds, nil
+	})
+	targetNode, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{
+		Name: "Flat-Target",
+		Host: "203.0.113.30",
+	})
+	if err != nil {
+		t.Fatalf("CreateNode failed: %v", err)
+	}
+
+	deps, err := nodeSvc.GetNodeDependencies(ctx, targetNode.ID)
+	if err != nil {
+		t.Fatalf("GetNodeDependencies failed: %v", err)
+	}
+
+	// Expected referencing outbounds sorted by Tag asc (includes dns-out/wg-str/bad-port-type; excludes wg-array, stale vnext port 9999, malformed/non-object/bad-address-type)
+	wantDeps := []struct {
+		tag   string
+		proto string
+		addr  string
+		port  int
+	}{
+		{tag: "bad-port-type", proto: "vless", addr: "203.0.113.30", port: 0},
+		{tag: "custom-proto", proto: "hysteria2", addr: "203.0.113.30", port: 7000},
+		{tag: "dns-out", proto: "dns", addr: "203.0.113.30", port: 53},
+		{tag: "flat-http", proto: "http", addr: "203.0.113.30", port: 8080},
+		{tag: "flat-socks", proto: "socks", addr: "203.0.113.30", port: 1080},
+		{tag: "flat-ss", proto: "shadowsocks", addr: "203.0.113.30", port: 9000},
+		{tag: "flat-trojan", proto: "trojan", addr: "203.0.113.30", port: 8443},
+		{tag: "flat-vless", proto: "vless", addr: "203.0.113.30", port: 443},
+		{tag: "flat-vmess", proto: "vmess", addr: "203.0.113.30", port: 10086},
+		{tag: "legacy-servers-case", proto: "http", addr: "203.0.113.30", port: 8081},
+		{tag: "legacy-vnext-case", proto: "vmess", addr: "203.0.113.30", port: 10087},
+		{tag: "wg-str", proto: "wireguard", addr: "203.0.113.30", port: 51820},
+	}
+	if len(deps.ReferencingOutbounds) != len(wantDeps) {
+		t.Fatalf("expected %d referencingOutbounds, got %d: %+v", len(wantDeps), len(deps.ReferencingOutbounds), deps.ReferencingOutbounds)
+	}
+	for i, want := range wantDeps {
+		got := deps.ReferencingOutbounds[i]
+		if got.Tag != want.tag || got.Protocol != want.proto || got.TargetAddress != want.addr || got.TargetPort != want.port {
+			t.Fatalf("dep[%d]: want %+v, got %+v", i, want, got)
+		}
+	}
+
+	// Probe targets skip freedom, blackhole, dns, wireguard (both wg-array and wg-str), bad-port-type (port 0), malformed JSON
+	targets := service.ExtractOutboundProbeTargets(outbounds)
+	wantTargets := []struct {
+		tag        string
+		proto      string
+		addr       string
+		port       int
+		security   string
+		serverName string
+	}{
+		{tag: "custom-proto", proto: "hysteria2", addr: "203.0.113.30", port: 7000, security: "none"},
+		{tag: "flat-http", proto: "http", addr: "203.0.113.30", port: 8080, security: "none"},
+		{tag: "flat-socks", proto: "socks", addr: "203.0.113.30", port: 1080, security: "none"},
+		{tag: "flat-ss", proto: "shadowsocks", addr: "203.0.113.30", port: 9000, security: "none"},
+		{tag: "flat-trojan", proto: "trojan", addr: "203.0.113.30", port: 8443, security: "tls", serverName: "trojan.example.test"},
+		{tag: "flat-vless", proto: "vless", addr: "203.0.113.30", port: 443, security: "reality", serverName: "vless.example.test"},
+		{tag: "flat-vmess", proto: "vmess", addr: "203.0.113.30", port: 10086, security: "none"},
+		{tag: "legacy-servers-case", proto: "http", addr: "203.0.113.30", port: 8081, security: "none"},
+		{tag: "legacy-vnext-case", proto: "vmess", addr: "203.0.113.30", port: 10087, security: "none"},
+	}
+	if len(targets) != len(wantTargets) {
+		t.Fatalf("expected %d probe targets, got %d: %+v", len(wantTargets), len(targets), targets)
+	}
+	for i, want := range wantTargets {
+		got := targets[i]
+		if got.Tag != want.tag || got.Protocol != want.proto || got.Address != want.addr || got.Port != want.port || got.Security != want.security || got.ServerName != want.serverName {
+			t.Fatalf("target[%d]: want %+v, got %+v", i, want, got)
+		}
+	}
+
+	logged := logBuf.String()
+	if !strings.Contains(logged, "malformed-json") || !strings.Contains(logged, "non-object-json") {
+		t.Fatalf("expected slog.Warn entries for malformed-json and non-object-json, got: %s", logged)
+	}
+	if strings.Contains(logged, canarySecret) || strings.Contains(logged, "203.0.113.30") {
+		t.Fatalf("slog.Warn leaked secret or IP address: %s", logged)
+	}
+}
+
+func TestNodeService_FlatOutbounds_CrossNodeStaticRelayInjection(t *testing.T) {
+	nodeSvc, configSvc, _, nodeRepo, inboundRepo, _ := setupNodeServiceTestEnv(t)
+	configSvc.WithNodeRepo(nodeRepo).WithNodeCacheInvalidator(nodeSvc)
+	ctx := context.Background()
+
+	nodeA, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Flat-Entry-A", Host: "127.0.0.41"})
+	if err != nil {
+		t.Fatalf("CreateNode A failed: %v", err)
+	}
+	nodeB, err := nodeSvc.CreateNode(ctx, domain.CreateNodeDTO{Name: "Flat-Exit-B", Host: "127.0.0.42"})
+	if err != nil {
+		t.Fatalf("CreateNode B failed: %v", err)
+	}
+
+	falseVal := false
+	for _, inb := range []*domain.Inbound{
+		{NodeID: nodeB.ID, Tag: "b-vless", Port: 20443, Protocol: "vless", SettingsJSON: `{"clients":[],"decryption":"none"}`, Enabled: true, SubExposed: &falseVal},
+		{NodeID: nodeB.ID, Tag: "b-vmess", Port: 20086, Protocol: "vmess", SettingsJSON: `{"clients":[]}`, Enabled: true, SubExposed: &falseVal},
+		{NodeID: nodeB.ID, Tag: "b-trojan", Port: 28443, Protocol: "trojan", SettingsJSON: `{"clients":[]}`, Enabled: true, SubExposed: &falseVal},
+		{NodeID: nodeB.ID, Tag: "b-ss", Port: 29000, Protocol: "shadowsocks", SettingsJSON: `{"clients":[]}`, Enabled: true, SubExposed: &falseVal},
+	} {
+		if err := inboundRepo.Create(ctx, inb); err != nil {
+			t.Fatalf("create inbound %s failed: %v", inb.Tag, err)
+		}
+	}
+
+	// Master outbounds provided directly so we can include malformed/non-int port cases alongside flat & legacy configs.
+	nodeSvc.WithLocalOutboundsProvider(func(context.Context) ([]domain.Outbound, error) {
+		return []domain.Outbound{
+			{
+				Tag:          "flat-vless-vision",
+				Protocol:     "vless",
+				SettingsJSON: `{"address":"127.0.0.42","port":20443,"id":"aaaaaaaa-1111-1111-1111-111111111111","flow":"xtls-rprx-vision","vnext":[{"address":"127.0.0.42","port":20443,"users":[{"id":"stale-must-not-use","flow":""}]}]}`,
+			},
+			{
+				Tag:          "flat-vless-none",
+				Protocol:     "vless",
+				SettingsJSON: `{"address":"127.0.0.42","port":20443,"id":"bbbbbbbb-1111-1111-1111-111111111111","flow":"NONE"}`,
+			},
+			{
+				Tag:          "flat-vless-empty",
+				Protocol:     "vless",
+				SettingsJSON: `{"address":"127.0.0.42","port":20443,"id":"cccccccc-1111-1111-1111-111111111111"}`,
+			},
+			{
+				Tag:          "legacy-vless-topflow-inherit",
+				Protocol:     "vless",
+				SettingsJSON: `{"flow":"xtls-rprx-vision","vnext":[{"address":"127.0.0.42","port":20443,"users":[{"id":"dddddddd-1111-1111-1111-111111111111","flow":""}]}]}`,
+			},
+			{
+				Tag:          "legacy-vless-topflow-user-none",
+				Protocol:     "vless",
+				SettingsJSON: `{"flow":"xtls-rprx-vision","vnext":[{"address":"127.0.0.42","port":20443,"users":[{"id":"eeeeeeee-1111-1111-1111-111111111111","flow":"none"}]}]}`,
+			},
+			{
+				Tag:          "flat-vless-bad-port",
+				Protocol:     "vless",
+				SettingsJSON: `{"address":"127.0.0.42","port":"bad","id":"ffffffff-1111-1111-1111-111111111111"}`,
+			},
+			{
+				Tag:          "bad-json-outbound",
+				Protocol:     "vless",
+				SettingsJSON: `{broken`,
+			},
+		}, nil
+	})
+
+	// Remote nodeA outbounds: flat vmess, flat trojan, flat shadowsocks (must NOT inject), case-insensitive Vnext & Servers.
+	remoteOutbounds := []domain.Outbound{
+		{
+			Tag:          "flat-vmess",
+			Protocol:     "vmess",
+			SettingsJSON: `{"address":"127.0.0.42","port":20086,"id":"11111111-2222-3333-4444-555555555555"}`,
+		},
+		{
+			Tag:          "flat-trojan",
+			Protocol:     "trojan",
+			SettingsJSON: `{"address":"127.0.0.42","port":28443,"password":"flat-trojan-pw"}`,
+		},
+		{
+			Tag:          "flat-ss",
+			Protocol:     "shadowsocks",
+			SettingsJSON: `{"address":"127.0.0.42","port":29000,"password":"flat-ss-pw"}`,
+		},
+		{
+			Tag:          "legacy-vnext-upper",
+			Protocol:     "vless",
+			SettingsJSON: `{"Vnext":[{"address":"127.0.0.42","port":20443,"users":[{"id":"99999999-2222-3333-4444-555555555555"}]}]}`,
+		},
+		{
+			Tag:          "legacy-servers-upper",
+			Protocol:     "trojan",
+			SettingsJSON: `{"Servers":[{"address":"127.0.0.42","port":28443,"password":"upper-trojan-pw"}]}`,
+		},
+	}
+	encodedRemote, err := json.Marshal(remoteOutbounds)
+	if err != nil {
+		t.Fatalf("marshal remote outbounds failed: %v", err)
+	}
+	if err := nodeRepo.UpdateNodeConfig(ctx, nodeA.ID, string(encodedRemote), "", ""); err != nil {
+		t.Fatalf("UpdateNodeConfig nodeA failed: %v", err)
+	}
+
+	syncResp, err := nodeSvc.HandleAgentSync(ctx, nodeB.ID, &domain.AgentSyncRequest{})
+	if err != nil {
+		t.Fatalf("HandleAgentSync nodeB failed: %v", err)
+	}
+
+	var compiled struct {
+		Inbounds []struct {
+			Tag      string `json:"tag"`
+			Settings struct {
+				Clients []map[string]interface{} `json:"clients"`
+			} `json:"settings"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal([]byte(syncResp.ConfigJSON), &compiled); err != nil {
+		t.Fatalf("unmarshal compiled config failed: %v", err)
+	}
+	clientsByTag := make(map[string]map[string]map[string]interface{})
+	for _, inb := range compiled.Inbounds {
+		m := make(map[string]map[string]interface{})
+		for _, cl := range inb.Settings.Clients {
+			if email, ok := cl["email"].(string); ok {
+				m[email] = cl
+			}
+		}
+		clientsByTag[inb.Tag] = m
+	}
+
+	// Verify b-vless exact client set and flow preservation
+	vlessMap := clientsByTag["b-vless"]
+	upperVlessEmail := fmt.Sprintf("relay-auto:n%d:legacy-vnext-upper@internal", nodeA.ID)
+	wantVless := map[string]struct {
+		id   string
+		flow string
+	}{
+		"relay-auto:flat-vless-vision@internal":              {id: "aaaaaaaa-1111-1111-1111-111111111111", flow: "xtls-rprx-vision"},
+		"relay-auto:flat-vless-none@internal":                {id: "bbbbbbbb-1111-1111-1111-111111111111", flow: ""},
+		"relay-auto:flat-vless-empty@internal":               {id: "cccccccc-1111-1111-1111-111111111111", flow: ""},
+		"relay-auto:legacy-vless-topflow-inherit@internal":   {id: "dddddddd-1111-1111-1111-111111111111", flow: "xtls-rprx-vision"},
+		"relay-auto:legacy-vless-topflow-user-none@internal": {id: "eeeeeeee-1111-1111-1111-111111111111", flow: ""},
+		upperVlessEmail: {id: "99999999-2222-3333-4444-555555555555", flow: ""},
+	}
+	if len(vlessMap) != len(wantVless) {
+		t.Fatalf("expected %d vless static clients, got %d: %+v", len(wantVless), len(vlessMap), vlessMap)
+	}
+	for email, want := range wantVless {
+		cl := vlessMap[email]
+		if cl == nil {
+			t.Fatalf("missing vless static client %s", email)
+		}
+		if cl["id"] != want.id {
+			t.Fatalf("%s: want id=%q, got %v", email, want.id, cl["id"])
+		}
+		gotFlow, hasFlow := cl["flow"].(string)
+		if want.flow == "" && hasFlow && gotFlow != "" {
+			t.Fatalf("%s: expected empty/omitted flow, got %q", email, gotFlow)
+		}
+		if want.flow != "" && gotFlow != want.flow {
+			t.Fatalf("%s: want flow=%q, got %q", email, want.flow, gotFlow)
+		}
+	}
+
+	// Verify b-vmess
+	vmessMap := clientsByTag["b-vmess"]
+	vmessEmail := fmt.Sprintf("relay-auto:n%d:flat-vmess@internal", nodeA.ID)
+	if len(vmessMap) != 1 || vmessMap[vmessEmail]["id"] != "11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("unexpected vmess static clients: %+v", vmessMap)
+	}
+
+	// Verify b-trojan (flat + case-insensitive Servers)
+	trojanMap := clientsByTag["b-trojan"]
+	trojanFlatEmail := fmt.Sprintf("relay-auto:n%d:flat-trojan@internal", nodeA.ID)
+	trojanUpperEmail := fmt.Sprintf("relay-auto:n%d:legacy-servers-upper@internal", nodeA.ID)
+	if len(trojanMap) != 2 ||
+		trojanMap[trojanFlatEmail]["password"] != "flat-trojan-pw" ||
+		trojanMap[trojanUpperEmail]["password"] != "upper-trojan-pw" {
+		t.Fatalf("unexpected trojan static clients: %+v", trojanMap)
+	}
+
+	// Verify b-ss has NO injected static relay clients
+	if ssMap := clientsByTag["b-ss"]; len(ssMap) != 0 {
+		t.Fatalf("expected 0 shadowsocks static relay clients, got %+v", ssMap)
 	}
 }

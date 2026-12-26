@@ -2,6 +2,7 @@ package xray
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 type mockInboundRepoForManager struct {
 	inbounds map[string]*domain.Inbound
+	errs     map[string]error
 }
 
 func (m *mockInboundRepoForManager) Create(ctx context.Context, inbound *domain.Inbound) error {
@@ -35,6 +37,9 @@ func (m *mockInboundRepoForManager) GetByID(ctx context.Context, id uint) (*doma
 }
 
 func (m *mockInboundRepoForManager) GetByTag(ctx context.Context, tag string) (*domain.Inbound, error) {
+	if err, ok := m.errs[tag]; ok {
+		return nil, err
+	}
 	if inb, ok := m.inbounds[tag]; ok {
 		return inb, nil
 	}
@@ -239,5 +244,118 @@ func TestManager_RemoveUser_DisabledAndMissingInboundShortCircuit(t *testing.T) 
 	defer fake.mu.Unlock()
 	if len(fake.calledTags) != 1 || fake.calledTags[0] != "enabled-local" {
 		t.Fatalf("expected gRPC call only for enabled-local, got %v", fake.calledTags)
+	}
+}
+
+func TestManager_AddUser_InboundStatesAndErrors(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	srv := grpc.NewServer()
+	fake := &fakeLocalHandlerServer{
+		localTags: map[string]bool{"enabled-local": true},
+	}
+	proto.RegisterHandlerServiceServer(srv, fake)
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+
+	grpcClient := NewGRPCClient(lis.Addr().String())
+	defer func() { _ = grpcClient.Close() }()
+
+	repoErr := errors.New("db connection lost")
+	repo := &mockInboundRepoForManager{
+		inbounds: map[string]*domain.Inbound{
+			"nil-entry": nil,
+			"disabled-local": {
+				NodeID:   0,
+				Tag:      "disabled-local",
+				Protocol: "vless",
+				Enabled:  false,
+			},
+			"enabled-local": {
+				NodeID:   0,
+				Tag:      "enabled-local",
+				Protocol: "vless",
+				Enabled:  true,
+			},
+		},
+		errs: map[string]error{
+			"repo-error": repoErr,
+		},
+	}
+
+	mgr := NewManager(grpcClient, nil, nil, repo)
+	ctx := context.Background()
+	user := &domain.User{Email: "alice@example.com", UUID: "11111111-2222-3333-4444-555555555555"}
+
+	if err := mgr.AddUser(ctx, "missing-in", user); err != nil {
+		t.Fatalf("AddUser on missing (ErrNotFound) inbound should return nil, got: %v", err)
+	}
+	if err := mgr.AddUser(ctx, "nil-entry", user); err != nil {
+		t.Fatalf("AddUser on nil inbound should return nil, got: %v", err)
+	}
+	if err := mgr.AddUser(ctx, "disabled-local", user); err != nil {
+		t.Fatalf("AddUser on disabled local inbound should return nil, got: %v", err)
+	}
+	if err := mgr.AddUser(ctx, "repo-error", user); !errors.Is(err, repoErr) {
+		t.Fatalf("AddUser on non-ErrNotFound repo error should return %v, got: %v", repoErr, err)
+	}
+
+	nilRepoMgr := NewManager(grpcClient, nil, nil, nil)
+	if err := nilRepoMgr.AddUser(ctx, "enabled-local", user); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("AddUser with nil inboundRepo should return domain.ErrNotFound, got: %v", err)
+	}
+
+	fake.mu.Lock()
+	callsBeforeEnabled := len(fake.calledTags)
+	fake.mu.Unlock()
+	if callsBeforeEnabled != 0 {
+		t.Fatalf("expected 0 gRPC calls before enabled-local, got %d", callsBeforeEnabled)
+	}
+
+	if err := mgr.AddUser(ctx, "enabled-local", user); err != nil {
+		t.Fatalf("AddUser on enabled local inbound failed: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.calledTags) != 1 || fake.calledTags[0] != "enabled-local" {
+		t.Fatalf("expected 1 gRPC call for enabled-local, got %v", fake.calledTags)
+	}
+}
+
+func TestManager_RemoveUser_RepoErrorFailClosed(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	srv := grpc.NewServer()
+	fake := &fakeLocalHandlerServer{
+		localTags: map[string]bool{"repo-error": true},
+	}
+	proto.RegisterHandlerServiceServer(srv, fake)
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+
+	grpcClient := NewGRPCClient(lis.Addr().String())
+	defer func() { _ = grpcClient.Close() }()
+
+	repoErr := errors.New("sqlite busy")
+	repo := &mockInboundRepoForManager{
+		errs: map[string]error{
+			"repo-error": repoErr,
+		},
+	}
+
+	mgr := NewManager(grpcClient, nil, nil, repo)
+	err = mgr.RemoveUser(context.Background(), "repo-error", "alice@example.com")
+	if !errors.Is(err, repoErr) {
+		t.Fatalf("RemoveUser on non-ErrNotFound repo error should return %v, got: %v", repoErr, err)
+	}
+
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.calledTags) != 0 {
+		t.Fatalf("expected 0 gRPC calls on repo error, got %v", fake.calledTags)
 	}
 }

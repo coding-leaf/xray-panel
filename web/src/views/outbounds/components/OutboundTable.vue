@@ -259,7 +259,7 @@ const protocolFilter = ref('all')
 const parsedOutboundRows = computed(() =>
   props.outbounds.map((ob) => {
     const stream = getOutboundStreamInfo(ob)
-    const hasMux = Boolean(parseMuxConfig(ob.mux))
+    const hasMux = Boolean(parseMuxConfig(ob))
     const dialerProxy = parseDialerProxy(ob.streamSettings)
     const targetEndpoint = getTargetEndpoint(ob)
     const settingsSummary = formatSettingsSummary(ob)
@@ -281,7 +281,7 @@ const parsedOutboundRows = computed(() =>
       metaBadges.push({
         text: 'MUX',
         cls: 'bg-purple-950/60 border-purple-800/50 text-purple-300 font-semibold',
-        title: '多路复用：' + parseMuxSummary(ob.mux),
+        title: '多路复用：' + parseMuxSummary(ob),
       })
     }
     if (dialerProxy) {

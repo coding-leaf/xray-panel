@@ -35,12 +35,20 @@ func isIgnorableUserManagerError(err error) bool {
 }
 
 func (m *Manager) AddUser(ctx context.Context, inboundTag string, user *domain.User) error {
+	if m.inboundRepo == nil {
+		return domain.ErrNotFound
+	}
 	inbound, err := m.inboundRepo.GetByTag(ctx, inboundTag)
+	if errors.Is(err, domain.ErrNotFound) || (err == nil && inbound == nil) {
+		slog.Warn("skip AddUser: inbound not found in repository", "tag", inboundTag)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if inbound == nil {
-		return domain.ErrNotFound
+	if !inbound.Enabled {
+		slog.Debug("skip AddUser: inbound is disabled", "tag", inboundTag)
+		return nil
 	}
 	if !inbound.IsLocal() {
 		slog.Debug("skip AddUser: inbound belongs to remote node", "node_id", inbound.NodeID, "tag", inboundTag)
@@ -64,7 +72,10 @@ func (m *Manager) RemoveUser(ctx context.Context, inboundTag string, email strin
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil
 		}
-		if err == nil && inbound != nil {
+		if err != nil {
+			return err
+		}
+		if inbound != nil {
 			if !inbound.IsLocal() {
 				slog.Debug("skip RemoveUser: inbound belongs to remote node", "node_id", inbound.NodeID, "tag", inboundTag)
 				return nil

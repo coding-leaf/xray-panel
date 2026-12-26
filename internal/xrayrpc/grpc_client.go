@@ -284,10 +284,15 @@ func DecodeAccountMessage(account *proto.TypedMessage) (RuntimeInboundUser, erro
 			UUID:     acc.GetPassword(),
 		}, nil
 	case *proto.ShadowsocksAccount:
+		ct := acc.GetCipherType()
+		method := cipherTypeToMethod(ct)
+		if ct == proto.CipherType_NONE || method == "" {
+			return RuntimeInboundUser{}, fmt.Errorf("unsupported or removed shadowsocks cipher type: %s (%d)", ct.String(), ct)
+		}
 		return RuntimeInboundUser{
 			Protocol: "shadowsocks",
 			UUID:     acc.GetPassword(),
-			Method:   cipherTypeToMethod(acc.GetCipherType()),
+			Method:   method,
 		}, nil
 	case *proto.Shadowsocks2022Account:
 		return RuntimeInboundUser{
@@ -309,8 +314,6 @@ func cipherTypeToMethod(ct proto.CipherType) string {
 		return "chacha20-poly1305"
 	case proto.CipherType_XCHACHA20_POLY1305:
 		return "xchacha20-poly1305"
-	case proto.CipherType_NONE:
-		return "none"
 	default:
 		return ""
 	}

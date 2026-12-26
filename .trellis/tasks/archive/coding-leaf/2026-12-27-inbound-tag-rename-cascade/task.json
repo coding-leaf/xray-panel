@@ -1,0 +1,16 @@
+{
+  "slug": "inbound-tag-rename-cascade",
+  "dirName": "2026-12-27-inbound-tag-rename-cascade",
+  "title": "inbound-tag-rename-cascade",
+  "owner": "coding-leaf",
+  "status": "archived",
+  "createdAt": "2026-12-26T20:18:56.271Z",
+  "instanceId": "tsk_79ca6d4379dccc83",
+  "baseCommit": "90d8e7502837fb41e9b7db2dc5ab4f424a2fe8ec",
+  "approvedGovernancePaths": [
+    ".trellis/spec/backend/xray-and-protocol.md"
+  ],
+  "largeSliceApproved": false,
+  "startedAt": "2026-12-26T20:20:02.585Z",
+  "archivedAt": "2026-12-26T20:33:14.114Z"
+}

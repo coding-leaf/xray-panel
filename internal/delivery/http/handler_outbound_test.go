@@ -159,6 +159,24 @@ func TestOutboundHandler_CRUD_NodeIsolation_And_Errors(t *testing.T) {
 		t.Fatalf("remote outbounds isolation broken: %s", remoteCheck.Body.String())
 	}
 
+	// Verify flat outbound round-trip on remote node persists flat without vnext/servers
+	saveRemoteFlat := execOutboundReq(t, router, http.MethodPost, fmt.Sprintf("/api/outbounds?nodeId=%d", remoteNode.ID), token, domain.Outbound{
+		Tag:          "edge-vless-flat",
+		Protocol:     "vless",
+		SettingsJSON: `{"address":"198.51.100.88","port":443,"id":"11111111-1111-1111-1111-111111111111","encryption":"none"}`,
+	})
+	if saveRemoteFlat.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving flat remote outbound, got %d: %s", saveRemoteFlat.Code, saveRemoteFlat.Body.String())
+	}
+	remoteFlatCheck := execOutboundReq(t, router, http.MethodGet, fmt.Sprintf("/api/outbounds?nodeId=%d", remoteNode.ID), token, nil)
+	if !strings.Contains(remoteFlatCheck.Body.String(), "edge-vless-flat") || strings.Contains(strings.ToLower(remoteFlatCheck.Body.String()), `"vnext"`) {
+		t.Fatalf("expected flat remote outbound without vnext, got: %s", remoteFlatCheck.Body.String())
+	}
+	delRemoteFlat := execOutboundReq(t, router, http.MethodDelete, fmt.Sprintf("/api/outbounds/edge-vless-flat?nodeId=%d", remoteNode.ID), token, nil)
+	if delRemoteFlat.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting flat remote outbound, got %d: %s", delRemoteFlat.Code, delRemoteFlat.Body.String())
+	}
+
 	// Delete remote outbound
 	delRemote := execOutboundReq(t, router, http.MethodDelete, fmt.Sprintf("/api/outbounds/edge-socks?nodeId=%d", remoteNode.ID), token, nil)
 	if delRemote.Code != http.StatusOK {

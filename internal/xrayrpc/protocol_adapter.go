@@ -184,7 +184,11 @@ func (a *VLESSAdapter) DecorateSettings(inbound *domain.Inbound, settingsMap map
 	// Compiled Xray config.json must never emit top-level inbounds[].settings.flow,
 	// because Xray-core's VLessInboundConfig.Build() backfills it onto any client
 	// whose per-client flow is omitted (""). Flow is emitted strictly per client.
-	delete(settingsMap, "flow")
+	for k := range settingsMap {
+		if strings.EqualFold(k, "flow") {
+			delete(settingsMap, k)
+		}
+	}
 }
 
 // VMessAdapter implements ProtocolAdapter for VMess.
@@ -286,8 +290,66 @@ func (a *ShadowsocksAdapter) CompileClients(inbound *domain.Inbound, users []dom
 	return clients, nil
 }
 
+// IsDeprecatedShadowsocksMethod reports whether method is a plaintext Shadowsocks cipher removed in Xray-core v26.7.11+.
+func IsDeprecatedShadowsocksMethod(method string) bool {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "none", "plain":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateShadowsocksSettingsMethod scans every top-level method/cipher key (case-insensitive, including duplicates)
+// and rejects deprecated plaintext Shadowsocks ciphers ("none" / "plain").
+func ValidateShadowsocksSettingsMethod(settingsJSON string) error {
+	trimmed := strings.TrimSpace(settingsJSON)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil
+		}
+		var rawVal json.RawMessage
+		if err := dec.Decode(&rawVal); err != nil {
+			return nil
+		}
+		if !strings.EqualFold(key, "method") && !strings.EqualFold(key, "cipher") {
+			continue
+		}
+		var val string
+		if err := json.Unmarshal(rawVal, &val); err != nil {
+			continue
+		}
+		if IsDeprecatedShadowsocksMethod(val) {
+			return fmt.Errorf("%w: shadowsocks cipher %q has been removed in Xray-core v26.7.11+; please switch to an AEAD or SS-2022 cipher", domain.ErrInvalidInput, strings.TrimSpace(val))
+		}
+	}
+	return nil
+}
+
 func (a *ShadowsocksAdapter) BuildAccount(inbound *domain.Inbound, user *domain.User, accessor *StreamAccessor) (*proto.TypedMessage, error) {
+	if err := ValidateShadowsocksSettingsMethod(inbound.SettingsJSON); err != nil {
+		return nil, err
+	}
 	method := accessor.ResolveShadowsocksMethod()
+	if IsDeprecatedShadowsocksMethod(method) {
+		return nil, fmt.Errorf("%w: shadowsocks cipher %q has been removed in Xray-core v26.7.11+; please switch to an AEAD or SS-2022 cipher", domain.ErrInvalidInput, strings.TrimSpace(method))
+	}
 	cipherType := proto.CipherType_AES_128_GCM
 	switch strings.ToLower(strings.TrimSpace(method)) {
 	case "aes-256-gcm":
@@ -296,8 +358,6 @@ func (a *ShadowsocksAdapter) BuildAccount(inbound *domain.Inbound, user *domain.
 		cipherType = proto.CipherType_CHACHA20_POLY1305
 	case "xchacha20-poly1305", "xchacha20-ietf-poly1305":
 		cipherType = proto.CipherType_XCHACHA20_POLY1305
-	case "none":
-		cipherType = proto.CipherType_NONE
 	case "aes-128-gcm":
 		cipherType = proto.CipherType_AES_128_GCM
 	}
@@ -343,6 +403,12 @@ func (a *Shadowsocks2022Adapter) CompileClients(inbound *domain.Inbound, users [
 }
 
 func (a *Shadowsocks2022Adapter) BuildAccount(inbound *domain.Inbound, user *domain.User, accessor *StreamAccessor) (*proto.TypedMessage, error) {
+	if err := ValidateShadowsocksSettingsMethod(inbound.SettingsJSON); err != nil {
+		return nil, err
+	}
+	if accessor != nil && IsDeprecatedShadowsocksMethod(accessor.ResolveShadowsocksMethod()) {
+		return nil, fmt.Errorf("%w: shadowsocks cipher %q has been removed in Xray-core v26.7.11+; please switch to an AEAD or SS-2022 cipher", domain.ErrInvalidInput, strings.TrimSpace(accessor.ResolveShadowsocksMethod()))
+	}
 	return proto.ToTypedMessage(&proto.Shadowsocks2022Account{
 		Key: user.UUID,
 	})
@@ -399,9 +465,6 @@ func (a *HTTPAdapter) DecorateSettings(inbound *domain.Inbound, settingsMap map[
 	if _, ok := settingsMap["allowTransparent"]; !ok {
 		settingsMap["allowTransparent"] = false
 	}
-	if _, ok := settingsMap["timeout"]; !ok {
-		settingsMap["timeout"] = 300
-	}
 }
 
 // DokodemoDoorAdapter implements ProtocolAdapter for dokodemo-door.
@@ -420,8 +483,5 @@ func (a *DokodemoDoorAdapter) BuildAccount(inbound *domain.Inbound, user *domain
 func (a *DokodemoDoorAdapter) DecorateSettings(inbound *domain.Inbound, settingsMap map[string]interface{}) {
 	if _, ok := settingsMap["followRedirect"]; !ok {
 		settingsMap["followRedirect"] = false
-	}
-	if _, ok := settingsMap["timeout"]; !ok {
-		settingsMap["timeout"] = 300
 	}
 }

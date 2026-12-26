@@ -1,5 +1,7 @@
 export { generateSecureUuid, generateSecurePassword } from '../../utils/crypto'
 export {
+  isMultiplexProtocol,
+  isVisionFlowOutbound,
   parseConcurrency,
   parseMuxConfig,
   parseDialerProxy,
@@ -49,9 +51,11 @@ export interface OutboundFormState {
   proxyPassword: string
   proxyUsername?: string
   vmessSecurity?: string
+  /** @deprecated Xray 扁平 VMess 出站已移除 alterId，仅为兼容旧调用方保留，不再写出 */
   vmessAlterId?: number
   ssMethod?: string
   vlessFlow: string
+  vlessEncryption?: string
   streamNetwork: string
   streamSecurity: string
   xhttpPath: string
@@ -73,13 +77,25 @@ export interface OutboundFormState {
   httpupgradePath: string
   httpupgradeHost: string
   muxEnabled: boolean
-  muxConcurrency: number
-  muxXudpConcurrency: number
+  muxMaxInnerConns: number
+  muxXudpMaxInnerConns: number
   muxXudpProxyUDP443: 'reject' | 'allow' | 'skip'
+  muxMaxReuseTimes: number
+  muxXudpMaxReuseTimes: number
+  /** 读回时保留的 settings.multiplex 未知扩展键 */
+  rawMultiplex?: Record<string, any>
   sendThrough: string
   targetStrategy: string
   dialerProxy: string
   rawSockopt?: Record<string, any>
+  /** 读回时保留的非托管 settings 扩展键（如 level/email/headers），仅在协议一致时合并写回 */
+  rawSettings?: Record<string, any>
+  rawSettingsProtocol?: string
+  /** 保留的 xhttpSettings.extra 扩展对象（仅在协议未切换且 network==='xhttp' 时写回） */
+  xhttpExtra?: Record<string, any>
+  xhttpExtraProtocol?: string
+  /** 旧版嵌套配置含多个 vnext/servers/users 条目，保存后仅保留首个扁平端点 */
+  legacyMultiEntryWarning?: boolean
 }
 
 export interface OutboundPayload {
@@ -92,11 +108,14 @@ export interface OutboundPayload {
   mux?: string
 }
 
-export interface MuxConfig {
+export interface ParsedMuxConfig {
   enabled: boolean
-  concurrency: number
-  xudpConcurrency: number
+  maxInnerConns: number
+  xudpMaxInnerConns: number
   xudpProxyUDP443: 'reject' | 'allow' | 'skip'
+  maxReuseTimes: number
+  xudpMaxReuseTimes: number
+  isLegacy?: boolean
 }
 
 export interface RelayInboundCandidate {

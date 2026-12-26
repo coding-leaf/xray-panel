@@ -1,5 +1,5 @@
 import type { NodeItem } from '../../api/nodes'
-import { parseJsonObject } from '../../utils/xrayStream'
+import { extractPrimaryOutboundEndpoint } from '../../utils/outboundEndpoint'
 
 export type NodeType = 'inbound' | 'channel' | 'outbound'
 export type ChannelCategory = 'subroute' | 'scoped_rule' | 'global_rule' | 'fallback'
@@ -108,8 +108,7 @@ export function matchManagedNodeForOutbound(
   ) {
     return null
   }
-  const s = parseJsonObject(ob.settingsJson)
-  const endpoint = s?.vnext?.[0] || s?.servers?.[0]
+  const endpoint = extractPrimaryOutboundEndpoint(ob.settingsJson)
   const address = typeof endpoint?.address === 'string' ? endpoint.address.trim() : ''
   const port = Number(endpoint?.port || 0)
   if (!address || !(port > 0)) {

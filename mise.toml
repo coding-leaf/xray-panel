@@ -28,6 +28,10 @@ description = "前端 TypeScript 类型校验"
 dir = "web"
 run = "npm run typecheck"
 
+[tasks.spec]
+description = "校验路径绑定 Spec 是否过期或未 ack"
+run = "tlx spec check --strict"
+
 [tasks.gate]
-description = "全套质量门禁 (测试 + Vet + TS类型校验 + 前端构建)"
-depends = ["test", "vet", "typecheck", "build:frontend"]
+description = "全套质量门禁 (测试 + Vet + TS类型校验 + 前端构建 + Spec 校验)"
+depends = ["test", "vet", "typecheck", "build:frontend", "spec"]

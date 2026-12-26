@@ -1,0 +1,12 @@
+{
+  "slug": "transport-schema-and-inbound-compat",
+  "dirName": "2026-12-25-transport-schema-and-inbound-compat",
+  "title": "传输层规范化、XHTTP Extra 透传与入站兼容（切片 3A）",
+  "owner": "coding-leaf",
+  "status": "archived",
+  "createdAt": "2026-12-25T02:51:11.773Z",
+  "instanceId": "tsk_6936883d2fc9061e",
+  "baseCommit": "90d8e7502837fb41e9b7db2dc5ab4f424a2fe8ec",
+  "startedAt": "2026-12-25T03:05:29.849Z",
+  "archivedAt": "2026-12-25T03:16:33.617Z"
+}

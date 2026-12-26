@@ -355,6 +355,10 @@ import { ref } from 'vue'
 import { Plus, Radio, Send, Network } from 'lucide-vue-next'
 import { useActiveNode } from '../../../composables/useActiveNode'
 import { parseInboundStream } from '../../../utils/xrayStream'
+import {
+  extractPrimaryOutboundEndpoint,
+  isProxyOutboundProtocol,
+} from '../../../utils/outboundEndpoint'
 import { matchManagedNodeForOutbound } from '../types'
 
 interface Props {
@@ -413,6 +417,11 @@ const formatSettingsSummary = (ob: any) => {
   if (ob.protocol === 'freedom') return '直连公网 (Freedom)'
   if (ob.protocol === 'blackhole') return '黑洞拦截 (Blackhole)'
   if (ob.protocol === 'wireguard') return 'Cloudflare WARP (WireGuard)'
+  if (ob.protocol === 'dns') return '内置 DNS 路由解析'
+  const ep = extractPrimaryOutboundEndpoint(ob.settingsJson)
+  if (ep) return ep.port > 0 ? `${ep.address}:${ep.port}` : ep.address
+  // 代理协议严禁回退原始 settingsJson，避免明文 UUID/密码泄露
+  if (isProxyOutboundProtocol(ob.protocol)) return '未配置端点'
   return ob.settingsJson || '{}'
 }
 </script>

@@ -118,7 +118,10 @@ import { computed } from 'vue'
 import { Pencil, Trash2 } from 'lucide-vue-next'
 import type { OutboundProbeResult } from '../../../api/nodes'
 import { useActiveNode } from '../../../composables/useActiveNode'
-import { parseJsonObject } from '../../../utils/xrayStream'
+import {
+  extractPrimaryOutboundEndpoint,
+  isProxyOutboundProtocol,
+} from '../../../utils/outboundEndpoint'
 import { matchManagedNodeForOutbound, type TopologyNode } from '../types'
 
 interface Props {
@@ -217,9 +220,11 @@ const formatSettingsSummary = (ob: any) => {
   if (ob.protocol === 'freedom') return '直连公网 (Freedom)'
   if (ob.protocol === 'blackhole') return '黑洞拦截 (Blackhole)'
   if (ob.protocol === 'wireguard') return 'Cloudflare WARP'
-  const s = parseJsonObject(ob.settingsJson)
-  if (s.vnext?.[0]) return `${s.vnext[0].address}:${s.vnext[0].port}`
-  if (s.servers?.[0]) return `${s.servers[0].address}:${s.servers[0].port}`
+  if (ob.protocol === 'dns') return '内置 DNS 路由解析'
+  const ep = extractPrimaryOutboundEndpoint(ob.settingsJson)
+  if (ep) return ep.port > 0 ? `${ep.address}:${ep.port}` : ep.address
+  // 代理协议严禁回退原始 settingsJson，避免明文 UUID/密码泄露
+  if (isProxyOutboundProtocol(ob.protocol)) return '未配置端点'
   return ob.settingsJson || '{}'
 }
 </script>

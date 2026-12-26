@@ -1,0 +1,11 @@
+{
+  "slug": "cipher-and-outbound-tls-guard",
+  "dirName": "2026-12-25-cipher-and-outbound-tls-guard",
+  "title": "清理已移除明文加密与公网未加密出站校验（切片 2A）",
+  "owner": "coding-leaf",
+  "status": "archived",
+  "createdAt": "2026-12-25T01:01:25.713Z",
+  "baseCommit": "90d8e7502837fb41e9b7db2dc5ab4f424a2fe8ec",
+  "startedAt": "2026-12-25T01:11:35.657Z",
+  "archivedAt": "2026-12-25T02:20:48.012Z"
+}

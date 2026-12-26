@@ -4,6 +4,38 @@
 
 ---
 
+## v2.12.0 (2026-12) - 全面兼容 Xray-core v26.12.22、用户停用再启用与孤立标签自愈及入站改名全链路一致性
+
+- **代理出站扁平化与 CI 基线升级（切片 1A/1B：`internal/adapter/xray/outbound_normalize.go`, `internal/adapter/xray/compiler_outbound_routing.go`, `internal/service/node_relay.go`, `web/src/utils/outboundEndpoint.ts`, `web/src/views/outbounds/`, `web/src/views/topology/`, `web/src/mock/`）**：
+  - 适配 `Xray-core v26.12.22` 扁平出站契约，覆盖 `vless`、`vmess`、`trojan`、`shadowsocks`、`socks`、`http` 六类代理协议：编译器在 VLESS `flow` 清洗与 Mux Vision 互斥判定（改按归一化后 JSON `flow` 字段解析）之前执行 `normalizeProxyOutboundSettings`，大小写不敏感剥离全部 `vnext`/`servers`（含 `null`/`[]`）及已移除协议字段（VMess `alterId`、Trojan `flow`、SS `ivCheck`/`uot`/`UoTVersion`/`ota`、`socks`/`http` `users`），将旧嵌套 `[0]`/`users[0]` 自动展开为扁平结构（VLESS 存在 `users[0]` 且缺省 `encryption` 时补 `"none"` 并保留自定义后量子串，`http` 保留 `headers`）；
+  - `node_relay` 与前端/拓扑/Mock 统一走扁平优先、旧 `vnext`/`servers` 互斥回退的双兼容读取；前端写路径统一输出扁平结构、移除已废除的 VMess `AlterID` 并提示多条目截断，代理协议展示摘要禁用原始 JSON 回退以防凭据泄露；
+  - `.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 集成测试内核升至 `Xray-core v26.12.22`，`ci.yml` 下载命令对齐为 `curl -fsSL` 防止 404 静默跳过。
+- **废弃明文加密移除与公网明文出站门禁（切片 2A：`internal/xrayrpc/protocol_adapter.go`, `internal/xrayrpc/grpc_client.go`, `internal/adapter/xray/`, `web/src/utils/outboundEndpoint.ts`, `web/src/views/inbounds/`, `web/src/views/outbounds/`）**：
+  - 移除已废弃的 Shadowsocks `none`/`plain` 与 VMess `none`/`zero` 加密选项；`xrayrpc` 对全量大小写变体及重复 `method`/`cipher` 键硬拒 SS `none`/`plain`，并移除 gRPC `CipherType_NONE = 9` 映射（`DecodeAccountMessage` 遇到 `NONE`/未知加密直接返错，不再静默掩盖为 `""`）；
+  - 旧版 VMess 出站 `security: "none"|"zero"`（含大小写与重复键）由编译器自动归一化为 `"auto"` 并输出脱敏 `slog.Warn`；
+  - 前后端同步实现与 `Xray-core v26.12.22` 1:1 对齐的私网/本地主机判定（排除 CGNAT `100.64.0.0/10`、`0.0.0.0`、`::`、zone ID 及带尾点 IP），对未启用 TLS/REALITY（及非自定义 VLESS `encryption`）的公网 `vless`/`trojan` 出站追加前端提交阻断与编译期脱敏告警；入/出站旧值保留动态 `:value` 废弃回显，`relay.ts` 兼容 `cipher` 别名并兜底为 `'2022-blake3-aes-128-gcm'`。
+- **Multiplex 迁移至 `settings.multiplex`（切片 2B：`internal/adapter/xray/schema.go`, `internal/adapter/xray/outbound_normalize.go`, `internal/service/config_outbound_dns.go`, `web/src/views/outbounds/`）**：
+  - 编译输出不再生成顶层 `outbound.mux`（恒为 `nil`），仅对 `vless`/`vmess` 开放 `settings.multiplex`（`maxInnerConns`/`xudpMaxInnerConns` `0..32767`、`maxReuseTimes`/`xudpMaxReuseTimes` `0..2147483647`、小写 `xudpProxyUDP443`）；`settings.multiplex` 仅在 `>= v26.12.22` 生效，`v26.9.9 ~ v26.11.9` 节点会安全忽略；
+  - 修正 **`XUDP 共享主池 (0)`** 语义（`maxInnerConns > 0 && xudpMaxInnerConns === 0` 时 UDP 复用共享主池，仅 `(0, 0)` 为关闭），显式 `settings.multiplex`（含 `null`/`{}`/`(0,0)`）屏蔽旧 `ob.Mux` 回退并保留未知扩展键；修复 `upsertOutboundItem` 幽灵 `ob.Mux` 复活及非 `vless`/`vmess` 协议幽灵 `MUX` 徽标（非支持协议剥离合法旧 `ob.Mux` 与游离 `multiplex`，保留畸形 JSON 错误拦截）。
+- **传输层、REALITY、XHTTP `extra` 与入站规范化收官（切片 3A/3B：`internal/xrayrpc/stream_accessor.go`, `internal/adapter/xray/`, `internal/domain/reality_evaluator.go`, `internal/service/config_raw_sync.go`, `internal/agent/config_manager.go`, `internal/protocol/node_converter.go`, `web/src/utils/xrayStream.ts`, `web/src/views/inbounds/`, `web/src/views/outbounds/`, `web/src/mock/`）**：
+  - WS/HTTPUpgrade/XHTTP 确定性迁移 `headers.Host → host`（复用 `FirstHeaderHost` / `extractTransportHost`，无条件剥离 `EqualFold("host")`），补齐 WS `acceptProxyProtocol`/`heartbeatPeriod` 与 HTTPUpgrade `acceptProxyProtocol` 透传；`XHTTPSettings` 改用 `json.RawMessage` 无损保留 25+ 顶层字段及 `extra`（前端经 `preserveExistingXhttpExtra` 与 `xhttpExtraProtocol` 隔离四态无损往返）；
+  - REALITY 统一规范为 `target` 优先于 `dest`（兼容字符串与 `1..65535` 整数端口，保留 `fallback.dest`、`destOverride` 与后端 DTO `item.dest`）；
+  - 全栈入站凭据按 Xray 优先级双读（非 nil `clients`/`accounts` 含 `[]` 优先于 `users`，加动态协议守卫防 `socks`/`http` 污染），编译与前端写路径继续输出 `clients`/`accounts` 兼容未升级远端 Agent；
+  - 移除 5 项已在 `v26.9.9+` 废除的入站字段与 UI 控件（`http.timeout`、`dokodemo-door.timeout`、`shadowsocks.ivCheck`、`vmess.default.alterId`、`vmess.disableInsecureEncryption`），`VLESSAdapter` 大小写不敏感删顶层 `flow`；
+  - `dokodemo-door` 切换规范键 `rewriteAddress`/`rewritePort`/`allowedNetwork`（`api` 入站同步改写 `rewriteAddress: "127.0.0.1"`，**要求 `Xray-core >= v26.9.9`**），`isPureUDPInbound` 双读兼容；订阅导出 `node_converter` 遇已废弃 SS `none`/`plain` 入站记脱敏 `slog.Warn` 并安全跳过（返回 `nil`，不触发 500）；
+  - `web/src/mock/handlers/inbounds.ts` 内联提取 `target || dest`（不导入 `xrayStream.ts`，保持 `mock-demo` 分包隔离），`seedInfra.ts` 同步更新为 `wsSettings.host` 与 REALITY `target`。
+- **用户停用后无法启用修复、孤立标签自愈与入站改名全链路一致性 (`internal/adapter/xray/manager.go`, `internal/domain/user.go`, `internal/service/user_mutations.go`, `internal/service/config_inbound.go`, `internal/service/config_routing.go`, `web/src/views/inbounds/components/InboundFormDrawer.vue`, `web/src/mock/`)**：
+  - 修复用户携带已删除或已停用入站标签时停用后无法再次启用（`add updated user to xray inbound <tag> failed: resource not found`）：对齐 `Manager.AddUser`/`RemoveUser` 跳过已删（`ErrNotFound`/`nil`）与已停用（`!Enabled`）入站、对其他仓储错误统一 Fail-Closed；在 `CreateUser` 落库前补齐入站存在性 404 校验；在 `updateUser` 中自动清理用户历史残留的孤立标签（含隐藏的遗留 `InboundTag`）同时拒绝本次新传入的不存在标签；
+  - 补齐 `CreateInbound`/`UpdateInbound` 的 `Tag` 裁剪、空值与保留字 `"api"` 拦截（400）、`UpdateInbound` 缺失 `ID` 拦截（400/404）与重名校验（409）；新增 `domain.RenameInboundTag` 与 `renameInboundTagInRouting`，在 `UpdateInbound` 锁内按序原子级联用户标签、归属不变的远端 `node.RoutingJSON` 与本机 `routing.rules[].inboundTag`（在 `normalizeRoutingConfig`/`ensureSubRouteRules` 之前原位重写保留优先级）并支持逆序 Saga 回滚；
+  - 修复前端 `InboundFormDrawer.vue` 改名后使用过期 `props.usersList` 回写旧标签与漏解绑用户的竞态缺陷（保存后重拉 `getUsers()` 按差异更新，部分失败仍触发 `saved` 刷新父视图），并同步对齐 `web/src/mock/` 校验与级联逻辑。
+- **废弃警告 (Deprecation Warning)**：
+  - 旧版嵌套 `settings.vnext` / `settings.servers` 出站格式及顶层 `outbound.mux` 已**标记废弃**。当前版本通过编译期兼容层自动迁移并输出脱敏 `slog.Warn`（仅记录标签、协议、字段名与条目数，不含密钥/IP；若旧数组长度 `> 1` 将额外告警并截断保留 `[0]`）。**后续面板版本将移除兼容层**，请管理员尽快重新保存或迁移存量旧格式出站。
+- **最低内核、混跑与回滚说明**：
+  - 最低支持内核基线为 **`Xray-core >= v26.9.9`**（`X25519MLKEM768` 基线与 `dokodemo-door` 规范键依赖）；Master 与多台 Agent 在 `v26.9.9 ~ v26.12.22` 混跑下兼容（**暂保留 `blackhole` 出站**，待全集群升至 `>= v26.12.22` 后再另行迁移）。
+  - **回滚注意**：本版本不批量改写存量远端节点 DB 记录（未编辑记录保持原样）；但升级后凡经界面重新保存或编译落盘的扁平出站、`settings.multiplex`、`dokodemo-door` 规范键，以及含旧 `vnext`/`servers` 的历史原生配置快照（`ConfigSnapshot.RawConfig` / `/api/config/raw` 在 `v26.12.22` 下直传内核会被拒），降级面板版本或回滚配置前需先恢复升级前 DB 备份/配置快照。
+
+---
+
 ## v2.11.1 (2026-12) - 全栈网页加载与瞬切性能优化、全局暗色确认弹窗及节点感知入站运行态
 
 - **前端瞬切、路由预取、内存 SWR 缓存与高行数表格渲染提速 (`web/src/App.vue`, `web/src/router/prefetch.ts`, `web/src/api/index.ts`, `web/src/composables/useMasterDashboard.ts`, `web/src/views/`)**：

@@ -230,16 +230,7 @@
           @update:model-value="patch({ httpPassword: String($event) })"
         />
       </FormField>
-      <FormField label="空闲连接超时 (Timeout 秒)">
-        <Input
-          :model-value="modelValue.httpTimeout"
-          type="number"
-          min="0"
-          placeholder="300"
-          @update:model-value="patch({ httpTimeout: Number($event) })"
-        />
-      </FormField>
-      <div class="flex items-center pt-6">
+      <div class="flex items-center pt-1 sm:col-span-2">
         <label
           class="flex items-center gap-2 cursor-pointer text-muted-foreground hover:text-foreground"
         >
@@ -258,14 +249,14 @@
   <!-- dokodemo-door 专属参数 -->
   <SectionCard v-if="modelValue.protocol === 'dokodemo-door'" title="dokodemo-door 任意门透明代理">
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-      <FormField label="目标转发地址 (address)" required>
+      <FormField label="目标转发地址 (rewriteAddress)" required>
         <Input
           :model-value="modelValue.dokoAddress"
           placeholder="127.0.0.1 或 目标IP"
           @update:model-value="patch({ dokoAddress: String($event) })"
         />
       </FormField>
-      <FormField label="目标转发端口 (port)" required>
+      <FormField label="目标转发端口 (rewritePort)" required>
         <Input
           :model-value="modelValue.dokoPort"
           type="number"
@@ -273,7 +264,7 @@
           @update:model-value="patch({ dokoPort: Number($event) })"
         />
       </FormField>
-      <FormField label="转发网络 (network)">
+      <FormField label="转发网络 (allowedNetwork)">
         <Select
           :model-value="modelValue.dokoNetwork"
           class="font-mono"
@@ -284,16 +275,7 @@
           <option value="udp">udp</option>
         </Select>
       </FormField>
-      <FormField label="连接空闲超时 (Timeout 秒)">
-        <Input
-          :model-value="modelValue.dokoTimeout"
-          type="number"
-          min="0"
-          placeholder="300"
-          @update:model-value="patch({ dokoTimeout: Number($event) })"
-        />
-      </FormField>
-      <div class="flex items-center pt-6 sm:col-span-2">
+      <div class="flex items-center pt-1 sm:col-span-3">
         <label
           class="flex items-center gap-2 cursor-pointer text-muted-foreground hover:text-foreground"
         >
@@ -323,8 +305,19 @@
           <option value="aes-128-gcm">aes-128-gcm</option>
           <option value="aes-256-gcm">aes-256-gcm</option>
           <option value="chacha20-poly1305">chacha20-poly1305</option>
-          <option value="none">none</option>
+          <option
+            v-if="isDeprecatedShadowsocksMethod(modelValue.ssMethod)"
+            :value="modelValue.ssMethod"
+          >
+            {{ modelValue.ssMethod }}（已废弃，请更换）
+          </option>
         </Select>
+        <p
+          v-if="isDeprecatedShadowsocksMethod(modelValue.ssMethod)"
+          class="text-[11px] text-amber-400 mt-1"
+        >
+          Xray 26+ 已移除 Shadowsocks none / plain 加密，请更换为 AEAD 或 SS2022 算法
+        </p>
       </FormField>
 
       <FormField
@@ -349,49 +342,6 @@
           <option value="udp">udp (仅 UDP)</option>
         </Select>
       </FormField>
-
-      <div class="flex items-center pt-6">
-        <label
-          class="flex items-center gap-2 cursor-pointer text-muted-foreground hover:text-foreground"
-        >
-          <input
-            type="checkbox"
-            :checked="modelValue.ssIvCheck"
-            class="rounded bg-neutral-950 border-border text-neutral-200"
-            @change="patch({ ssIvCheck: ($event.target as HTMLInputElement).checked })"
-          />
-          <span>启用重放攻击防护 (IV Check)</span>
-        </label>
-      </div>
-    </div>
-  </SectionCard>
-
-  <!-- VMess 专属参数 -->
-  <SectionCard v-if="modelValue.protocol === 'vmess'" title="VMess 协议参数">
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <FormField label="AlterId (额外ID)" hint="0 为启用 AEAD 认证 (推荐)">
-        <Input
-          :model-value="modelValue.vmessAlterId"
-          type="number"
-          min="0"
-          max="65535"
-          placeholder="0"
-          @update:model-value="patch({ vmessAlterId: Number($event) })"
-        />
-      </FormField>
-      <div class="flex items-center pt-6">
-        <label
-          class="flex items-center gap-2 cursor-pointer text-muted-foreground hover:text-foreground"
-        >
-          <input
-            type="checkbox"
-            :checked="modelValue.vmessDisableInsecure"
-            class="rounded bg-neutral-950 border-border text-neutral-200"
-            @change="patch({ vmessDisableInsecure: ($event.target as HTMLInputElement).checked })"
-          />
-          <span>禁止不安全加密算法 (DisableInsecureEncryption)</span>
-        </label>
-      </div>
     </div>
   </SectionCard>
 
@@ -417,6 +367,7 @@ import Input from '../../../components/ui/Input.vue'
 import SectionCard from '../../../components/ui/SectionCard.vue'
 import Select from '../../../components/ui/Select.vue'
 import TransportConfigFields from '../../../components/xray/TransportConfigFields.vue'
+import { isDeprecatedShadowsocksMethod } from '../../../utils/outboundEndpoint'
 import type { InboundFormData } from '../types'
 
 const props = defineProps<{

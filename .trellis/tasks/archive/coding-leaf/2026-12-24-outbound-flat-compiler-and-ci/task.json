@@ -1,0 +1,11 @@
+{
+  "slug": "outbound-flat-compiler-and-ci",
+  "dirName": "2026-12-24-outbound-flat-compiler-and-ci",
+  "title": "代理出站扁平化（切片 1B：编译期自愈兼容层、CI 升 v26.12.22 与废弃日志）",
+  "owner": "coding-leaf",
+  "status": "archived",
+  "createdAt": "2026-12-24T04:00:48.016Z",
+  "baseCommit": "90d8e7502837fb41e9b7db2dc5ab4f424a2fe8ec",
+  "startedAt": "2026-12-24T04:01:46.606Z",
+  "archivedAt": "2026-12-25T00:58:10.997Z"
+}

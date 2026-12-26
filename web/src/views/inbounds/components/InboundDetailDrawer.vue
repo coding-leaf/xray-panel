@@ -115,9 +115,9 @@
               parsedSettings.udp !== false ? '已启用' : '已关闭'
             }}</span>
           </div>
-          <div v-if="parsedSettings.accounts?.length > 0" class="col-span-2">
+          <div v-if="socksHttpAccount" class="col-span-2">
             <span class="block text-[10px] text-muted-foreground">认证账号</span>
-            <span class="text-foreground">{{ parsedSettings.accounts[0].user }}</span>
+            <span class="text-foreground">{{ socksHttpAccount.user }}</span>
           </div>
         </div>
       </div>
@@ -133,11 +133,7 @@
         <div class="text-[11px]">
           <span class="block text-[10px] text-muted-foreground">认证配置</span>
           <span class="text-foreground">
-            {{
-              parsedSettings.accounts?.length > 0
-                ? `用户名：${parsedSettings.accounts[0].user}`
-                : '无认证 (匿名代理)'
-            }}
+            {{ socksHttpAccount ? `用户名：${socksHttpAccount.user}` : '无认证 (匿名代理)' }}
           </span>
         </div>
       </div>
@@ -155,17 +151,15 @@
         <div class="grid grid-cols-3 gap-2 text-[11px]">
           <div>
             <span class="block text-[10px] text-muted-foreground">目标地址</span>
-            <span class="text-foreground font-semibold">{{
-              parsedSettings.address || '127.0.0.1'
-            }}</span>
+            <span class="text-foreground font-semibold">{{ dokoAddress }}</span>
           </div>
           <div>
             <span class="block text-[10px] text-muted-foreground">目标端口</span>
-            <span class="text-foreground font-semibold">:{{ parsedSettings.port || 53 }}</span>
+            <span class="text-foreground font-semibold">:{{ dokoPort }}</span>
           </div>
           <div>
             <span class="block text-[10px] text-muted-foreground">转发协议</span>
-            <span class="text-foreground uppercase">{{ parsedSettings.network || 'TCP,UDP' }}</span>
+            <span class="text-foreground uppercase">{{ dokoNetwork }}</span>
           </div>
         </div>
       </div>
@@ -183,9 +177,22 @@
         <div class="grid grid-cols-2 gap-2 text-[11px]">
           <div>
             <span class="block text-[10px] text-muted-foreground">加密算法 (Method)</span>
-            <span class="text-cyan-400 font-semibold">{{
-              parsedSettings.method || '2022-blake3-aes-128-gcm'
-            }}</span>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span
+                :class="
+                  isDeprecatedSsMethod
+                    ? 'text-amber-400 font-semibold'
+                    : 'text-cyan-400 font-semibold'
+                "
+                >{{ ssMethod }}</span
+              >
+              <span
+                v-if="isDeprecatedSsMethod"
+                class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-400 border border-amber-500/30"
+              >
+                已废弃
+              </span>
+            </div>
           </div>
           <div>
             <span class="block text-[10px] text-muted-foreground">运行模式</span>
@@ -219,9 +226,9 @@
         <!-- Reality Target & SNI -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
           <div class="p-2 rounded bg-neutral-900/80 border border-border/40">
-            <span class="block text-[10px] text-muted-foreground">回落伪装目标 (Dest)</span>
+            <span class="block text-[10px] text-muted-foreground">回落伪装目标 (Target)</span>
             <span class="text-foreground">{{
-              getInboundRealityField(inbound, 'dest') || '-'
+              getInboundRealityField(inbound, 'target') || '-'
             }}</span>
           </div>
           <div class="p-2 rounded bg-neutral-900/80 border border-border/40">
@@ -470,7 +477,12 @@ import Badge from '../../../components/ui/Badge.vue'
 import Button from '../../../components/ui/Button.vue'
 import { copyText } from '../../../utils/clipboard'
 import { formatBytes } from '../../../utils/format'
-import { parseJsonObject } from '../../../utils/xrayStream'
+import { isDeprecatedShadowsocksMethod } from '../../../utils/outboundEndpoint'
+import {
+  extractInboundAccounts,
+  parseJsonObject,
+  resolveShadowsocksMethod,
+} from '../../../utils/xrayStream'
 import type { RealitySummaryStatus } from '../../../api/reality'
 import type { NodeItem } from '../../../api/nodes'
 import type { InboundItem } from '../types'
@@ -520,6 +532,22 @@ const inboundRealityStatus = computed(() => {
 })
 
 const parsedSettings = computed(() => parseJsonObject(props.inbound?.settingsJson))
+
+const socksHttpAccount = computed(() => extractInboundAccounts(parsedSettings.value)[0] || null)
+
+const ssMethod = computed(() => resolveShadowsocksMethod(parsedSettings.value))
+
+const isDeprecatedSsMethod = computed(() => isDeprecatedShadowsocksMethod(ssMethod.value))
+
+const dokoAddress = computed(
+  () => parsedSettings.value.address || parsedSettings.value.rewriteAddress || '127.0.0.1'
+)
+
+const dokoPort = computed(() => parsedSettings.value.port || parsedSettings.value.rewritePort || 53)
+
+const dokoNetwork = computed(
+  () => parsedSettings.value.network || parsedSettings.value.allowedNetwork || 'TCP,UDP'
+)
 
 const parsedSniffing = computed(() => {
   return getSniffingConfig(props.inbound)

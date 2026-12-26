@@ -77,16 +77,6 @@ func cleanHost(raw string) string {
 	return s
 }
 
-func firstHeaderHost(headers map[string]string) string {
-	if headers == nil {
-		return ""
-	}
-	if h := headers["Host"]; h != "" {
-		return h
-	}
-	return headers["host"]
-}
-
 // InboundToNodeConfig 将 domain.Inbound 与 domain.User 转换为通用的 protocol.NodeConfig
 func InboundToNodeConfig(inbound *domain.Inbound, user *domain.User, hostDomain string, defaultPort int) *NodeConfig {
 	return InboundToNodeConfigWithDefaultFP(inbound, user, hostDomain, defaultPort, GetDefaultFingerprint())
@@ -140,6 +130,19 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 				slog.String("inbound_tag", inbound.Tag),
 				slog.String("error", err.Error()),
 			)
+		}
+	}
+
+	// Skip deprecated plaintext Shadowsocks inbounds (none/plain) without failing full subscription export.
+	switch strings.ToLower(strings.TrimSpace(inbound.Protocol)) {
+	case "shadowsocks", "ss", "shadowsocks-2022", "ss-2022", "ss2022":
+		method := xrayrpc.NewStreamAccessorFromInbound(inbound).ResolveShadowsocksMethod()
+		if xrayrpc.ValidateShadowsocksSettingsMethod(inbound.SettingsJSON) != nil || xrayrpc.IsDeprecatedShadowsocksMethod(method) {
+			slog.Warn("Skipping Shadowsocks inbound with deprecated plaintext cipher during subscription export",
+				slog.String("inbound_tag", inbound.Tag),
+				slog.String("protocol", strings.ToLower(strings.TrimSpace(inbound.Protocol))),
+			)
+			return nil
 		}
 	}
 
@@ -240,9 +243,9 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 			if rawStream.WSSettings.Path != "" {
 				node.SetParam("path", rawStream.WSSettings.Path)
 			}
-			host := firstHeaderHost(rawStream.WSSettings.Headers)
+			host := strings.TrimSpace(rawStream.WSSettings.Host)
 			if host == "" {
-				host = rawStream.WSSettings.Host
+				host = xrayrpc.FirstHeaderHost(rawStream.WSSettings.Headers)
 			}
 			if host != "" {
 				node.SetParam("host", host)
@@ -260,9 +263,9 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 			if rawStream.XHTTPSettings.Mode != "" {
 				node.SetParam("mode", rawStream.XHTTPSettings.Mode)
 			}
-			host := rawStream.XHTTPSettings.Host
+			host := strings.TrimSpace(rawStream.XHTTPSettings.Host)
 			if host == "" {
-				host = firstHeaderHost(rawStream.XHTTPSettings.Headers)
+				host = xrayrpc.FirstHeaderHost(rawStream.XHTTPSettings.Headers)
 			}
 			if host != "" {
 				node.SetParam("host", host)
@@ -273,9 +276,9 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 			if rawStream.HTTPUpgradeSettings.Path != "" {
 				node.SetParam("path", rawStream.HTTPUpgradeSettings.Path)
 			}
-			host := rawStream.HTTPUpgradeSettings.Host
+			host := strings.TrimSpace(rawStream.HTTPUpgradeSettings.Host)
 			if host == "" {
-				host = firstHeaderHost(rawStream.HTTPUpgradeSettings.Headers)
+				host = xrayrpc.FirstHeaderHost(rawStream.HTTPUpgradeSettings.Headers)
 			}
 			if host != "" {
 				node.SetParam("host", host)
@@ -342,23 +345,57 @@ func InboundToNodeConfigWithDefaultFP(inbound *domain.Inbound, user *domain.User
 		node.SetParam("method", method)
 	}
 
-	// 6. Socks / HTTP 认证
+	// 6. Socks / HTTP 认证（严格对齐 Xray 优先级：非 nil accounts 优先于 users，大小写不敏感）
 	if strings.EqualFold(node.Protocol, "socks") || strings.EqualFold(node.Protocol, "http") {
-		if settingsMap != nil {
-			if accounts, ok := settingsMap["accounts"].([]interface{}); ok && len(accounts) > 0 {
-				if acc, ok := accounts[0].(map[string]interface{}); ok {
-					if u, ok := acc["user"].(string); ok && u != "" {
-						node.SetParam("user", u)
-					}
-					if p, ok := acc["pass"].(string); ok && p != "" {
-						node.SetParam("pass", p)
-					}
+		if creds := extractSocksHTTPCreds(settingsMap); len(creds) > 0 {
+			if acc, ok := creds[0].(map[string]interface{}); ok {
+				if u, ok := acc["user"].(string); ok && u != "" {
+					node.SetParam("user", u)
+				}
+				if p, ok := acc["pass"].(string); ok && p != "" {
+					node.SetParam("pass", p)
 				}
 			}
 		}
 	}
 
 	return node
+}
+
+func lookupInboundSliceFold(m map[string]interface{}, key string) ([]interface{}, bool) {
+	if m == nil {
+		return nil, false
+	}
+	if v, ok := m[key]; ok && v != nil {
+		if list, ok := v.([]interface{}); ok {
+			return list, true
+		}
+		return nil, false
+	}
+	var matched []string
+	for k, v := range m {
+		if k != key && strings.EqualFold(k, key) && v != nil {
+			matched = append(matched, k)
+		}
+	}
+	sort.Strings(matched)
+	for _, k := range matched {
+		if list, ok := m[k].([]interface{}); ok {
+			return list, true
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+func extractSocksHTTPCreds(settingsMap map[string]interface{}) []interface{} {
+	if list, ok := lookupInboundSliceFold(settingsMap, "accounts"); ok {
+		return list
+	}
+	if list, ok := lookupInboundSliceFold(settingsMap, "users"); ok {
+		return list
+	}
+	return nil
 }
 
 // InboundsToNodeConfigs 将一组 Inbound 和 User 转换为 []*NodeConfig

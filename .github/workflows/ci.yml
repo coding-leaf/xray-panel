@@ -24,9 +24,9 @@ jobs:
 
       - name: Install Xray-core for Integration Tests
         run: |
-          XRAY_VER="v26.11.9"
+          XRAY_VER="v26.12.22"
           mkdir -p bin
-          curl -sSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VER}/Xray-linux-64.zip" -o xray.zip
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VER}/Xray-linux-64.zip" -o xray.zip
           unzip -q xray.zip -d bin/
           chmod +x bin/xray
           echo "$(pwd)/bin" >> $GITHUB_PATH

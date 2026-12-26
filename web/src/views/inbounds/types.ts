@@ -70,8 +70,12 @@ export interface InboundFormData {
   security: string
   selectedUserEmails: string[]
   xhttpPath: string
+  xhttpHost?: string
   xhttpMode: string
+  xhttpExtra?: Record<string, any>
+  preserveExistingXhttpExtra?: boolean
   wsPath: string
+  wsHost?: string
   grpcService: string
   httpupgradePath: string
   httpupgradeHost: string
@@ -116,16 +120,11 @@ export interface InboundFormData {
   acceptProxyProtocol: boolean
   rawSockopt?: Record<string, any>
   clientFingerprint: string
-  vmessAlterId: number
-  vmessDisableInsecure: boolean
   trojanPassword: string
   ssNetwork: 'tcp,udp' | 'tcp' | 'udp'
-  ssIvCheck: boolean
   socksIp: string
   httpAllowTransparent: boolean
-  httpTimeout: number
   dokoFollowRedirect: boolean
-  dokoTimeout: number
 }
 
 export interface InboundPayload {

@@ -1,1 +1,0 @@
-import{c as t}from"./index-nP8RtXu1.js";const n=o=>o!==void 0?`?nodeId=${encodeURIComponent(String(o))}`:"",s=async o=>t.get(`/routing${n(o)}`),i=async(o,e)=>t.post(`/routing${n(e)}`,o);export{s as g,i as s};

@@ -45,12 +45,22 @@ func ExtractRealityTargets(inbound *Inbound) (dest string, port int, serverNames
 		return "", 0, nil, true
 	}
 
-	// Extract dest or target
-	rawDest, _ := rsMap["dest"].(string)
-	if rawDest == "" {
-		rawDest, _ = rsMap["target"].(string)
+	// Extract target (preferred) or legacy dest, supporting both string and numeric uint16 ports.
+	extractEndpoint := func(v interface{}) string {
+		switch val := v.(type) {
+		case string:
+			return strings.TrimSpace(val)
+		case float64:
+			if val >= 1 && val <= 65535 && val == float64(int(val)) {
+				return strconv.Itoa(int(val))
+			}
+		}
+		return ""
 	}
-	rawDest = strings.TrimSpace(rawDest)
+	rawDest := extractEndpoint(rsMap["target"])
+	if rawDest == "" {
+		rawDest = extractEndpoint(rsMap["dest"])
+	}
 
 	// Parse host and port from rawDest
 	port = 443
@@ -61,6 +71,9 @@ func ExtractRealityTargets(inbound *Inbound) (dest string, port int, serverNames
 			if p, err := strconv.Atoi(pStr); err == nil && p > 0 {
 				port = p
 			}
+		} else if p, err := strconv.Atoi(rawDest); err == nil && p > 0 && p <= 65535 {
+			dest = ""
+			port = p
 		}
 	}
 

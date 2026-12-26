@@ -105,6 +105,53 @@ func FilterDeletedInboundTags(rawTags, rawLegacyTag string, deletedSet map[strin
 	return newTags, newLegacyTag, true
 }
 
+// RenameInboundTag 在用户授权的 InboundTags 与遗留 InboundTag 中精确替换指定入站标签（命中时保序去重）。
+func RenameInboundTag(rawTags, rawLegacyTag, oldTag, newTag string) (string, string, bool) {
+	oldTag = strings.TrimSpace(oldTag)
+	newTag = strings.TrimSpace(newTag)
+	if oldTag == "" || newTag == "" || oldTag == newTag {
+		return rawTags, rawLegacyTag, false
+	}
+
+	tagsChanged := false
+	newTags := rawTags
+	if rawTags != "" {
+		parts := strings.Split(rawTags, ",")
+		renamed := make([]string, 0, len(parts))
+		seen := make(map[string]struct{}, len(parts))
+		for _, part := range parts {
+			tag := strings.TrimSpace(part)
+			if tag == "" {
+				continue
+			}
+			if tag == oldTag {
+				tag = newTag
+				tagsChanged = true
+			}
+			if _, exists := seen[tag]; exists {
+				continue
+			}
+			seen[tag] = struct{}{}
+			renamed = append(renamed, tag)
+		}
+		if tagsChanged {
+			newTags = strings.Join(renamed, ",")
+		}
+	}
+
+	legacyChanged := false
+	newLegacyTag := rawLegacyTag
+	if strings.TrimSpace(rawLegacyTag) == oldTag {
+		newLegacyTag = newTag
+		legacyChanged = true
+	}
+
+	if !tagsChanged && !legacyChanged {
+		return rawTags, rawLegacyTag, false
+	}
+	return newTags, newLegacyTag, true
+}
+
 
 // HasInbound 检查用户是否拥有指定节点的权限
 func (u *User) HasInbound(tag string) bool {

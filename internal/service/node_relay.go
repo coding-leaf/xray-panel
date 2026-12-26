@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 
 	"panel/internal/agent"
@@ -182,6 +183,54 @@ func normalizeHostForMatch(host string) string {
 	return strings.TrimSpace(h)
 }
 
+func lookupRawField(m map[string]json.RawMessage, key string) json.RawMessage {
+	if v, ok := m[key]; ok {
+		return v
+	}
+	for k, v := range m {
+		if strings.EqualFold(k, key) {
+			return v
+		}
+	}
+	return nil
+}
+
+func decodeJSONString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return s
+}
+
+func decodeJSONPort(raw json.RawMessage) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func normalizeVlessFlow(flow string) string {
+	f := strings.TrimSpace(flow)
+	if strings.EqualFold(f, "none") {
+		return ""
+	}
+	return f
+}
+
 func extractOutboundTargetEndpoints(ob domain.Outbound) []outboundTargetEndpoint {
 	proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
 	if isEmptyJSONValue(ob.SettingsJSON) {
@@ -189,76 +238,131 @@ func extractOutboundTargetEndpoints(ob domain.Outbound) []outboundTargetEndpoint
 	}
 	settingsStr := strings.TrimSpace(ob.SettingsJSON)
 
-	var settings struct {
-		Address string `json:"address"`
-		Port    int    `json:"port"`
-		Vnext   []struct {
-			Address string `json:"address"`
-			Port    int    `json:"port"`
-			Users   []struct {
-				ID   string `json:"id"`
-				Flow string `json:"flow"`
-			} `json:"users"`
-		} `json:"vnext"`
-		Servers []struct {
-			Address  string `json:"address"`
-			Port     int    `json:"port"`
-			Password string `json:"password"`
-		} `json:"servers"`
+	// Decode as raw field map so non-matching field types (e.g. WireGuard address arrays or string ports) never fail the whole object.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(settingsStr), &raw); err != nil {
+		slog.Warn("Failed to parse outbound settings JSON",
+			slog.String("tag", strings.TrimSpace(ob.Tag)),
+			slog.String("protocol", proto),
+			slog.String("error", err.Error()),
+		)
+		return nil
 	}
-	if err := json.Unmarshal([]byte(settingsStr), &settings); err != nil {
+	if raw == nil {
 		return nil
 	}
 
-	var endpoints []outboundTargetEndpoint
+	flatAddr := normalizeHostForMatch(decodeJSONString(lookupRawField(raw, "address")))
 	switch proto {
 	case "vless", "vmess":
-		for _, v := range settings.Vnext {
-			addr := normalizeHostForMatch(v.Address)
+		// Mutually exclusive: flat branch only triggers when top-level address is non-empty.
+		if flatAddr != "" {
+			var flow string
+			if proto == "vless" {
+				flow = normalizeVlessFlow(decodeJSONString(lookupRawField(raw, "flow")))
+			}
+			return []outboundTargetEndpoint{{
+				Protocol: proto,
+				Address:  flatAddr,
+				Port:     decodeJSONPort(lookupRawField(raw, "port")),
+				CredID:   strings.TrimSpace(decodeJSONString(lookupRawField(raw, "id"))),
+				Flow:     flow,
+			}}
+		}
+		var topFlow string
+		if proto == "vless" {
+			topFlow = normalizeVlessFlow(decodeJSONString(lookupRawField(raw, "flow")))
+		}
+		var rawVnext []json.RawMessage
+		if vnextRaw := lookupRawField(raw, "vnext"); len(vnextRaw) > 0 {
+			if err := json.Unmarshal(vnextRaw, &rawVnext); err != nil {
+				return nil
+			}
+		}
+		var endpoints []outboundTargetEndpoint
+		for _, entryRaw := range rawVnext {
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(entryRaw, &entry); err != nil || entry == nil {
+				continue
+			}
+			addr := normalizeHostForMatch(decodeJSONString(lookupRawField(entry, "address")))
 			if addr == "" {
 				continue
 			}
-			var credID, flow string
-			if len(v.Users) > 0 {
-				credID = strings.TrimSpace(v.Users[0].ID)
-				if proto == "vless" {
-					flow = strings.TrimSpace(v.Users[0].Flow)
-					if strings.EqualFold(flow, "none") {
-						flow = ""
-					}
+			var rawUsers []json.RawMessage
+			if usersRaw := lookupRawField(entry, "users"); len(usersRaw) > 0 {
+				_ = json.Unmarshal(usersRaw, &rawUsers)
+			}
+			var credID, rawUserFlow string
+			if len(rawUsers) > 0 {
+				var user map[string]json.RawMessage
+				if err := json.Unmarshal(rawUsers[0], &user); err == nil && user != nil {
+					credID = strings.TrimSpace(decodeJSONString(lookupRawField(user, "id")))
+					rawUserFlow = strings.TrimSpace(decodeJSONString(lookupRawField(user, "flow")))
+				}
+			}
+			var flow string
+			if proto == "vless" {
+				if rawUserFlow == "" {
+					flow = topFlow
+				} else {
+					flow = normalizeVlessFlow(rawUserFlow)
 				}
 			}
 			endpoints = append(endpoints, outboundTargetEndpoint{
 				Protocol: proto,
 				Address:  addr,
-				Port:     v.Port,
+				Port:     decodeJSONPort(lookupRawField(entry, "port")),
 				CredID:   credID,
 				Flow:     flow,
 			})
 		}
+		return endpoints
+
 	case "trojan", "shadowsocks", "socks", "http":
-		for _, srv := range settings.Servers {
-			addr := normalizeHostForMatch(srv.Address)
+		if flatAddr != "" {
+			return []outboundTargetEndpoint{{
+				Protocol: proto,
+				Address:  flatAddr,
+				Port:     decodeJSONPort(lookupRawField(raw, "port")),
+				CredID:   strings.TrimSpace(decodeJSONString(lookupRawField(raw, "password"))),
+			}}
+		}
+		var rawServers []json.RawMessage
+		if serversRaw := lookupRawField(raw, "servers"); len(serversRaw) > 0 {
+			if err := json.Unmarshal(serversRaw, &rawServers); err != nil {
+				return nil
+			}
+		}
+		var endpoints []outboundTargetEndpoint
+		for _, entryRaw := range rawServers {
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(entryRaw, &entry); err != nil || entry == nil {
+				continue
+			}
+			addr := normalizeHostForMatch(decodeJSONString(lookupRawField(entry, "address")))
 			if addr == "" {
 				continue
 			}
 			endpoints = append(endpoints, outboundTargetEndpoint{
 				Protocol: proto,
 				Address:  addr,
-				Port:     srv.Port,
-				CredID:   strings.TrimSpace(srv.Password),
+				Port:     decodeJSONPort(lookupRawField(entry, "port")),
+				CredID:   strings.TrimSpace(decodeJSONString(lookupRawField(entry, "password"))),
 			})
 		}
+		return endpoints
+
 	default:
-		if addr := normalizeHostForMatch(settings.Address); addr != "" {
-			endpoints = append(endpoints, outboundTargetEndpoint{
+		if flatAddr != "" {
+			return []outboundTargetEndpoint{{
 				Protocol: proto,
-				Address:  addr,
-				Port:     settings.Port,
-			})
+				Address:  flatAddr,
+				Port:     decodeJSONPort(lookupRawField(raw, "port")),
+			}}
 		}
+		return nil
 	}
-	return endpoints
 }
 
 func collectAllRelayOutboundSources(localOutbounds []domain.Outbound, allNodes []domain.Node) []RelayOutboundSource {
@@ -421,7 +525,7 @@ func ExtractOutboundProbeTargets(outbounds []domain.Outbound) []domain.OutboundP
 	for _, ob := range outbounds {
 		tag := strings.TrimSpace(ob.Tag)
 		proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
-		if tag == "" || proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" {
+		if tag == "" || proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "wireguard" {
 			continue
 		}
 		if _, dup := seen[tag]; dup {

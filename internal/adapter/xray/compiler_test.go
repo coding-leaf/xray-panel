@@ -1,6 +1,7 @@
 package xray_test
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"os"
 	"os/exec"
@@ -224,6 +226,7 @@ func TestXrayCompiler_Compile(t *testing.T) {
 	if cfg == nil {
 		t.Fatal("Expected non-nil XrayConfigFile")
 	}
+	assertNoLegacyOutboundKeys(t, cfg.Outbounds)
 
 	// 1. 验证 Inbound 数量 (3 个业务 Inbound + 1 个 api Inbound)
 	if len(cfg.Inbounds) != 4 {
@@ -366,6 +369,11 @@ func TestXrayRealityValidation(t *testing.T) {
 	if rawConfig["inbounds"] == nil {
 		t.Fatal("Expected non-nil inbounds")
 	}
+	var compiled xray.XrayConfigFile
+	if err := json.Unmarshal(jsonBytes, &compiled); err != nil {
+		t.Fatalf("unmarshal XrayConfigFile failed: %v", err)
+	}
+	assertNoLegacyOutboundKeys(t, compiled.Outbounds)
 }
 
 func TestCompiler_RealityDestAndDynamicGRPCPort(t *testing.T) {
@@ -418,8 +426,11 @@ func TestCompiler_RealityDestAndDynamicGRPCPort(t *testing.T) {
 	if realityInbound == nil || realityInbound.StreamSettings == nil || realityInbound.StreamSettings.RealitySettings == nil {
 		t.Fatalf("expected reality settings, got nil")
 	}
-	if realityInbound.StreamSettings.RealitySettings.Dest != "gateway.icloud.com:443" {
-		t.Errorf("expected dest gateway.icloud.com:443, got %q", realityInbound.StreamSettings.RealitySettings.Dest)
+	if realityInbound.StreamSettings.RealitySettings.Target != "gateway.icloud.com:443" {
+		t.Errorf("expected target gateway.icloud.com:443, got %q", realityInbound.StreamSettings.RealitySettings.Target)
+	}
+	if realityInbound.StreamSettings.RealitySettings.Dest != "" {
+		t.Errorf("expected legacy dest cleared, got %q", realityInbound.StreamSettings.RealitySettings.Dest)
 	}
 }
 
@@ -1497,10 +1508,16 @@ func TestXrayCompiler_RealBinaryAcceptanceMatrix(t *testing.T) {
 				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com","fingerprint":"chrome","alpn":["h2","http/1.1"]}}`,
 			},
 			{
-				Tag:          "out-reality-spiderx",
-				Protocol:     "vless",
-				SettingsJSON: `{"vnext":[{"address":"example.com","port":443,"users":[{"id":"c8402f1a-6df2-4217-a169-23114d640201","encryption":"none","flow":"xtls-rprx-vision"}]}]}`,
+				Tag:            "out-reality-spiderx",
+				Protocol:       "vless",
+				SettingsJSON:   `{"vnext":[{"address":"example.com","port":443,"users":[{"id":"c8402f1a-6df2-4217-a169-23114d640201","encryption":"none","flow":"xtls-rprx-vision"}]}]}`,
 				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"serverName":"example.com","publicKey":"n154-lbu-6lS92LFtV_GdzdjXVWgnSGTFKIG-OXOMlM","shortId":"0123456789abcdef","spiderX":"/random_path","fingerprint":"firefox"}}`,
+			},
+			{
+				Tag:            "out-flat-vless-tls",
+				Protocol:       "vless",
+				SettingsJSON:   `{"address":"example.com","port":443,"id":"c8402f1a-6df2-4217-a169-23114d640201","encryption":"none"}`,
+				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com","fingerprint":"chrome"}}`,
 			},
 			{
 				Tag:          "out-wireguard",
@@ -1681,9 +1698,22 @@ func TestXrayCompiler_OutboundMuxAndSchemaAlignment(t *testing.T) {
 			Protocol:       "trojan",
 			SendThrough:    "0.0.0.0",
 			TargetStrategy: "UseIPv4",
-			SettingsJSON:   `{"servers":[{"address":"127.0.0.1","port":443,"password":"password123"}]}`,
+			SettingsJSON:   `{"address":"127.0.0.1","port":443,"password":"password123"}`,
 			StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"},"sockopt":{"dialerProxy":"warp-out","acceptProxyProtocol":true,"domainStrategy":"UseIPv4","tcpKeepAliveInterval":30,"tcpKeepAliveIdle":60,"tcpUserTimeout":10000,"tcpCongestion":"bbr","interface":"eth0","tcpMptcp":true,"tcpNoDelay":true},"tcpSettings":{"header":{"type":"http","request":{"version":"1.1","method":"GET","path":["/"]}}}}`,
 			Mux:            `{"enabled":true,"concurrency":8,"xudpConcurrency":16,"xudpProxyUDP443":"reject"}`,
+		},
+		{
+			Tag:            "vless-mux-out",
+			Protocol:       "vless",
+			SettingsJSON:   `{"address":"example.com","port":443,"id":"c8402f1a-6df2-4217-a169-23114d640201","encryption":"none","multiplex":{"maxInnerConns":8,"xudpMaxInnerConns":16,"xudpProxyUDP443":"reject","maxReuseTimes":2048,"xudpMaxReuseTimes":4096}}`,
+			StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+		},
+		{
+			Tag:            "vmess-mux-out",
+			Protocol:       "vmess",
+			SettingsJSON:   `{"address":"example.com","port":443,"id":"c8402f1a-6df2-4217-a169-23114d640201","security":"auto"}`,
+			StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+			Mux:            `{"enabled":true,"concurrency":6,"xudpConcurrency":12,"xudpProxyUDP443":"allow"}`,
 		},
 		{
 			Tag:      "warp-out",
@@ -1735,16 +1765,20 @@ func TestXrayCompiler_OutboundMuxAndSchemaAlignment(t *testing.T) {
 		t.Errorf("Expected inbound streamSettings.sockopt.acceptProxyProtocol = true")
 	}
 
-	// 3. 验证 Outbound Mux, SendThrough, TargetStrategy, Sockopt, TCPSettings
-	var trojanOb *xray.XrayOutbound
+	// 3. 验证 Outbound SendThrough, TargetStrategy, Sockopt, TCPSettings 与 Multiplex 迁移
+	var trojanOb, vlessMuxOb, vmessMuxOb *xray.XrayOutbound
 	for i := range cfg.Outbounds {
-		if cfg.Outbounds[i].Tag == "trojan-out" {
+		switch cfg.Outbounds[i].Tag {
+		case "trojan-out":
 			trojanOb = &cfg.Outbounds[i]
-			break
+		case "vless-mux-out":
+			vlessMuxOb = &cfg.Outbounds[i]
+		case "vmess-mux-out":
+			vmessMuxOb = &cfg.Outbounds[i]
 		}
 	}
-	if trojanOb == nil {
-		t.Fatalf("Outbound trojan-out not found")
+	if trojanOb == nil || vlessMuxOb == nil || vmessMuxOb == nil {
+		t.Fatalf("Expected trojan-out, vless-mux-out, and vmess-mux-out to be present")
 	}
 	if trojanOb.SendThrough != "0.0.0.0" {
 		t.Errorf("Expected sendThrough 0.0.0.0, got %q", trojanOb.SendThrough)
@@ -1752,15 +1786,35 @@ func TestXrayCompiler_OutboundMuxAndSchemaAlignment(t *testing.T) {
 	if trojanOb.TargetStrategy != "UseIPv4" {
 		t.Errorf("Expected targetStrategy UseIPv4, got %q", trojanOb.TargetStrategy)
 	}
-	if trojanOb.Mux == nil {
-		t.Fatalf("Expected outbound mux to be non-nil")
+	if trojanOb.Mux != nil {
+		t.Errorf("Expected trojan-out top-level mux to be nil, got %s", string(trojanOb.Mux))
 	}
-	var muxConf xray.XrayMuxConfig
-	if err := json.Unmarshal(trojanOb.Mux, &muxConf); err != nil {
-		t.Fatalf("Failed to unmarshal compiled outbound mux: %v", err)
+	var trojanSettings map[string]json.RawMessage
+	if err := json.Unmarshal(trojanOb.Settings, &trojanSettings); err != nil {
+		t.Fatalf("unmarshal trojan-out settings failed: %v", err)
 	}
-	if !muxConf.Enabled || muxConf.Concurrency != 8 || muxConf.XudpConcurrency != 16 || muxConf.XudpProxyUDP443 != "reject" {
-		t.Errorf("Unexpected mux config: %+v", muxConf)
+	for k := range trojanSettings {
+		if strings.EqualFold(k, "multiplex") {
+			t.Errorf("trojan-out must not emit settings.multiplex, got %s", string(trojanOb.Settings))
+		}
+	}
+	if vlessMuxOb.Mux != nil || vmessMuxOb.Mux != nil {
+		t.Errorf("compiled vless/vmess outbounds must never emit top-level mux")
+	}
+	var vlessSet, vmessSet struct {
+		Multiplex *xray.XrayMultiplexConfig `json:"multiplex"`
+	}
+	if err := json.Unmarshal(vlessMuxOb.Settings, &vlessSet); err != nil || vlessSet.Multiplex == nil {
+		t.Fatalf("expected vless-mux-out settings.multiplex, got %s (err=%v)", string(vlessMuxOb.Settings), err)
+	}
+	if vlessSet.Multiplex.MaxInnerConns != 8 || vlessSet.Multiplex.XudpMaxInnerConns != 16 || vlessSet.Multiplex.XudpProxyUDP443 != "reject" || vlessSet.Multiplex.MaxReuseTimes != 2048 || vlessSet.Multiplex.XudpMaxReuseTimes != 4096 {
+		t.Errorf("unexpected vless-mux-out multiplex: %+v", vlessSet.Multiplex)
+	}
+	if err := json.Unmarshal(vmessMuxOb.Settings, &vmessSet); err != nil || vmessSet.Multiplex == nil {
+		t.Fatalf("expected vmess-mux-out migrated settings.multiplex, got %s (err=%v)", string(vmessMuxOb.Settings), err)
+	}
+	if vmessSet.Multiplex.MaxInnerConns != 6 || vmessSet.Multiplex.XudpMaxInnerConns != 12 || vmessSet.Multiplex.XudpProxyUDP443 != "allow" {
+		t.Errorf("unexpected vmess-mux-out multiplex: %+v", vmessSet.Multiplex)
 	}
 
 	// Sockopt 深度验证
@@ -1882,37 +1936,81 @@ func TestXrayCompiler_MuxVisionMutualExclusivity(t *testing.T) {
 		Mux:            `{"enabled":true,"concurrency":8}`,
 	}
 
-	cfg, err := compiler.Compile(nil, []domain.Outbound{vlessVisionOutbound, vlessNoVisionOutbound}, nil, nil, nil)
+	// 3. Flat VLESS with vision-udp443 -> must strip Mux
+	vlessFlatVisionOutbound := domain.Outbound{
+		Tag:            "vless-flat-vision-out",
+		Protocol:       "vless",
+		SettingsJSON:   `{"address":"example.com","port":443,"id":"c8402f1a-6df2-4217-a169-23114d640201","encryption":"none","flow":"xtls-rprx-vision-udp443"}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"serverName":"example.com","publicKey":"n154-lbu-6lS92LFtV_GdzdjXVWgnSGTFKIG-OXOMlM"}}`,
+		Mux:            `{"enabled":true,"concurrency":8}`,
+	}
+
+	// 4. Flat VLESS where "xtls-rprx-vision" only appears in email (not flow) -> must preserve multiplex
+	vlessFlatEmailSubstringOutbound := domain.Outbound{
+		Tag:            "vless-flat-email-substr-out",
+		Protocol:       "vless",
+		SettingsJSON:   `{"address":"example.com","port":443,"id":"c8402f1a-6df2-4217-a169-23114d640201","encryption":"none","email":"xtls-rprx-vision@example.test"}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"serverName":"example.com","publicKey":"n154-lbu-6lS92LFtV_GdzdjXVWgnSGTFKIG-OXOMlM"}}`,
+		Mux:            `{"enabled":true,"concurrency":8}`,
+	}
+
+	// 5. Flat VLESS with explicit case-variant "Multiplex" under Vision -> must strip multiplex
+	vlessExplicitMultiplexVision := domain.Outbound{
+		Tag:            "vless-explicit-mp-vision",
+		Protocol:       "vless",
+		SettingsJSON:   `{"address":"example.com","port":443,"id":"c8402f1a-6df2-4217-a169-23114d640201","encryption":"none","flow":"xtls-rprx-vision","Multiplex":{"maxInnerConns":8,"xudpMaxInnerConns":4,"xudpProxyUDP443":"reject"}}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"serverName":"example.com","publicKey":"n154-lbu-6lS92LFtV_GdzdjXVWgnSGTFKIG-OXOMlM"}}`,
+	}
+
+	allObs := []domain.Outbound{vlessVisionOutbound, vlessNoVisionOutbound, vlessFlatVisionOutbound, vlessFlatEmailSubstringOutbound, vlessExplicitMultiplexVision}
+	cfg, err := compiler.Compile(nil, allObs, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Compile failed: %v", err)
 	}
+	assertNoLegacyOutboundKeys(t, cfg.Outbounds)
 
-	var obVision, obNoVision *xray.XrayOutbound
+	byTag := make(map[string]*xray.XrayOutbound, len(cfg.Outbounds))
 	for i := range cfg.Outbounds {
-		if cfg.Outbounds[i].Tag == "vless-vision-out" {
-			obVision = &cfg.Outbounds[i]
-		}
-		if cfg.Outbounds[i].Tag == "vless-novision-out" {
-			obNoVision = &cfg.Outbounds[i]
+		byTag[cfg.Outbounds[i].Tag] = &cfg.Outbounds[i]
+		if cfg.Outbounds[i].Mux != nil {
+			t.Fatalf("outbound %s emitted deprecated top-level mux: %s", cfg.Outbounds[i].Tag, string(cfg.Outbounds[i].Mux))
 		}
 	}
 
-	if obVision == nil || obNoVision == nil {
-		t.Fatalf("Failed to find compiled outbounds")
+	hasMultiplexKey := func(ob *xray.XrayOutbound) bool {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(ob.Settings, &m); err != nil {
+			t.Fatalf("unmarshal %s settings failed: %v", ob.Tag, err)
+		}
+		for k := range m {
+			if strings.EqualFold(k, "multiplex") {
+				return true
+			}
+		}
+		return false
 	}
 
-	// Vision 出站应自动剥离 Mux
-	if obVision.Mux != nil {
-		t.Errorf("Expected Mux to be stripped for VLESS xtls-rprx-vision outbound, got %s", string(obVision.Mux))
+	for _, visionTag := range []string{"vless-vision-out", "vless-flat-vision-out", "vless-explicit-mp-vision"} {
+		ob := byTag[visionTag]
+		if ob == nil {
+			t.Fatalf("missing outbound %s", visionTag)
+		}
+		if hasMultiplexKey(ob) {
+			t.Errorf("Expected settings.multiplex stripped for Vision outbound %s, got %s", visionTag, string(ob.Settings))
+		}
 	}
-
-	// NoVision 出站应保留 Mux
-	if obNoVision.Mux == nil {
-		t.Errorf("Expected Mux to be preserved for VLESS outbound without vision")
+	for _, nonVisionTag := range []string{"vless-novision-out", "vless-flat-email-substr-out"} {
+		ob := byTag[nonVisionTag]
+		if ob == nil {
+			t.Fatalf("missing outbound %s", nonVisionTag)
+		}
+		if !hasMultiplexKey(ob) {
+			t.Errorf("Expected settings.multiplex preserved for non-Vision outbound %s, got %s", nonVisionTag, string(ob.Settings))
+		}
 	}
 
 	// 通过真实 Xray-core 二进制测试
-	jsonBytes, err := compiler.CompileToJSON(nil, []domain.Outbound{vlessVisionOutbound, vlessNoVisionOutbound}, nil, nil, nil)
+	jsonBytes, err := compiler.CompileToJSON(nil, allObs, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("CompileToJSON failed: %v", err)
 	}
@@ -1942,7 +2040,7 @@ func TestXrayCompiler_MuxExplicitlyDisabled(t *testing.T) {
 	outbound := domain.Outbound{
 		Tag:          "disabled-mux",
 		Protocol:     "trojan",
-		SettingsJSON: `{"servers":[{"address":"127.0.0.1","port":443,"password":"pass"}]}`,
+		SettingsJSON: `{"address":"127.0.0.1","port":443,"password":"pass"}`,
 		Mux:          `{"enabled":false,"concurrency":8}`,
 	}
 
@@ -1975,13 +2073,13 @@ func TestXrayCompiler_PreferIPv4v6Strategies(t *testing.T) {
 			Tag:            "proxy-prefer-v4",
 			Protocol:       "trojan",
 			TargetStrategy: "UseIPv4v6",
-			SettingsJSON:   `{"servers":[{"address":"127.0.0.1","port":443,"password":"pass"}]}`,
+			SettingsJSON:   `{"address":"127.0.0.1","port":443,"password":"pass"}`,
 		},
 		{
 			Tag:            "proxy-force-v6v4",
 			Protocol:       "trojan",
 			TargetStrategy: "ForceIPv6v4",
-			SettingsJSON:   `{"servers":[{"address":"127.0.0.1","port":443,"password":"pass"}]}`,
+			SettingsJSON:   `{"address":"127.0.0.1","port":443,"password":"pass"}`,
 		},
 	}
 
@@ -2068,7 +2166,7 @@ func TestXrayCompiler_FreedomDomainStrategyMigration(t *testing.T) {
 				Tag:            "proxy-trojan",
 				Protocol:       "trojan",
 				TargetStrategy: "UseIPv4v6",
-				SettingsJSON:   `{"servers":[{"address":"127.0.0.1","port":443,"password":"pass"}]}`,
+				SettingsJSON:   `{"address":"127.0.0.1","port":443,"password":"pass"}`,
 			},
 		}
 		routing := &domain.RoutingConfig{DomainStrategy: "IPIfNonMatch"}
@@ -2826,6 +2924,910 @@ func TestXrayCompiler_RejectsMalformedJSON(t *testing.T) {
 		_, err := compiler.Compile(nil, outbounds, nil, nil, nil)
 		if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "invalid mux json") {
 			t.Fatalf("expected ErrInvalidInput for wrong-type mux json, got %v", err)
+		}
+	})
+}
+
+func assertNoLegacyOutboundKeys(t *testing.T, outbounds []xray.XrayOutbound) {
+	t.Helper()
+	for _, ob := range outbounds {
+		if len(ob.Settings) == 0 {
+			continue
+		}
+		var sm map[string]json.RawMessage
+		if err := json.Unmarshal(ob.Settings, &sm); err != nil || sm == nil {
+			continue
+		}
+		for k := range sm {
+			if strings.EqualFold(k, "vnext") || strings.EqualFold(k, "servers") {
+				t.Fatalf("compiled outbound %q still contains legacy key %q: %s", ob.Tag, k, string(ob.Settings))
+			}
+		}
+	}
+}
+
+func TestXrayCompiler_NormalizeProxyOutboundSettings(t *testing.T) {
+	const (
+		canarySecret = "canary-pw-991122"
+		canaryUUID   = "de305d54-75b4-431b-adb2-eb6b9e546014"
+		canaryIP     = "203.0.113.77"
+		customEnc    = "mlkem768x25519plus.native.600s.testkey"
+	)
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() {
+		slog.SetDefault(prevLogger)
+	})
+
+	compiler := xray.NewXrayCompiler()
+	outbounds := []domain.Outbound{
+		{
+			Tag:          "vless-legacy-custom-enc",
+			Protocol:     "vless",
+			SettingsJSON: fmt.Sprintf(`{"testpre":3,"Vnext":[{"address":%q,"port":443,"testpre":1,"users":[{"id":%q,"encryption":%q,"level":2,"email":"u@example.test"}]}]}`, canaryIP, canaryUUID, customEnc),
+		},
+		{
+			Tag:          "vless-legacy-default-enc-topflow",
+			Protocol:     "vless",
+			SettingsJSON: fmt.Sprintf(`{"flow":"xtls-rprx-vision","vnext":[{"address":%q,"port":443,"users":[{"id":%q}]}]}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vless-legacy-user-none-flow",
+			Protocol:     "vless",
+			SettingsJSON: fmt.Sprintf(`{"flow":"xtls-rprx-vision","vnext":[{"address":%q,"port":443,"users":[{"id":%q,"flow":"none"}]}]}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vless-legacy-no-users",
+			Protocol:     "vless",
+			SettingsJSON: fmt.Sprintf(`{"vnext":[{"address":%q,"port":443}]}`, canaryIP),
+		},
+		{
+			Tag:          "vless-legacy-multi",
+			Protocol:     "vless",
+			SettingsJSON: fmt.Sprintf(`{"vnext":[{"address":%q,"port":443,"users":[{"id":%q},{"id":"00000000-0000-0000-0000-000000000000"}]},{"address":"198.51.100.2","port":8443}]}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vless-flat-stale-null",
+			Protocol:     "vless",
+			SettingsJSON: fmt.Sprintf(`{"address":%q,"port":443,"id":%q,"encryption":"none","vnext":null,"Servers":[{"address":"198.51.100.9","port":9999}]}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vmess-legacy-strip-alterid",
+			Protocol:     "vmess",
+			SettingsJSON: fmt.Sprintf(`{"Vnext":[{"address":%q,"port":10086,"users":[{"id":%q,"security":"auto","alterId":64,"level":1,"experiments":"fast"}]}]}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vmess-flat-strip-alterid",
+			Protocol:     "vmess",
+			SettingsJSON: fmt.Sprintf(`{"address":%q,"port":10086,"id":%q,"security":"aes-128-gcm","AlterId":16}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "trojan-legacy-strip-flow",
+			Protocol:     "trojan",
+			SettingsJSON: fmt.Sprintf(`{"Servers":[{"address":%q,"port":8443,"password":%q,"flow":"xtls-rprx-vision","level":3}]}`, canaryIP, canarySecret),
+		},
+		{
+			Tag:          "trojan-flat-strip-flow",
+			Protocol:     "trojan",
+			SettingsJSON: fmt.Sprintf(`{"address":%q,"port":8443,"password":%q,"Flow":"xtls-rprx-vision","servers":null}`, canaryIP, canarySecret),
+		},
+		{
+			Tag:          "ss-legacy-strip-old-keys",
+			Protocol:     "shadowsocks",
+			SettingsJSON: fmt.Sprintf(`{"servers":[{"address":%q,"port":9000,"method":"2022-blake3-aes-128-gcm","password":%q,"ivCheck":true,"uot":true,"UoTVersion":2,"ota":false,"level":1}]}`, canaryIP, canarySecret),
+		},
+		{
+			Tag:          "ss-flat-strip-old-keys",
+			Protocol:     "shadowsocks",
+			SettingsJSON: fmt.Sprintf(`{"address":%q,"port":9000,"method":"2022-blake3-aes-128-gcm","password":%q,"ivcheck":true,"UOT":true,"uotVersion":2,"OTA":true}`, canaryIP, canarySecret),
+		},
+		{
+			Tag:          "socks-legacy-with-auth",
+			Protocol:     "socks",
+			SettingsJSON: fmt.Sprintf(`{"servers":[{"address":%q,"port":1080,"users":[{"user":"alice","pass":%q,"level":2}]}]}`, canaryIP, canarySecret),
+		},
+		{
+			Tag:          "socks-legacy-empty-user",
+			Protocol:     "socks",
+			SettingsJSON: fmt.Sprintf(`{"servers":[{"address":%q,"port":1080,"users":[{"user":"","pass":%q}]}]}`, canaryIP, canarySecret),
+		},
+		{
+			Tag:          "http-legacy-headers",
+			Protocol:     "http",
+			SettingsJSON: fmt.Sprintf(`{"headers":{"User-Agent":"panel-probe"},"servers":[{"address":%q,"port":8080,"users":[{"user":"bob","pass":%q}]}]}`, canaryIP, canarySecret),
+		},
+		{
+			Tag:          "wg-untouched",
+			Protocol:     "wireguard",
+			SettingsJSON: `{"secretKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","address":["10.0.0.2/32"],"peers":[{"publicKey":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=","endpoint":"127.0.0.1:51820"}]}`,
+		},
+		{
+			Tag:          "bad-json-passthrough",
+			Protocol:     "vless",
+			SettingsJSON: `{broken`,
+		},
+	}
+
+	cfg, err := compiler.Compile(nil, outbounds, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	assertNoLegacyOutboundKeys(t, cfg.Outbounds)
+
+	settingsByTag := make(map[string]map[string]interface{}, len(cfg.Outbounds))
+	var badJSONRaw string
+	for _, ob := range cfg.Outbounds {
+		if ob.Tag == "bad-json-passthrough" {
+			badJSONRaw = string(ob.Settings)
+			continue
+		}
+		if len(ob.Settings) == 0 {
+			continue
+		}
+		var sm map[string]interface{}
+		if err := json.Unmarshal(ob.Settings, &sm); err != nil {
+			t.Fatalf("unmarshal %s settings failed: %v", ob.Tag, err)
+		}
+		settingsByTag[ob.Tag] = sm
+	}
+	if badJSONRaw != "{broken" {
+		t.Fatalf("expected invalid json passed through untouched, got %q", badJSONRaw)
+	}
+
+	// 1. VLESS custom encryption + top-level extra key precedence
+	v1 := settingsByTag["vless-legacy-custom-enc"]
+	if v1["address"] != canaryIP || v1["id"] != canaryUUID || v1["encryption"] != customEnc || int(v1["port"].(float64)) != 443 {
+		t.Fatalf("unexpected vless-legacy-custom-enc: %+v", v1)
+	}
+	if int(v1["testpre"].(float64)) != 3 || int(v1["level"].(float64)) != 2 || v1["email"] != "u@example.test" {
+		t.Fatalf("extra field precedence/preservation failed on vless-legacy-custom-enc: %+v", v1)
+	}
+
+	// 2. VLESS missing encryption defaults to "none" and inherits top-level flow
+	v2 := settingsByTag["vless-legacy-default-enc-topflow"]
+	if v2["encryption"] != "none" || v2["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("unexpected vless-legacy-default-enc-topflow: %+v", v2)
+	}
+
+	// 3. VLESS explicit users[0].flow="none" blocks top-level flow and is stripped downstream
+	v3 := settingsByTag["vless-legacy-user-none-flow"]
+	if _, hasFlow := v3["flow"]; hasFlow {
+		t.Fatalf("expected flow stripped when users[0].flow=none, got %+v", v3)
+	}
+
+	// 4. VLESS without users flattens without synthesizing encryption
+	v4 := settingsByTag["vless-legacy-no-users"]
+	if v4["address"] != canaryIP || int(v4["port"].(float64)) != 443 {
+		t.Fatalf("unexpected vless-legacy-no-users: %+v", v4)
+	}
+	if _, hasEnc := v4["encryption"]; hasEnc {
+		t.Fatalf("did not expect synthesized encryption without users[0]: %+v", v4)
+	}
+
+	// 5. Multi-entry VLESS keeps index [0]
+	v5 := settingsByTag["vless-legacy-multi"]
+	if v5["address"] != canaryIP || v5["id"] != canaryUUID || v5["encryption"] != "none" {
+		t.Fatalf("expected index [0] preserved for vless-legacy-multi, got %+v", v5)
+	}
+
+	// 6. Flat VLESS keeps flat address/id and strips stale vnext:null / Servers
+	v6 := settingsByTag["vless-flat-stale-null"]
+	if v6["address"] != canaryIP || int(v6["port"].(float64)) != 443 || v6["id"] != canaryUUID {
+		t.Fatalf("unexpected vless-flat-stale-null: %+v", v6)
+	}
+
+	// 7. VMess drops alterId in both branches and preserves extra keys
+	for _, tag := range []string{"vmess-legacy-strip-alterid", "vmess-flat-strip-alterid"} {
+		m := settingsByTag[tag]
+		for k := range m {
+			if strings.EqualFold(k, "alterId") {
+				t.Fatalf("%s still contains %s: %+v", tag, k, m)
+			}
+		}
+		if m["address"] != canaryIP || m["id"] != canaryUUID {
+			t.Fatalf("unexpected %s: %+v", tag, m)
+		}
+	}
+	if settingsByTag["vmess-legacy-strip-alterid"]["experiments"] != "fast" {
+		t.Fatalf("expected experiments preserved on vmess-legacy-strip-alterid: %+v", settingsByTag["vmess-legacy-strip-alterid"])
+	}
+
+	// 8. Trojan drops flow in both branches
+	for _, tag := range []string{"trojan-legacy-strip-flow", "trojan-flat-strip-flow"} {
+		m := settingsByTag[tag]
+		for k := range m {
+			if strings.EqualFold(k, "flow") {
+				t.Fatalf("%s still contains %s: %+v", tag, k, m)
+			}
+		}
+		if m["address"] != canaryIP || m["password"] != canarySecret {
+			t.Fatalf("unexpected %s: %+v", tag, m)
+		}
+	}
+
+	// 9. Shadowsocks drops ivCheck/uot/UoTVersion/ota in both branches
+	for _, tag := range []string{"ss-legacy-strip-old-keys", "ss-flat-strip-old-keys"} {
+		m := settingsByTag[tag]
+		for k := range m {
+			switch strings.ToLower(k) {
+			case "ivcheck", "uot", "uotversion", "ota":
+				t.Fatalf("%s still contains removed key %s: %+v", tag, k, m)
+			}
+		}
+		if m["method"] != "2022-blake3-aes-128-gcm" || m["password"] != canarySecret {
+			t.Fatalf("unexpected %s: %+v", tag, m)
+		}
+	}
+
+	// 10. SOCKS auth gating and HTTP headers preservation
+	sAuth := settingsByTag["socks-legacy-with-auth"]
+	if sAuth["user"] != "alice" || sAuth["pass"] != canarySecret || int(sAuth["level"].(float64)) != 2 {
+		t.Fatalf("unexpected socks-legacy-with-auth: %+v", sAuth)
+	}
+	sEmpty := settingsByTag["socks-legacy-empty-user"]
+	if _, hasUser := sEmpty["user"]; hasUser {
+		t.Fatalf("expected no user on socks-legacy-empty-user: %+v", sEmpty)
+	}
+	if _, hasPass := sEmpty["pass"]; hasPass {
+		t.Fatalf("expected no pass when user empty on socks-legacy-empty-user: %+v", sEmpty)
+	}
+	hAuth := settingsByTag["http-legacy-headers"]
+	hdrs, _ := hAuth["headers"].(map[string]interface{})
+	if hAuth["user"] != "bob" || hAuth["pass"] != canarySecret || hdrs["User-Agent"] != "panel-probe" {
+		t.Fatalf("unexpected http-legacy-headers: %+v", hAuth)
+	}
+
+	// 11. WireGuard untouched (array address preserved)
+	wgAddrs, ok := settingsByTag["wg-untouched"]["address"].([]interface{})
+	if !ok || len(wgAddrs) != 1 || wgAddrs[0] != "10.0.0.2/32" {
+		t.Fatalf("expected wireguard address array untouched, got %+v", settingsByTag["wg-untouched"])
+	}
+
+	// 12. Verify slog.Warn emitted deprecation + truncation warnings without leaking secrets/UUID/IP
+	logged := logBuf.String()
+	for _, want := range []string{"vless-legacy-custom-enc", "vless-legacy-multi", "vless-flat-stale-null", "multiple entries"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected slog.Warn to mention %q, got:\n%s", want, logged)
+		}
+	}
+	for _, forbidden := range []string{canarySecret, canaryUUID, canaryIP} {
+		if strings.Contains(logged, forbidden) {
+			t.Fatalf("slog.Warn leaked sensitive value %q:\n%s", forbidden, logged)
+		}
+	}
+}
+
+func TestXrayCompiler_RejectsDeprecatedShadowsocksPlaintextCiphers(t *testing.T) {
+	compiler := xray.NewXrayCompiler()
+	users := []domain.User{{Email: "u@example.test", UUID: "secret-key", InboundTags: "ss-bad", Enabled: true}}
+
+	cases := []struct {
+		name     string
+		proto    string
+		settings string
+	}{
+		{name: "none", proto: "shadowsocks", settings: `{"method":"none"}`},
+		{name: "plain", proto: "shadowsocks", settings: `{"method":"plain"}`},
+		{name: "upper-key", proto: "shadowsocks", settings: `{"Method":"NONE"}`},
+		{name: "cipher-alias", proto: "shadowsocks", settings: `{"cipher":"Plain"}`},
+		{name: "dup-case-keys", proto: "shadowsocks", settings: `{"method":"aes-128-gcm","Method":"none"}`},
+		{name: "dup-exact-keys", proto: "shadowsocks", settings: `{"method":"none","method":"aes-128-gcm"}`},
+		{name: "ss2022-bypass", proto: "shadowsocks-2022", settings: `{"method":"2022-blake3-aes-128-gcm","Method":"none"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run("inbound-"+tc.name, func(t *testing.T) {
+			inb := []domain.Inbound{{
+				Tag:          "ss-bad",
+				Port:         10080,
+				Protocol:     tc.proto,
+				SettingsJSON: tc.settings,
+				Enabled:      true,
+			}}
+			_, err := compiler.Compile(inb, nil, nil, nil, users)
+			if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "ss-bad") {
+				t.Fatalf("Compile inbound(%s): want ErrInvalidInput naming ss-bad, got %v", tc.name, err)
+			}
+			_, err = compiler.BuildRemoteNodeUsers(inb, users)
+			if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "ss-bad") {
+				t.Fatalf("BuildRemoteNodeUsers(%s): want ErrInvalidInput naming ss-bad, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// Outbound rejection (both flat and legacy servers[0].method)
+	outCases := []struct {
+		name     string
+		settings string
+	}{
+		{name: "flat-none", settings: `{"address":"127.0.0.1","port":9000,"method":"none","password":"pw"}`},
+		{name: "flat-dup-case", settings: `{"address":"127.0.0.1","port":9000,"method":"aes-128-gcm","Method":"plain","password":"pw"}`},
+		{name: "legacy-servers-none", settings: `{"servers":[{"address":"127.0.0.1","port":9000,"method":"none","password":"pw"}]}`},
+	}
+	for _, tc := range outCases {
+		t.Run("outbound-"+tc.name, func(t *testing.T) {
+			obs := []domain.Outbound{{
+				Tag:          "ss-out-bad",
+				Protocol:     "shadowsocks",
+				SettingsJSON: tc.settings,
+			}}
+			_, err := compiler.Compile(nil, obs, nil, nil, nil)
+			if !errors.Is(err, domain.ErrInvalidInput) || !strings.Contains(err.Error(), "ss-out-bad") {
+				t.Fatalf("Compile outbound(%s): want ErrInvalidInput naming ss-out-bad, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestXrayCompiler_VMessSecurityNormalization_And_RedactedWarn(t *testing.T) {
+	const (
+		canaryIP   = "203.0.113.88"
+		canaryUUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	)
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	compiler := xray.NewXrayCompiler()
+	outbounds := []domain.Outbound{
+		{
+			Tag:          "vmess-flat-none",
+			Protocol:     "vmess",
+			SettingsJSON: fmt.Sprintf(`{"address":%q,"port":10086,"id":%q,"security":"none"}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vmess-flat-zero-upper",
+			Protocol:     "vmess",
+			SettingsJSON: fmt.Sprintf(`{"address":%q,"port":10086,"id":%q,"Security":"ZERO"}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vmess-flat-dup-security",
+			Protocol:     "vmess",
+			SettingsJSON: fmt.Sprintf(`{"address":%q,"port":10086,"id":%q,"security":"aes-128-gcm","Security":"zero"}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vmess-legacy-none",
+			Protocol:     "vmess",
+			SettingsJSON: fmt.Sprintf(`{"vnext":[{"address":%q,"port":10086,"users":[{"id":%q,"security":"none"}]}]}`, canaryIP, canaryUUID),
+		},
+		{
+			Tag:          "vmess-valid-aes",
+			Protocol:     "vmess",
+			SettingsJSON: fmt.Sprintf(`{"address":%q,"port":10086,"id":%q,"security":"aes-128-gcm"}`, canaryIP, canaryUUID),
+		},
+	}
+
+	cfg, err := compiler.Compile(nil, outbounds, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	wantSec := map[string]string{
+		"vmess-flat-none":         "auto",
+		"vmess-flat-zero-upper":   "auto",
+		"vmess-flat-dup-security": "auto",
+		"vmess-legacy-none":       "auto",
+		"vmess-valid-aes":         "aes-128-gcm",
+	}
+	for _, ob := range cfg.Outbounds {
+		want, ok := wantSec[ob.Tag]
+		if !ok {
+			continue
+		}
+		var sm map[string]interface{}
+		if err := json.Unmarshal(ob.Settings, &sm); err != nil {
+			t.Fatalf("unmarshal %s failed: %v", ob.Tag, err)
+		}
+		secKeys := 0
+		for k := range sm {
+			if strings.EqualFold(k, "security") {
+				secKeys++
+			}
+		}
+		if secKeys != 1 || sm["security"] != want {
+			t.Fatalf("%s: want single security=%q, got %+v", ob.Tag, want, sm)
+		}
+	}
+
+	logged := logBuf.String()
+	for _, wantTag := range []string{"vmess-flat-none", "vmess-flat-zero-upper", "vmess-flat-dup-security", "vmess-legacy-none"} {
+		if !strings.Contains(logged, wantTag) {
+			t.Fatalf("expected slog.Warn for %s, got:\n%s", wantTag, logged)
+		}
+	}
+	if strings.Contains(logged, canaryIP) || strings.Contains(logged, canaryUUID) {
+		t.Fatalf("VMess slog.Warn leaked IP or UUID:\n%s", logged)
+	}
+}
+
+func TestXrayCompiler_PublicUnencryptedOutboundGuard(t *testing.T) {
+	const (
+		canaryUUID = "11223344-5566-7788-99aa-bbccddeeff00"
+		canaryPass = "super-secret-trojan-pw"
+		pqEnc      = "mlkem768x25519plus.native.600s.test"
+	)
+
+	cases := []struct {
+		name     string
+		proto    string
+		host     string
+		enc      string
+		security string
+		wantWarn bool
+	}{
+		// Private / loopback / link-local / Xray private domains (NO warn)
+		{name: "rfc1918-10", proto: "vless", host: "10.0.0.1", wantWarn: false},
+		{name: "rfc1918-172", proto: "vless", host: "172.16.0.5", wantWarn: false},
+		{name: "rfc1918-192", proto: "trojan", host: "192.168.1.2", wantWarn: false},
+		{name: "ipv6-loopback", proto: "vless", host: "::1", wantWarn: false},
+		{name: "ipv4-mapped-loopback", proto: "vless", host: "[::ffff:127.0.0.1]", wantWarn: false},
+		{name: "ipv6-ula", proto: "vless", host: "fc00::1", wantWarn: false},
+		{name: "ipv6-link-local", proto: "vless", host: "fe80::1", wantWarn: false},
+		{name: "home-arpa", proto: "vless", host: "home.arpa", wantWarn: false},
+		{name: "sub-home-arpa", proto: "vless", host: "a.home.arpa", wantWarn: false},
+		{name: "localhost-dot", proto: "vless", host: "localhost.", wantWarn: false},
+		{name: "single-label-svc", proto: "vless", host: "my-svc", wantWarn: false},
+		{name: "internal-suffix", proto: "trojan", host: "db.internal", wantWarn: false},
+		// Protected by TLS / REALITY / PQ VLESS encryption (NO warn)
+		{name: "public-vless-tls", proto: "vless", host: "1.1.1.1", security: "tls", wantWarn: false},
+		{name: "public-vless-reality", proto: "vless", host: "1.1.1.1", security: "reality", wantWarn: false},
+		{name: "public-vless-pq-enc", proto: "vless", host: "1.1.1.1", enc: pqEnc, security: "none", wantWarn: false},
+		{name: "public-trojan-tls", proto: "trojan", host: "1.1.1.1", security: "tls", wantWarn: false},
+		// Public / non-exempt (MUST warn without leaking host/secrets)
+		{name: "cgnat-100-64", proto: "vless", host: "100.64.0.1", wantWarn: true},
+		{name: "unspecified-v4", proto: "vless", host: "0.0.0.0", wantWarn: true},
+		{name: "unspecified-v6", proto: "vless", host: "::", wantWarn: true},
+		{name: "ipv6-zone-id", proto: "vless", host: "fe80::1%eth0", wantWarn: true},
+		{name: "loopback-trailing-dot", proto: "vless", host: "127.0.0.1.", wantWarn: true},
+		{name: "double-trailing-dot", proto: "vless", host: "my-host..", wantWarn: true},
+		{name: "leading-digit-label", proto: "vless", host: "1-node", wantWarn: true},
+		{name: "underscore-label", proto: "vless", host: "my_svc", wantWarn: true},
+		{name: "evil-local-com", proto: "vless", host: "evil-local.com", wantWarn: true},
+		{name: "public-ipv4", proto: "vless", host: "1.1.1.1", wantWarn: true},
+		{name: "public-trojan-none", proto: "trojan", host: "1.1.1.1", security: "none", wantWarn: true},
+		{name: "empty-host", proto: "vless", host: "", wantWarn: true},
+	}
+
+	compiler := xray.NewXrayCompiler()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			prevLogger := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+			var settings string
+			if tc.proto == "vless" {
+				enc := tc.enc
+				if enc == "" {
+					enc = "none"
+				}
+				settings = fmt.Sprintf(`{"address":%q,"port":443,"id":%q,"encryption":%q}`, tc.host, canaryUUID, enc)
+			} else {
+				settings = fmt.Sprintf(`{"address":%q,"port":443,"password":%q}`, tc.host, canaryPass)
+			}
+			sec := tc.security
+			if sec == "" {
+				sec = "none"
+			}
+			stream := fmt.Sprintf(`{"network":"tcp","security":%q}`, sec)
+			if sec == "reality" {
+				stream = `{"network":"tcp","security":"reality","realitySettings":{"serverName":"example.com","publicKey":"n154-lbu-6lS92LFtV_GdzdjXVWgnSGTFKIG-OXOMlM"}}`
+			}
+
+			if _, err := compiler.Compile(nil, []domain.Outbound{{
+				Tag:            "ob-" + tc.name,
+				Protocol:       tc.proto,
+				SettingsJSON:   settings,
+				StreamSettings: stream,
+			}}, nil, nil, nil); err != nil {
+				t.Fatalf("Compile(%s) unexpected error: %v", tc.name, err)
+			}
+
+			logged := logBuf.String()
+			gotWarn := strings.Contains(logged, "public_unencrypted_outbound")
+			if gotWarn != tc.wantWarn {
+				t.Fatalf("host=%q proto=%q sec=%q: gotWarn=%v, want=%v\nlog=%s", tc.host, tc.proto, sec, gotWarn, tc.wantWarn, logged)
+			}
+			if gotWarn {
+				for _, forbidden := range []string{canaryUUID, canaryPass} {
+					if strings.Contains(logged, forbidden) {
+						t.Fatalf("slog.Warn leaked secret %q:\n%s", forbidden, logged)
+					}
+				}
+				if tc.host != "" && strings.Contains(logged, tc.host) {
+					t.Fatalf("slog.Warn leaked host/IP %q:\n%s", tc.host, logged)
+				}
+			}
+		})
+	}
+}
+
+func TestXrayCompiler_MultiplexValidationMigrationAndParity(t *testing.T) {
+	const (
+		canaryIP   = "198.51.100.44"
+		canaryUUID = "12345678-1234-1234-1234-1234567890ab"
+	)
+
+	compiler := xray.NewXrayCompiler()
+
+	t.Run("rejects invalid multiplex bounds, types, enum casing, and conflicting duplicates", func(t *testing.T) {
+		badCases := []struct {
+			name     string
+			settings string
+			mux      string
+		}{
+			{name: "negative-maxInnerConns", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"maxInnerConns":-1}}`},
+			{name: "overflow-int16-maxInnerConns", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"maxInnerConns":32768}}`},
+			{name: "negative-xudpMaxInnerConns", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"xudpMaxInnerConns":-2}}`},
+			{name: "overflow-int32-maxReuseTimes", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"maxInnerConns":4,"maxReuseTimes":2147483648}}`},
+			{name: "overflow-int32-xudpMaxReuseTimes", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"xudpMaxInnerConns":4,"xudpMaxReuseTimes":2147483648}}`},
+			{name: "float-maxInnerConns", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"maxInnerConns":4.5}}`},
+			{name: "string-maxInnerConns", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"maxInnerConns":"4"}}`},
+			{name: "non-object-multiplex", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":[1,2]}`},
+			{name: "uppercase-Reject", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"maxInnerConns":4,"xudpProxyUDP443":"Reject"}}`},
+			{name: "conflicting-duplicate-Multiplex", settings: `{"address":"127.0.0.1","port":443,"id":"u","multiplex":{"maxInnerConns":4},"Multiplex":{"maxInnerConns":8}}`},
+			{name: "legacy-mux-uppercase-Reject", settings: `{"address":"127.0.0.1","port":443,"id":"u"}`, mux: `{"enabled":true,"concurrency":4,"xudpProxyUDP443":"Reject"}`},
+			{name: "legacy-mux-overflow-int16", settings: `{"address":"127.0.0.1","port":443,"id":"u"}`, mux: `{"enabled":true,"concurrency":32768}`},
+			{name: "legacy-mux-invalid-settings", settings: `{broken`, mux: `{"enabled":true,"concurrency":4}`},
+			{name: "vision-still-rejects-bad-multiplex", settings: `{"address":"127.0.0.1","port":443,"id":"u","flow":"xtls-rprx-vision","multiplex":{"maxInnerConns":-1}}`},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := compiler.Compile(nil, []domain.Outbound{{
+					Tag:          "mp-bad",
+					Protocol:     "vless",
+					SettingsJSON: tc.settings,
+					Mux:          tc.mux,
+				}}, nil, nil, nil)
+				if !errors.Is(err, domain.ErrInvalidInput) {
+					t.Fatalf("%s: expected ErrInvalidInput, got %v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("max bounds, shielding, draft keys, extras, shared udp warning, and non-proxy strip", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		obs := []domain.Outbound{
+			{
+				Tag:            "mp-max-bounds",
+				Protocol:       "vless",
+				SettingsJSON:   fmt.Sprintf(`{"address":"example.com","port":443,"id":%q,"encryption":"none","multiplex":{"maxInnerConns":32767,"xudpMaxInnerConns":32767,"maxReuseTimes":2147483647,"xudpMaxReuseTimes":2147483647,"xudpProxyUDP443":"skip","customExt":"keep"}}`, canaryUUID),
+				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+			},
+			{
+				Tag:          "mp-shield-null",
+				Protocol:     "vless",
+				SettingsJSON: fmt.Sprintf(`{"address":%q,"port":443,"id":%q,"encryption":"none","multiplex":null}`, canaryIP, canaryUUID),
+				Mux:          `{"enabled":true,"concurrency":8}`,
+			},
+			{
+				Tag:          "mp-shield-empty",
+				Protocol:     "vmess",
+				SettingsJSON: fmt.Sprintf(`{"address":%q,"port":443,"id":%q,"security":"auto","Multiplex":{}}`, canaryIP, canaryUUID),
+				Mux:          `{"enabled":true,"concurrency":8}`,
+			},
+			{
+				Tag:          "mp-shield-zero",
+				Protocol:     "vmess",
+				SettingsJSON: fmt.Sprintf(`{"address":%q,"port":443,"id":%q,"security":"auto","multiplex":{"maxInnerConns":0,"xudpMaxInnerConns":0}}`, canaryIP, canaryUUID),
+				Mux:          `{"enabled":true,"concurrency":8}`,
+			},
+			{
+				Tag:            "mp-draft-keys",
+				Protocol:       "vmess",
+				SettingsJSON:   fmt.Sprintf(`{"address":"example.com","port":443,"id":%q,"security":"auto","multiplex":{"concurrency":5,"xudpConcurrency":9,"enabled":true,"extraFlag":true}}`, canaryUUID),
+				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+			},
+			{
+				Tag:            "mp-legacy-shared-udp",
+				Protocol:       "vless",
+				SettingsJSON:   fmt.Sprintf(`{"address":"example.com","port":443,"id":%q,"encryption":"none"}`, canaryUUID),
+				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com"}}`,
+				Mux:            `{"enabled":true,"concurrency":0,"xudpConcurrency":-1}`,
+			},
+			{
+				Tag:          "mp-legacy-both-disabled",
+				Protocol:     "vless",
+				SettingsJSON: fmt.Sprintf(`{"address":%q,"port":443,"id":%q,"encryption":"none"}`, canaryIP, canaryUUID),
+				Mux:          `{"enabled":true,"concurrency":-1,"xudpConcurrency":-1}`,
+			},
+			{
+				Tag:          "ss-stray-multiplex",
+				Protocol:     "shadowsocks",
+				SettingsJSON: fmt.Sprintf(`{"address":%q,"port":9000,"method":"aes-128-gcm","password":"pw","Multiplex":{"maxInnerConns":4}}`, canaryIP),
+			},
+		}
+
+		cfg, err := compiler.Compile(nil, obs, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("Compile failed: %v", err)
+		}
+
+		byTag := make(map[string]map[string]json.RawMessage, len(cfg.Outbounds))
+		for _, ob := range cfg.Outbounds {
+			if ob.Mux != nil {
+				t.Fatalf("%s leaked top-level mux: %s", ob.Tag, string(ob.Mux))
+			}
+			if len(ob.Settings) == 0 {
+				continue
+			}
+			var m map[string]json.RawMessage
+			if err := json.Unmarshal(ob.Settings, &m); err != nil {
+				t.Fatalf("unmarshal %s failed: %v", ob.Tag, err)
+			}
+			byTag[ob.Tag] = m
+		}
+
+		// Max bounds + unknown ext key preserved
+		var maxMP map[string]interface{}
+		if err := json.Unmarshal(byTag["mp-max-bounds"]["multiplex"], &maxMP); err != nil {
+			t.Fatalf("missing mp-max-bounds.multiplex: %v", err)
+		}
+		if int(maxMP["maxInnerConns"].(float64)) != 32767 ||
+			int(maxMP["xudpMaxInnerConns"].(float64)) != 32767 ||
+			int(maxMP["maxReuseTimes"].(float64)) != 2147483647 ||
+			int(maxMP["xudpMaxReuseTimes"].(float64)) != 2147483647 ||
+			maxMP["xudpProxyUDP443"] != "skip" ||
+			maxMP["customExt"] != "keep" {
+			t.Fatalf("unexpected mp-max-bounds.multiplex: %+v", maxMP)
+		}
+
+		// Explicit null/{}/(0,0), legacy (-1,-1), and non-proxy shadowsocks must NOT emit multiplex
+		for _, tag := range []string{"mp-shield-null", "mp-shield-empty", "mp-shield-zero", "mp-legacy-both-disabled", "ss-stray-multiplex"} {
+			for k := range byTag[tag] {
+				if strings.EqualFold(k, "multiplex") {
+					t.Fatalf("%s must not emit %s: %+v", tag, k, byTag[tag])
+				}
+			}
+		}
+
+		// Draft keys migrated, old keys stripped, extras preserved
+		var draftMP map[string]interface{}
+		if err := json.Unmarshal(byTag["mp-draft-keys"]["multiplex"], &draftMP); err != nil {
+			t.Fatalf("missing mp-draft-keys.multiplex: %v", err)
+		}
+		if int(draftMP["maxInnerConns"].(float64)) != 5 || int(draftMP["xudpMaxInnerConns"].(float64)) != 9 || draftMP["extraFlag"] != true {
+			t.Fatalf("unexpected draft multiplex: %+v", draftMP)
+		}
+		for _, oldKey := range []string{"concurrency", "xudpConcurrency", "enabled"} {
+			if _, exists := draftMP[oldKey]; exists {
+				t.Fatalf("draft multiplex leaked old key %s: %+v", oldKey, draftMP)
+			}
+		}
+
+		// Legacy (0, -1) -> (8, 0, reject)
+		var sharedMP xray.XrayMultiplexConfig
+		if err := json.Unmarshal(byTag["mp-legacy-shared-udp"]["multiplex"], &sharedMP); err != nil {
+			t.Fatalf("missing mp-legacy-shared-udp.multiplex: %v", err)
+		}
+		if sharedMP.MaxInnerConns != 8 || sharedMP.XudpMaxInnerConns != 0 || sharedMP.XudpProxyUDP443 != "reject" {
+			t.Fatalf("unexpected shared udp multiplex: %+v", sharedMP)
+		}
+
+		// Redacted slog.Warn checks (incl. udp_pool_fallback="shared" and no canary leaks)
+		logged := logBuf.String()
+		for _, want := range []string{"udp_pool_fallback=shared", "ss-stray-multiplex", "mp-draft-keys"} {
+			if !strings.Contains(logged, want) {
+				t.Fatalf("expected slog.Warn to contain %q, got:\n%s", want, logged)
+			}
+		}
+		for _, forbidden := range []string{canaryIP, canaryUUID} {
+			if strings.Contains(logged, forbidden) {
+				t.Fatalf("slog.Warn leaked sensitive value %q:\n%s", forbidden, logged)
+			}
+		}
+
+		// Validate real Xray-core acceptance on supported multiplex configs
+		jsonBytes, err := compiler.CompileToJSON(nil, []domain.Outbound{obs[0], obs[4], obs[5]}, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("CompileToJSON failed: %v", err)
+		}
+		validateWithXrayCore(t, jsonBytes)
+	})
+}
+
+func TestXrayCompiler_Slice3A_TransportsRealityDeadFieldsAndSingleSourceClients(t *testing.T) {
+	compiler := xray.NewXrayCompiler()
+
+	t.Run("WS, HTTPUpgrade, and XHTTP host migration, lossless fields, and extra cleanup", func(t *testing.T) {
+		inbounds := []domain.Inbound{
+			{
+				Tag:            "ws-in",
+				Port:           11001,
+				Listen:         "127.0.0.1",
+				Protocol:       "vless",
+				SettingsJSON:   `{"decryption":"none","Flow":"none","users":[{"id":"11111111-1111-1111-1111-111111111111","email":"stale@example.test"}]}`,
+				StreamSettings: `{"network":"ws","wsSettings":{"path":"/ws","acceptProxyProtocol":true,"heartbeatPeriod":30,"headers":{"Host":"ws.example.test","X-Custom":"1"}}}`,
+				Enabled:        true,
+			},
+			{
+				Tag:            "hu-in",
+				Port:           11002,
+				Listen:         "127.0.0.1",
+				Protocol:       "vless",
+				StreamSettings: `{"network":"httpupgrade","httpupgradeSettings":{"path":"/up","acceptProxyProtocol":true,"headers":{"host":"hu.example.test"}}}`,
+				Enabled:        true,
+			},
+			{
+				Tag:            "xh-valid-extra",
+				Port:           11003,
+				Listen:         "127.0.0.1",
+				Protocol:       "vless",
+				StreamSettings: `{"network":"xhttp","xhttpSettings":{"path":"/xh","mode":"auto","headers":{"Host":"xh.example.test"},"xPaddingBytes":"100-1000","scMaxEachPostBytes":"500000","xmux":{"maxConcurrency":"16"},"extra":{"scStreamUpServerSecs":"20-80"}}}`,
+				Enabled:        true,
+			},
+			{
+				Tag:            "xh-empty-extra",
+				Port:           11004,
+				Listen:         "127.0.0.1",
+				Protocol:       "vless",
+				StreamSettings: `{"network":"xhttp","xhttpSettings":{"path":"/xh2","extra":{}}}`,
+				Enabled:        true,
+			},
+			{
+				Tag:            "xh-null-extra",
+				Port:           11005,
+				Listen:         "127.0.0.1",
+				Protocol:       "vless",
+				StreamSettings: `{"network":"xhttp","xhttpSettings":{"path":"/xh3","Extra":null}}`,
+				Enabled:        true,
+			},
+			{
+				Tag:            "xh-empty-str-extra",
+				Port:           11006,
+				Listen:         "127.0.0.1",
+				Protocol:       "vless",
+				StreamSettings: `{"network":"xhttp","xhttpSettings":{"path":"/xh4","extra":""}}`,
+				Enabled:        true,
+			},
+		}
+		users := []domain.User{{Email: "active@example.test", UUID: "22222222-2222-2222-2222-222222222222", InboundTags: "ws-in", Enabled: true}}
+		cfg, err := compiler.Compile(inbounds, []domain.Outbound{{Tag: "direct", Protocol: "freedom"}}, nil, nil, users)
+		if err != nil {
+			t.Fatalf("Compile failed: %v", err)
+		}
+
+		byTag := make(map[string]xray.XrayInbound, len(cfg.Inbounds))
+		for _, inb := range cfg.Inbounds {
+			byTag[inb.Tag] = inb
+		}
+
+		// API inbound uses rewriteAddress
+		var apiSet map[string]interface{}
+		if err := json.Unmarshal(byTag["api"].Settings, &apiSet); err != nil {
+			t.Fatalf("unmarshal api settings: %v", err)
+		}
+		if apiSet["rewriteAddress"] != "127.0.0.1" {
+			t.Fatalf("expected api inbound rewriteAddress=127.0.0.1, got %+v", apiSet)
+		}
+		if _, hasLegacyAddr := apiSet["address"]; hasLegacyAddr {
+			t.Fatalf("did not expect legacy address on api inbound: %+v", apiSet)
+		}
+
+		// WS migrated host, preserved fields, stripped Host header, cleared stale users & Flow
+		ws := byTag["ws-in"].StreamSettings.WSSettings
+		if ws.Host != "ws.example.test" || !ws.AcceptProxyProtocol || ws.HeartbeatPeriod != 30 {
+			t.Fatalf("unexpected ws settings: %+v", ws)
+		}
+		if _, hasHost := ws.Headers["Host"]; hasHost || ws.Headers["X-Custom"] != "1" {
+			t.Fatalf("expected Host stripped and X-Custom kept: %+v", ws.Headers)
+		}
+		var wsSet map[string]interface{}
+		_ = json.Unmarshal(byTag["ws-in"].Settings, &wsSet)
+		for k := range wsSet {
+			if strings.EqualFold(k, "users") || strings.EqualFold(k, "flow") {
+				t.Fatalf("ws-in leaked stale key %q: %+v", k, wsSet)
+			}
+		}
+
+		// HTTPUpgrade migrated host and dropped empty headers map
+		hu := byTag["hu-in"].StreamSettings.HTTPUpgradeSettings
+		if hu.Host != "hu.example.test" || !hu.AcceptProxyProtocol || len(hu.Headers) != 0 {
+			t.Fatalf("unexpected httpupgrade settings: %+v", hu)
+		}
+
+		// XHTTP preserved top-level fields + valid extra; migrated host
+		var xhMap map[string]interface{}
+		if err := json.Unmarshal(byTag["xh-valid-extra"].StreamSettings.XHTTPSettings, &xhMap); err != nil {
+			t.Fatalf("unmarshal xhttpSettings: %v", err)
+		}
+		if xhMap["host"] != "xh.example.test" || xhMap["xPaddingBytes"] != "100-1000" || xhMap["scMaxEachPostBytes"] != "500000" {
+			t.Fatalf("xhttpSettings lost fields or host: %+v", xhMap)
+		}
+		if _, hasHeaders := xhMap["headers"]; hasHeaders {
+			t.Fatalf("expected empty xhttp headers dropped: %+v", xhMap)
+		}
+		if _, hasXMux := xhMap["xmux"]; !hasXMux {
+			t.Fatalf("expected xmux preserved: %+v", xhMap)
+		}
+		if extraObj, _ := xhMap["extra"].(map[string]interface{}); extraObj["scStreamUpServerSecs"] != "20-80" {
+			t.Fatalf("expected extra preserved: %+v", xhMap)
+		}
+
+		for _, tag := range []string{"xh-empty-extra", "xh-null-extra", "xh-empty-str-extra"} {
+			var xm map[string]interface{}
+			_ = json.Unmarshal(byTag[tag].StreamSettings.XHTTPSettings, &xm)
+			for k := range xm {
+				if strings.EqualFold(k, "extra") {
+					t.Fatalf("%s must omit %s: %+v", tag, k, xm)
+				}
+			}
+		}
+
+		jsonBytes, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal cfg: %v", err)
+		}
+		validateWithXrayCore(t, jsonBytes)
+	})
+
+	t.Run("non-object xhttpSettings.extra fails fast", func(t *testing.T) {
+		for _, bad := range []string{`[1,2]`, `123`, `"abc"`, `true`} {
+			_, err := compiler.Compile([]domain.Inbound{{
+				Tag:            "xh-bad",
+				Port:           11010,
+				Protocol:       "vless",
+				StreamSettings: fmt.Sprintf(`{"network":"xhttp","xhttpSettings":{"path":"/x","extra":%s}}`, bad),
+				Enabled:        true,
+			}}, nil, nil, nil, nil)
+			if !errors.Is(err, domain.ErrInvalidInput) {
+				t.Fatalf("extra=%s: expected ErrInvalidInput, got %v", bad, err)
+			}
+		}
+	})
+
+	t.Run("strips 5 deprecated inbound fields safely", func(t *testing.T) {
+		inbounds := []domain.Inbound{
+			{Tag: "http-in", Port: 11020, Protocol: "http", SettingsJSON: `{"timeout":300,"Timeout":60}`, Enabled: true},
+			{Tag: "doko-in", Port: 11021, Protocol: "dokodemo-door", SettingsJSON: `{"rewriteAddress":"127.0.0.1","rewritePort":80,"timeout":300}`, Enabled: true},
+			{Tag: "ss-in", Port: 11022, Protocol: "ss", SettingsJSON: `{"method":"aes-128-gcm","ivCheck":true}`, Enabled: true},
+			{Tag: "vmess-keep-level", Port: 11023, Protocol: "vmess", SettingsJSON: `{"disableInsecureEncryption":true,"default":{"alterId":64,"level":1}}`, Enabled: true},
+			{Tag: "vmess-empty-def", Port: 11024, Protocol: "vmess", SettingsJSON: `{"default":{"AlterId":32}}`, Enabled: true},
+			{Tag: "vmess-nonmap-def", Port: 11025, Protocol: "vmess", SettingsJSON: `{"default":"unexpected"}`, Enabled: true},
+		}
+		cfg, err := compiler.Compile(inbounds, nil, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("Compile failed: %v", err)
+		}
+		byTag := make(map[string]map[string]interface{}, len(cfg.Inbounds))
+		for _, inb := range cfg.Inbounds {
+			var sm map[string]interface{}
+			_ = json.Unmarshal(inb.Settings, &sm)
+			byTag[inb.Tag] = sm
+		}
+		if _, exists := byTag["http-in"]["timeout"]; exists {
+			t.Fatalf("http-in kept timeout: %+v", byTag["http-in"])
+		}
+		if _, exists := byTag["doko-in"]["timeout"]; exists {
+			t.Fatalf("doko-in kept timeout: %+v", byTag["doko-in"])
+		}
+		if _, exists := byTag["ss-in"]["ivCheck"]; exists {
+			t.Fatalf("ss-in kept ivCheck: %+v", byTag["ss-in"])
+		}
+		vmKeep := byTag["vmess-keep-level"]
+		if _, exists := vmKeep["disableInsecureEncryption"]; exists {
+			t.Fatalf("vmess kept disableInsecureEncryption: %+v", vmKeep)
+		}
+		defMap, _ := vmKeep["default"].(map[string]interface{})
+		if defMap == nil || int(defMap["level"].(float64)) != 1 {
+			t.Fatalf("expected default.level=1 preserved, got %+v", vmKeep)
+		}
+		if _, exists := defMap["alterId"]; exists {
+			t.Fatalf("expected default.alterId stripped, got %+v", defMap)
+		}
+		if _, exists := byTag["vmess-empty-def"]["default"]; exists {
+			t.Fatalf("expected empty default map removed, got %+v", byTag["vmess-empty-def"])
+		}
+		if byTag["vmess-nonmap-def"]["default"] != "unexpected" {
+			t.Fatalf("expected non-map default left intact without panic, got %+v", byTag["vmess-nonmap-def"])
 		}
 	})
 }

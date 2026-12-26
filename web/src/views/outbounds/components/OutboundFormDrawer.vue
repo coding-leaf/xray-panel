@@ -18,9 +18,9 @@
       <!-- 基本标识、协议、传输层与安全配置 -->
       <OutboundProtocolFields v-model="form" :is-editing="isEditing" />
 
-      <!-- 连接多路复用 (Mux & XUDP) -->
+      <!-- 连接多路复用 (Multiplex & XUDP) -->
       <OutboundMuxSection
-        v-if="isProxyProtocol"
+        v-if="isMuxSupported"
         v-model="form"
         :is-vision-flow="isVisionFlow"
         @toggle-mux="handleMuxToggle"
@@ -47,6 +47,11 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { toast } from '../../../utils/toast'
+import {
+  isDeprecatedShadowsocksMethod,
+  isDeprecatedVmessSecurity,
+  isUnencryptedPublicProxyOutbound,
+} from '../../../utils/outboundEndpoint'
 import Drawer from '../../../components/ui/Drawer.vue'
 import Button from '../../../components/ui/Button.vue'
 import OutboundRelayImportCard from './OutboundRelayImportCard.vue'
@@ -54,7 +59,13 @@ import OutboundProtocolFields from './OutboundProtocolFields.vue'
 import OutboundMuxSection from './OutboundMuxSection.vue'
 import OutboundAdvancedSection from './OutboundAdvancedSection.vue'
 import type { OutboundItem, OutboundFormState, OutboundPayload } from '../types'
-import { createDefaultOutboundForm, populateOutboundForm, sanitizeOutboundPayload } from '../types'
+import {
+  createDefaultOutboundForm,
+  isMultiplexProtocol,
+  isVisionFlowOutbound,
+  populateOutboundForm,
+  sanitizeOutboundPayload,
+} from '../types'
 
 const props = defineProps<{
   modelValue: boolean
@@ -85,18 +96,9 @@ const drawerDescription = computed(() =>
     : '配置将同步回写磁盘 config.json 并平滑重启核心应用'
 )
 
-const isProxyProtocol = computed(() =>
-  ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks', 'http'].includes(form.value.protocol)
-)
+const isMuxSupported = computed(() => isMultiplexProtocol(form.value.protocol))
 
-const isVisionFlow = computed(
-  () =>
-    form.value.protocol === 'vless' &&
-    form.value.streamNetwork === 'tcp' &&
-    ['reality', 'tls'].includes(form.value.streamSecurity) &&
-    (form.value.vlessFlow === 'xtls-rprx-vision' ||
-      form.value.vlessFlow === 'xtls-rprx-vision-udp443')
-)
+const isVisionFlow = computed(() => isVisionFlowOutbound(form.value))
 
 const availableDialerTags = computed(() => {
   if (!props.outbounds) return []
@@ -105,36 +107,39 @@ const availableDialerTags = computed(() => {
     .map((o) => o.tag)
 })
 
+const ensureNonZeroMultiplexPool = () => {
+  if (form.value.muxMaxInnerConns <= 0 && form.value.muxXudpMaxInnerConns <= 0) {
+    form.value.muxMaxInnerConns = 8
+  }
+}
+
 const handleMuxToggle = (val: boolean) => {
-  if (val && isVisionFlow.value) {
-    form.value.vlessFlow = 'none'
-    form.value.muxEnabled = true
-    toast.info('已将 VLESS 流控切换为 none 并启用 Mux')
-    return
+  if (val) {
+    ensureNonZeroMultiplexPool()
+    if (isVisionFlow.value) {
+      form.value.vlessFlow = 'none'
+      form.value.muxEnabled = true
+      toast.info('已将 VLESS 流控切换为 none 并启用 Multiplex')
+      return
+    }
   }
   form.value.muxEnabled = val
 }
 
 const clearVisionForMux = () => {
+  ensureNonZeroMultiplexPool()
   form.value.vlessFlow = 'none'
   form.value.muxEnabled = true
-  toast.info('已切换为无流控并启用 Mux')
+  toast.info('已切换为无流控并启用 Multiplex')
 }
 
-// 当用户选择 XTLS Vision 流控时，自动互斥关闭 Mux
-watch(
-  () => form.value.vlessFlow,
-  (newFlow) => {
-    if (
-      form.value.protocol === 'vless' &&
-      (newFlow === 'xtls-rprx-vision' || newFlow === 'xtls-rprx-vision-udp443') &&
-      form.value.muxEnabled
-    ) {
-      form.value.muxEnabled = false
-      toast.info('已自动关闭 Mux（与 XTLS Vision 流控互斥）')
-    }
+// 覆盖协议/传输/安全/流控任意切换进入 Vision 时自动关闭 Multiplex
+watch(isVisionFlow, (active) => {
+  if (active && form.value.muxEnabled) {
+    form.value.muxEnabled = false
+    toast.info('已自动关闭 Multiplex（与 XTLS Vision 流控互斥）')
   }
-)
+})
 
 watch(
   () => [props.modelValue, props.editingOutbound] as const,
@@ -147,6 +152,63 @@ watch(
 )
 
 const handleSubmit = () => {
+  if (form.value.protocol === 'shadowsocks' && isDeprecatedShadowsocksMethod(form.value.ssMethod)) {
+    toast.error('Xray 26+ 已移除 Shadowsocks none / plain 加密，请更换为 AEAD 或 SS2022 算法')
+    return
+  }
+  if (form.value.protocol === 'vmess' && isDeprecatedVmessSecurity(form.value.vmessSecurity)) {
+    toast.error(
+      'Xray 26+ 已移除 VMess none / zero 加密，请更换为 auto、aes-128-gcm 或 chacha20-poly1305'
+    )
+    return
+  }
+  if (
+    isUnencryptedPublicProxyOutbound(
+      form.value.protocol,
+      form.value.proxyHost,
+      form.value.streamSecurity,
+      form.value.vlessEncryption
+    )
+  ) {
+    toast.error(
+      form.value.protocol === 'vless'
+        ? 'Xray 26+ 禁止公网明文 VLESS 出站，请启用 TLS / REALITY（或在原生 JSON 中配置 VLESS encryption）'
+        : 'Xray 26+ 禁止公网明文 Trojan 出站，请启用 TLS / REALITY'
+    )
+    return
+  }
+  if (isMuxSupported.value && form.value.muxEnabled && !isVisionFlow.value) {
+    const inner = form.value.muxMaxInnerConns
+    const xudp = form.value.muxXudpMaxInnerConns
+    const reuse = form.value.muxMaxReuseTimes
+    const xudpReuse = form.value.muxXudpMaxReuseTimes
+    if (
+      !Number.isInteger(inner) ||
+      inner < 0 ||
+      inner > 32767 ||
+      !Number.isInteger(xudp) ||
+      xudp < 0 ||
+      xudp > 32767
+    ) {
+      toast.error('Multiplex 子连接数必须为 0~32767 之间的整数')
+      return
+    }
+    if (
+      !Number.isInteger(reuse) ||
+      reuse < 0 ||
+      reuse > 2147483647 ||
+      !Number.isInteger(xudpReuse) ||
+      xudpReuse < 0 ||
+      xudpReuse > 2147483647
+    ) {
+      toast.error('Multiplex 最大复用次数必须为 0~2147483647 之间的整数')
+      return
+    }
+    if (inner === 0 && xudp === 0) {
+      toast.error('主池与独立 XUDP 池不能同时为 0')
+      return
+    }
+  }
   if (
     ['vless', 'trojan'].includes(form.value.protocol) &&
     form.value.streamSecurity === 'reality'

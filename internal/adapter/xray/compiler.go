@@ -112,7 +112,7 @@ func appendAPIInbound(cfg *XrayConfigFile, apiPort int) {
 		apiPort = 8080
 	}
 	apiInboundSettings, _ := json.Marshal(map[string]interface{}{
-		"address": "127.0.0.1",
+		"rewriteAddress": "127.0.0.1",
 	})
 	cfg.Inbounds = append(cfg.Inbounds, XrayInbound{
 		Tag:      "api",
@@ -306,6 +306,9 @@ func (c *XrayCompiler) BuildRemoteNodeUsers(inbounds []domain.Inbound, users []d
 		method := ""
 		switch proto {
 		case "shadowsocks", "shadowsocks-2022", "ss", "ss-2022", "ss2022":
+			if err := xrayrpc.ValidateShadowsocksSettingsMethod(inb.SettingsJSON); err != nil {
+				return nil, fmt.Errorf("inbound %s: %w", inb.Tag, err)
+			}
 			method = accessor.ResolveShadowsocksMethod()
 		}
 		for _, u := range xrayrpc.FilterActiveUsersForInbound(&inb, sortedUsers) {

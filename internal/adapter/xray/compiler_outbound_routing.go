@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"panel/internal/domain"
+	"panel/internal/xrayrpc"
 )
 
 func compileDNSConfig(dns *domain.DNSConfig) *XrayDNSConfig {
@@ -165,6 +166,9 @@ func (c *XrayCompiler) compileOutbound(ob *domain.Outbound) (*XrayOutbound, erro
 			return nil, fmt.Errorf("%w: outbound %s has invalid streamSettings json: %w", domain.ErrInvalidInput, ob.Tag, err)
 		}
 	}
+	if err := normalizeStreamSettings(streamSettings); err != nil {
+		return nil, fmt.Errorf("outbound %s: %w", ob.Tag, err)
+	}
 
 	// 客户端 Outbound REALITY 字段规范化清洗 (杜绝 Xray 内核 non-empty serverNames 报错)
 	if streamSettings != nil && streamSettings.RealitySettings != nil {
@@ -187,17 +191,40 @@ func (c *XrayCompiler) compileOutbound(ob *domain.Outbound) (*XrayOutbound, erro
 		settingsStr = "{}"
 	}
 
+	// Normalize legacy nested vnext/servers settings into Xray v26.12+ flat format before flow/mux checks.
+	settingsStr = normalizeProxyOutboundSettings(ob.Tag, ob.Protocol, settingsStr)
+	protoLower := strings.ToLower(strings.TrimSpace(ob.Protocol))
+	switch protoLower {
+	case "shadowsocks", "shadowsocks-2022", "ss", "ss-2022", "ss2022":
+		if err := xrayrpc.ValidateShadowsocksSettingsMethod(settingsStr); err != nil {
+			return nil, fmt.Errorf("outbound %s: %w", ob.Tag, err)
+		}
+	}
+
 	// 针对 VLESS 出站清洗顶层 settings.flow（Xray 客户端 VLessOutboundConfig 仅支持 "" 或有效 flow，杜绝 "none"）
-	if strings.EqualFold(ob.Protocol, "vless") && settingsStr != "{}" {
+	if protoLower == "vless" && settingsStr != "{}" {
 		var sm map[string]interface{}
 		if err := json.Unmarshal([]byte(settingsStr), &sm); err == nil {
-			if f, ok := sm["flow"].(string); ok && !strings.EqualFold(f, "xtls-rprx-vision") && !strings.EqualFold(f, "xtls-rprx-vision-udp443") {
-				delete(sm, "flow")
+			changed := false
+			for k, rawVal := range sm {
+				if !strings.EqualFold(k, "flow") {
+					continue
+				}
+				if f, ok := rawVal.(string); ok && !strings.EqualFold(f, "xtls-rprx-vision") && !strings.EqualFold(f, "xtls-rprx-vision-udp443") {
+					delete(sm, k)
+					changed = true
+				}
+			}
+			if changed {
 				if b, err := json.Marshal(sm); err == nil {
 					settingsStr = string(b)
 				}
 			}
 		}
+	}
+
+	if protoLower == "vless" || protoLower == "trojan" {
+		warnIfPublicUnencryptedProxyOutbound(ob.Tag, protoLower, settingsStr, streamSettings)
 	}
 
 	targetStrategy := strings.TrimSpace(ob.TargetStrategy)
@@ -206,32 +233,9 @@ func (c *XrayCompiler) compileOutbound(ob *domain.Outbound) (*XrayOutbound, erro
 		targetStrategy = ""
 	}
 
-	var muxRaw json.RawMessage
-	muxStr := strings.TrimSpace(ob.Mux)
-	if muxStr != "" && muxStr != "null" && muxStr != "{}" {
-		if !json.Valid([]byte(muxStr)) {
-			return nil, fmt.Errorf("%w: outbound %s has invalid mux json: %s", domain.ErrInvalidInput, ob.Tag, muxStr)
-		}
-
-		var mc struct {
-			Enabled bool `json:"enabled"`
-		}
-		if err := json.Unmarshal([]byte(muxStr), &mc); err != nil {
-			return nil, fmt.Errorf("%w: outbound %s has invalid mux json: %w", domain.ErrInvalidInput, ob.Tag, err)
-		}
-
-		hasVision := false
-		if strings.EqualFold(ob.Protocol, "vless") && strings.Contains(strings.ToLower(settingsStr), "xtls-rprx-vision") {
-			hasVision = true
-		}
-
-		if (hasVision && mc.Enabled) || !mc.Enabled {
-			// 1. VLESS xtls-rprx-vision 与 Mux 互斥：自动抑制 Mux，防止内核冲突
-			// 2. 显式禁用 (enabled=false) 时抑制 Mux，保持输出配置极简且杜绝潜在冲突
-			muxRaw = nil
-		} else {
-			muxRaw = json.RawMessage(muxStr)
-		}
+	settingsStr, err := normalizeOutboundMultiplex(ob.Tag, ob.Protocol, settingsStr, ob.Mux)
+	if err != nil {
+		return nil, err
 	}
 
 	return &XrayOutbound{
@@ -241,8 +245,38 @@ func (c *XrayCompiler) compileOutbound(ob *domain.Outbound) (*XrayOutbound, erro
 		TargetStrategy: targetStrategy,
 		Settings:       json.RawMessage(settingsStr),
 		StreamSettings: streamSettings,
-		Mux:            muxRaw,
+		Mux:            nil,
 	}, nil
+}
+
+// warnIfPublicUnencryptedProxyOutbound emits a redacted warning when a VLESS/Trojan outbound
+// targets a non-private host without TLS/REALITY (or custom non-"none" VLESS encryption).
+func warnIfPublicUnencryptedProxyOutbound(tag, proto, settingsStr string, streamSettings *XrayStreamSettings) {
+	sec := ""
+	if streamSettings != nil {
+		sec = strings.ToLower(strings.TrimSpace(streamSettings.Security))
+	}
+	if sec == "tls" || sec == "reality" {
+		return
+	}
+	var sm map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(settingsStr), &sm); err != nil || sm == nil {
+		return
+	}
+	if proto == "vless" {
+		if enc := strings.ToLower(strings.TrimSpace(decodeRawString(lookupValueOrNil(sm, "encryption")))); enc != "" && enc != "none" {
+			return
+		}
+	}
+	addr := decodeRawString(lookupValueOrNil(sm, "address"))
+	if isPrivateOrLocalOutboundHost(addr) {
+		return
+	}
+	slog.Warn("Public unencrypted proxy outbound is rejected by Xray-core v26.7.11+; enable TLS/REALITY or VLESS encryption",
+		slog.String("outbound_tag", strings.TrimSpace(tag)),
+		slog.String("protocol", proto),
+		slog.String("reason", "public_unencrypted_outbound"),
+	)
 }
 
 // normalizeFreedomDomainStrategy migrates deprecated freedom settings.domainStrategy and

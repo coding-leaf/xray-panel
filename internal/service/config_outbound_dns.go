@@ -99,6 +99,15 @@ func (s *ConfigService) readRawConfigJSONCLocked(dst any) ([]byte, error) {
 }
 
 func (s *ConfigService) readParsedSectionsLocked(ctx context.Context, inbounds []domain.Inbound, hasInbounds bool) (*parsedRawSections, error) {
+	return s.readParsedSectionsWithHookLocked(ctx, inbounds, hasInbounds, nil)
+}
+
+func (s *ConfigService) readParsedSectionsWithHookLocked(
+	ctx context.Context,
+	inbounds []domain.Inbound,
+	hasInbounds bool,
+	preNormalizeRouting func(*domain.RoutingConfig),
+) (*parsedRawSections, error) {
 	var root struct {
 		Outbounds []rawOutboundItem    `json:"outbounds"`
 		Routing   domain.RoutingConfig `json:"routing"`
@@ -109,6 +118,9 @@ func (s *ConfigService) readParsedSectionsLocked(ctx context.Context, inbounds [
 		return nil, err
 	}
 
+	if preNormalizeRouting != nil {
+		preNormalizeRouting(&root.Routing)
+	}
 	routing, err := s.normalizeRoutingConfig(ctx, root.Routing, inbounds, hasInbounds)
 	if err != nil {
 		return nil, err
@@ -149,6 +161,76 @@ func (s *ConfigService) listOutboundsLocked(_ context.Context) ([]domain.Outboun
 	return parseOutboundsList(root.Outbounds), nil
 }
 
+func isMultiplexProtocol(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "vless", "vmess":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasExplicitMultiplexKey(settingsJSON string) bool {
+	trimmed := strings.TrimSpace(settingsJSON)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return false
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return false
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return false
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return false
+		}
+		if strings.EqualFold(key, "multiplex") {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeMuxForProtocol clears valid legacy Mux on unsupported protocols while passing
+// syntactically/structurally invalid payloads through untouched so the compiler rejects them.
+func normalizeMuxForProtocol(protocol, muxVal string) string {
+	trimmed := strings.TrimSpace(muxVal)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return ""
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return trimmed
+	}
+	var mc struct {
+		Enabled         bool    `json:"enabled"`
+		Concurrency     *int16  `json:"concurrency"`
+		XudpConcurrency *int16  `json:"xudpConcurrency"`
+		XudpProxyUDP443 *string `json:"xudpProxyUDP443"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &mc); err != nil {
+		return trimmed
+	}
+	if !isMultiplexProtocol(protocol) {
+		return ""
+	}
+	if !mc.Enabled {
+		return ""
+	}
+	return trimmed
+}
+
 func upsertOutboundItem(existingList []domain.Outbound, outbound domain.Outbound) []domain.Outbound {
 	found := false
 	updatedList := make([]domain.Outbound, 0, len(existingList)+1)
@@ -157,10 +239,14 @@ func upsertOutboundItem(existingList []domain.Outbound, outbound domain.Outbound
 			found = true
 			targetOb := outbound
 			if strings.TrimSpace(targetOb.Mux) == "" {
-				// 旧版/未传 mux 字段时保留已有配置
-				targetOb.Mux = ob.Mux
+				// Prevent ghost resurrection when switching protocol or sending explicit settings.multiplex.
+				if isMultiplexProtocol(targetOb.Protocol) && !hasExplicitMultiplexKey(targetOb.SettingsJSON) {
+					targetOb.Mux = ob.Mux
+				} else {
+					targetOb.Mux = ""
+				}
 			} else {
-				targetOb.Mux = cleanMux(targetOb.Mux)
+				targetOb.Mux = normalizeMuxForProtocol(targetOb.Protocol, targetOb.Mux)
 			}
 			updatedList = append(updatedList, targetOb)
 		} else {
@@ -168,7 +254,7 @@ func upsertOutboundItem(existingList []domain.Outbound, outbound domain.Outbound
 		}
 	}
 	if !found {
-		outbound.Mux = cleanMux(outbound.Mux)
+		outbound.Mux = normalizeMuxForProtocol(outbound.Protocol, outbound.Mux)
 		updatedList = append(updatedList, outbound)
 	}
 	return updatedList

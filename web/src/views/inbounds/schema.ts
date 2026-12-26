@@ -4,18 +4,69 @@ import { nextUid } from '../../utils/uid'
 import {
   applyTransportSettings,
   createJsonCorruptWarner,
+  extractInboundAccounts,
+  extractInboundClients,
   extractRawSockopt,
+  extractRealityTarget,
+  extractTransportHost,
+  extractXhttpExtra,
   mergeRawSockopt,
   parseAlpnString,
   parseInboundStream,
   parseJsonObject,
+  resolveShadowsocksMethod,
   splitDelimitedList,
 } from '../../utils/xrayStream'
 import type { InboundFormData, InboundItem, InboundPayload, SubRouteItem } from './types'
 
 const NON_STREAM_PROTOCOLS = ['socks', 'http', 'dokodemo-door', 'shadowsocks']
 const NO_STREAM_JSON_PROTOCOLS = ['socks', 'http', 'dokodemo-door']
+const DYNAMIC_USER_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks']
 const DEFAULT_SNIFF_DEST = ['http', 'tls', 'quic']
+const DEFAULT_INBOUND_XHTTP_EXTRA: Record<string, any> = {
+  xPaddingBytes: '100-1000',
+  scMaxEachPostBytes: '500000-1000000',
+  scStreamUpServerSecs: '20-80',
+}
+
+function pickStringCI(obj: Record<string, any>, keys: readonly string[]): string {
+  for (const target of keys) {
+    const lower = target.toLowerCase()
+    if (Object.prototype.hasOwnProperty.call(obj, target)) {
+      const val = obj[target]
+      if (typeof val === 'string' && val.trim() !== '') return val.trim()
+    }
+    for (const k of Object.keys(obj)) {
+      if (k.toLowerCase() === lower) {
+        const val = obj[k]
+        if (typeof val === 'string' && val.trim() !== '') return val.trim()
+      }
+    }
+  }
+  return ''
+}
+
+function pickPositiveIntCI(obj: Record<string, any>, keys: readonly string[]): number {
+  for (const target of keys) {
+    const lower = target.toLowerCase()
+    const check = (val: unknown): number => {
+      if (typeof val === 'boolean' || val === null || val === undefined || val === '') return 0
+      const n = Number(val)
+      return Number.isInteger(n) && n > 0 ? n : 0
+    }
+    if (Object.prototype.hasOwnProperty.call(obj, target)) {
+      const hit = check(obj[target])
+      if (hit > 0) return hit
+    }
+    for (const k of Object.keys(obj)) {
+      if (k.toLowerCase() === lower) {
+        const hit = check(obj[k])
+        if (hit > 0) return hit
+      }
+    }
+  }
+  return 0
+}
 
 export function getDefaultInboundFormData(
   usersList: any[] = [],
@@ -41,8 +92,12 @@ export function getDefaultInboundFormData(
     security: 'reality',
     selectedUserEmails: defaultSubExposed ? usersList.map((u) => u.email) : [],
     xhttpPath: '/' + generateSubToken().slice(0, 10),
+    xhttpHost: '',
     xhttpMode: 'auto',
+    xhttpExtra: undefined,
+    preserveExistingXhttpExtra: false,
     wsPath: '/ws',
+    wsHost: '',
     grpcService: 'xray-grpc',
     httpupgradePath: '/httpupgrade',
     httpupgradeHost: '',
@@ -87,16 +142,11 @@ export function getDefaultInboundFormData(
     acceptProxyProtocol: false,
     rawSockopt: undefined,
     clientFingerprint: '',
-    vmessAlterId: 0,
-    vmessDisableInsecure: false,
     trojanPassword: '',
     ssNetwork: 'tcp,udp',
-    ssIvCheck: false,
     socksIp: '127.0.0.1',
     httpAllowTransparent: false,
-    httpTimeout: 300,
     dokoFollowRedirect: false,
-    dokoTimeout: 300,
   }
 }
 
@@ -145,13 +195,15 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
   }
 
   const assignedEmails: string[] = []
-  for (const c of settings.clients || []) {
-    if (c.email) assignedEmails.push(c.email)
-  }
-  for (const u of usersList) {
-    const tags = splitDelimitedList(u.inboundTags || u.inboundTag)
-    if (tags.includes(inb.tag) && !assignedEmails.includes(u.email)) {
-      assignedEmails.push(u.email)
+  if (DYNAMIC_USER_PROTOCOLS.includes(inb.protocol)) {
+    for (const c of extractInboundClients(settings)) {
+      if (c?.email) assignedEmails.push(c.email)
+    }
+    for (const u of usersList) {
+      const tags = splitDelimitedList(u.inboundTags || u.inboundTag)
+      if (tags.includes(inb.tag) && !assignedEmails.includes(u.email)) {
+        assignedEmails.push(u.email)
+      }
     }
   }
   form.selectedUserEmails = assignedEmails
@@ -166,50 +218,49 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
   }
 
   if (inb.protocol === 'socks') {
+    const acc = extractInboundAccounts(settings)[0]
     form.socksAuth = settings.auth || 'noauth'
     form.socksUdp = settings.udp !== false
     form.socksIp = settings.ip || '127.0.0.1'
-    form.socksUsername = settings.accounts?.[0]?.user || ''
-    form.socksPassword = settings.accounts?.[0]?.pass || ''
+    form.socksUsername = acc?.user || ''
+    form.socksPassword = acc?.pass || ''
   } else if (inb.protocol === 'http') {
+    const acc = extractInboundAccounts(settings)[0]
     form.httpAllowTransparent = settings.allowTransparent === true
-    form.httpTimeout = settings.timeout !== undefined ? Number(settings.timeout) : 300
-    form.httpUsername = settings.accounts?.[0]?.user || ''
-    form.httpPassword = settings.accounts?.[0]?.pass || ''
+    form.httpUsername = acc?.user || ''
+    form.httpPassword = acc?.pass || ''
   } else if (inb.protocol === 'shadowsocks') {
-    form.ssMethod = settings.method || '2022-blake3-aes-128-gcm'
+    form.ssMethod = resolveShadowsocksMethod(settings)
     form.ssPassword = settings.password || ''
     form.ssNetwork = settings.network || 'tcp,udp'
-    form.ssIvCheck = settings.ivCheck === true
-  } else if (inb.protocol === 'vmess') {
-    form.vmessAlterId =
-      settings.default?.alterId !== undefined ? Number(settings.default.alterId) : 0
-    form.vmessDisableInsecure = settings.disableInsecureEncryption === true
   } else if (inb.protocol === 'trojan') {
     form.trojanPassword = settings.password || ''
+  } else if (inb.protocol === 'dokodemo-door') {
+    form.dokoAddress = pickStringCI(settings, ['address', 'rewriteAddress']) || '127.0.0.1'
+    form.dokoPort = pickPositiveIntCI(settings, ['port', 'rewritePort']) || 53
+    form.dokoNetwork = pickStringCI(settings, ['network', 'allowedNetwork']) || 'tcp,udp'
+    form.dokoFollowRedirect = settings.followRedirect === true
   }
-
-  form.dokoAddress = settings.address || '127.0.0.1'
-  form.dokoPort = settings.port || 53
-  form.dokoNetwork = settings.network || 'tcp,udp'
-  form.dokoFollowRedirect = settings.followRedirect === true
-  form.dokoTimeout = settings.timeout !== undefined ? Number(settings.timeout) : 300
 
   form.network = stream.network || 'tcp'
   form.security = stream.security || 'none'
+  form.preserveExistingXhttpExtra = stream.network === 'xhttp' || Boolean(stream.xhttpSettings)
   if (stream.xhttpSettings) {
     form.xhttpPath = stream.xhttpSettings.path || ''
+    form.xhttpHost = extractTransportHost(stream.xhttpSettings)
     form.xhttpMode = stream.xhttpSettings.mode || 'auto'
+    form.xhttpExtra = extractXhttpExtra(stream.xhttpSettings)
   }
   if (stream.wsSettings) {
     form.wsPath = stream.wsSettings.path || ''
+    form.wsHost = extractTransportHost(stream.wsSettings)
   }
   if (stream.grpcSettings) {
     form.grpcService = stream.grpcSettings.serviceName || ''
   }
   if (stream.httpupgradeSettings) {
     form.httpupgradePath = stream.httpupgradeSettings.path || '/httpupgrade'
-    form.httpupgradeHost = stream.httpupgradeSettings.host || ''
+    form.httpupgradeHost = extractTransportHost(stream.httpupgradeSettings)
   }
   if (stream.kcpSettings) {
     form.kcpHeaderType = stream.kcpSettings.header?.type || 'none'
@@ -221,7 +272,7 @@ export function populateInboundForm(inb: InboundItem, usersList: any[] = []): In
     form.kcpCongestion = stream.kcpSettings.congestion === true
   }
   if (stream.realitySettings) {
-    form.realityTarget = stream.realitySettings.dest || stream.realitySettings.target || ''
+    form.realityTarget = extractRealityTarget(stream.realitySettings)
     form.realityServerNames = (stream.realitySettings.serverNames || []).join(', ')
     form.realityPrivateKey = stream.realitySettings.privateKey || ''
     form.realityShortIds = (stream.realitySettings.shortIds || []).join(', ')
@@ -327,8 +378,6 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     clean.selectedUserEmails = Array.isArray(raw.selectedUserEmails)
       ? [...raw.selectedUserEmails]
       : []
-    clean.vmessAlterId = Number(raw.vmessAlterId) || 0
-    clean.vmessDisableInsecure = Boolean(raw.vmessDisableInsecure)
     if (clean.security === 'reality') clean.security = 'tls'
   } else if (clean.protocol === 'trojan') {
     clean.selectedUserEmails = Array.isArray(raw.selectedUserEmails)
@@ -340,7 +389,6 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     clean.ssMethod = raw.ssMethod || '2022-blake3-aes-128-gcm'
     clean.ssPassword = raw.ssPassword || ''
     clean.ssNetwork = raw.ssNetwork || 'tcp,udp'
-    clean.ssIvCheck = Boolean(raw.ssIvCheck)
     clean.selectedUserEmails = Array.isArray(raw.selectedUserEmails)
       ? [...raw.selectedUserEmails]
       : []
@@ -357,7 +405,6 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     clean.httpUsername = raw.httpUsername || ''
     clean.httpPassword = raw.httpPassword || ''
     clean.httpAllowTransparent = Boolean(raw.httpAllowTransparent)
-    clean.httpTimeout = Number(raw.httpTimeout) || 300
     clean.network = 'tcp'
     clean.security = 'none'
   } else if (clean.protocol === 'dokodemo-door') {
@@ -365,7 +412,6 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     clean.dokoPort = raw.dokoPort || 53
     clean.dokoNetwork = raw.dokoNetwork || 'tcp,udp'
     clean.dokoFollowRedirect = Boolean(raw.dokoFollowRedirect)
-    clean.dokoTimeout = Number(raw.dokoTimeout) || 300
     clean.network = 'tcp'
     clean.security = 'none'
   }
@@ -374,9 +420,13 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
   if (!NON_STREAM_PROTOCOLS.includes(clean.protocol)) {
     if (clean.network === 'xhttp') {
       clean.xhttpPath = raw.xhttpPath || '/split'
+      clean.xhttpHost = (raw.xhttpHost || '').trim()
       clean.xhttpMode = raw.xhttpMode || 'auto'
+      clean.preserveExistingXhttpExtra = Boolean(raw.preserveExistingXhttpExtra)
+      clean.xhttpExtra = extractXhttpExtra({ extra: raw.xhttpExtra })
     } else if (clean.network === 'ws') {
       clean.wsPath = raw.wsPath || '/ws'
+      clean.wsHost = (raw.wsHost || '').trim()
     } else if (clean.network === 'grpc') {
       clean.grpcService = raw.grpcService || 'xray-grpc'
     } else if (clean.network === 'httpupgrade') {
@@ -393,7 +443,7 @@ export function sanitizeInboundPayload(raw: InboundFormData): InboundFormData {
     }
 
     if (clean.security === 'reality') {
-      clean.realityTarget = raw.realityTarget || ''
+      clean.realityTarget = (raw.realityTarget || '').trim()
       clean.realityServerNames = raw.realityServerNames || ''
       clean.realityPrivateKey = raw.realityPrivateKey || ''
       clean.realityPublicKey = raw.realityPublicKey || ''
@@ -447,20 +497,17 @@ export function buildSettingsJSON(clean: InboundFormData, usersList: any[] = [])
     }
   } else if (clean.protocol === 'http') {
     settings.allowTransparent = !!clean.httpAllowTransparent
-    settings.timeout = Number(clean.httpTimeout) || 300
     if (clean.httpUsername || clean.httpPassword) {
       settings.accounts = [{ user: clean.httpUsername || '', pass: clean.httpPassword || '' }]
     }
   } else if (clean.protocol === 'dokodemo-door') {
-    settings.address = clean.dokoAddress || '127.0.0.1'
-    settings.port = clean.dokoPort || 53
-    settings.network = clean.dokoNetwork || 'tcp,udp'
+    settings.rewriteAddress = clean.dokoAddress || '127.0.0.1'
+    settings.rewritePort = clean.dokoPort || 53
+    settings.allowedNetwork = clean.dokoNetwork || 'tcp,udp'
     settings.followRedirect = !!clean.dokoFollowRedirect
-    settings.timeout = Number(clean.dokoTimeout) || 300
   } else if (clean.protocol === 'shadowsocks') {
     settings.method = clean.ssMethod || '2022-blake3-aes-128-gcm'
     settings.network = clean.ssNetwork || 'tcp,udp'
-    settings.ivCheck = !!clean.ssIvCheck
     if (clean.ssPassword) settings.password = clean.ssPassword
     const is2022 = (clean.ssMethod || '').includes('2022-blake3')
     const clients = mapSelectedClients(clean.selectedUserEmails, usersList, (u) => ({
@@ -480,8 +527,6 @@ export function buildSettingsJSON(clean: InboundFormData, usersList: any[] = [])
     const fallbacks = buildFallbackEntries(clean)
     if (fallbacks) settings.fallbacks = fallbacks
   } else if (clean.protocol === 'vmess') {
-    settings.default = { alterId: Number(clean.vmessAlterId) || 0 }
-    settings.disableInsecureEncryption = !!clean.vmessDisableInsecure
     settings.clients = mapSelectedClients(clean.selectedUserEmails, usersList, (u) => ({
       id: u.uuid,
       email: u.email,
@@ -524,16 +569,18 @@ export function buildStreamSettingsJSON(clean: InboundFormData): string {
     security: clean.security,
   }
 
+  const resolvedExtra = clean.preserveExistingXhttpExtra
+    ? clean.xhttpExtra
+    : (clean.xhttpExtra ?? DEFAULT_INBOUND_XHTTP_EXTRA)
+
   applyTransportSettings(stream, {
     network: clean.network,
     xhttpPath: clean.xhttpPath,
+    xhttpHost: clean.xhttpHost,
     xhttpMode: clean.xhttpMode,
-    xhttpExtra: {
-      xPaddingBytes: '100-1000',
-      scMaxEachPostBytes: '500000-1000000',
-      scStreamUpServerSecs: '20-80',
-    },
+    xhttpExtra: resolvedExtra,
     wsPath: clean.wsPath,
+    wsHost: clean.wsHost,
     grpcServiceName: clean.grpcService,
     httpupgradePath: clean.httpupgradePath,
     httpupgradeHost: clean.httpupgradeHost,
@@ -550,7 +597,7 @@ export function buildStreamSettingsJSON(clean: InboundFormData): string {
 
   if (clean.security === 'reality') {
     stream.realitySettings = {
-      dest: clean.realityTarget || '',
+      target: (clean.realityTarget || '').trim(),
       serverNames: splitDelimitedList(clean.realityServerNames),
       privateKey: clean.realityPrivateKey,
       shortIds: (clean.realityShortIds || '').split(',').map((s: string) => s.trim()),

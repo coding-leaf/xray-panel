@@ -1,0 +1,14 @@
+{
+  "slug": "fix-disabled-user-reenable",
+  "dirName": "2026-12-27-fix-disabled-user-reenable",
+  "title": "fix-disabled-user-reenable",
+  "owner": "coding-leaf",
+  "status": "archived",
+  "createdAt": "2026-12-26T19:53:21.539Z",
+  "instanceId": "tsk_b2759d53dc9c950f",
+  "baseCommit": "90d8e7502837fb41e9b7db2dc5ab4f424a2fe8ec",
+  "approvedGovernancePaths": [],
+  "largeSliceApproved": false,
+  "startedAt": "2026-12-26T20:05:42.255Z",
+  "archivedAt": "2026-12-26T20:15:37.601Z"
+}

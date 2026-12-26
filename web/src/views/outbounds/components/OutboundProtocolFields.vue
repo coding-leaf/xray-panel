@@ -159,6 +159,9 @@
 
   <!-- Proxy outbounds (VLESS / VMess / Trojan / Shadowsocks / Socks / HTTP) -->
   <SectionCard v-else title="上游代理服务器连接信息">
+    <p v-if="modelValue.legacyMultiEntryWarning" class="text-[11px] text-amber-400">
+      原配置含多个旧版嵌套节点，保存后仅保留首个扁平端点
+    </p>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <FormField label="服务器地址 (Host/Address)" required>
         <input
@@ -175,6 +178,8 @@
           :value="modelValue.proxyPort"
           type="number"
           required
+          min="1"
+          max="65535"
           placeholder="443"
           class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
           @input="patch({ proxyPort: Number(($event.target as HTMLInputElement).value) })"
@@ -223,17 +228,19 @@
           <option value="auto">auto (自动匹配)</option>
           <option value="aes-128-gcm">aes-128-gcm</option>
           <option value="chacha20-poly1305">chacha20-poly1305</option>
-          <option value="none">none</option>
+          <option
+            v-if="isDeprecatedVmessSecurity(modelValue.vmessSecurity)"
+            :value="modelValue.vmessSecurity"
+          >
+            {{ modelValue.vmessSecurity }}（已废弃，请更换）
+          </option>
         </Select>
-      </FormField>
-      <FormField label="AlterID (额外ID)">
-        <input
-          :value="modelValue.vmessAlterId"
-          type="number"
-          placeholder="0"
-          class="w-full bg-neutral-950 border border-border rounded-md px-3 py-2 text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring"
-          @input="patch({ vmessAlterId: Number(($event.target as HTMLInputElement).value) })"
-        />
+        <p
+          v-if="isDeprecatedVmessSecurity(modelValue.vmessSecurity)"
+          class="text-[11px] text-amber-400 mt-1"
+        >
+          Xray 26+ 已移除 VMess none / zero 加密，请更换为 auto、aes-128-gcm 或 chacha20-poly1305
+        </p>
       </FormField>
     </div>
 
@@ -260,8 +267,19 @@
           <option value="aes-256-gcm">aes-256-gcm</option>
           <option value="aes-128-gcm">aes-128-gcm</option>
           <option value="chacha20-ietf-poly1305">chacha20-ietf-poly1305</option>
-          <option value="none">none</option>
+          <option
+            v-if="isDeprecatedShadowsocksMethod(modelValue.ssMethod)"
+            :value="modelValue.ssMethod"
+          >
+            {{ modelValue.ssMethod }}（已废弃，请更换）
+          </option>
         </Select>
+        <p
+          v-if="isDeprecatedShadowsocksMethod(modelValue.ssMethod)"
+          class="text-[11px] text-amber-400 mt-1"
+        >
+          Xray 26+ 已移除 Shadowsocks none / plain 加密，请更换为 AEAD 或 SS2022 算法
+        </p>
       </FormField>
     </div>
 
@@ -288,6 +306,12 @@
           @input="patch({ proxyPassword: ($event.target as HTMLInputElement).value })"
         />
       </FormField>
+      <p
+        v-if="modelValue.proxyPassword && !modelValue.proxyUsername?.trim()"
+        class="sm:col-span-2 text-[11px] text-amber-400"
+      >
+        仅填密码时 Xray 会忽略认证，请同时填写用户名
+      </p>
     </div>
 
     <!-- 传输层与安全层联动 -->
@@ -334,6 +358,13 @@
           <option value="none">None</option>
         </Select>
       </FormField>
+      <p v-if="showUnencryptedPublicWarning" class="sm:col-span-2 text-[11px] text-amber-400">
+        {{
+          modelValue.protocol === 'vless'
+            ? 'Xray 26+ 禁止公网明文 VLESS 出站，请启用 TLS / REALITY（或在原生 JSON 中配置 VLESS encryption）'
+            : 'Xray 26+ 禁止公网明文 Trojan 出站，请启用 TLS / REALITY'
+        }}
+      </p>
     </div>
 
     <!-- VLESS 出站流控选项 (XTLS Vision) -->
@@ -427,6 +458,12 @@ import TransportConfigFields from '../../../components/xray/TransportConfigField
 import SecurityTlsRealityFields from '../../../components/xray/SecurityTlsRealityFields.vue'
 import { DOMAIN_STRATEGY_OPTIONS, DUAL_STACK_FALLBACK_STRATEGIES } from '../../../constants/xray'
 import { generateSecurePassword, generateSecureUuid } from '../../../utils/crypto'
+import {
+  isDeprecatedShadowsocksMethod,
+  isDeprecatedVmessSecurity,
+  isUnencryptedPublicProxyOutbound,
+} from '../../../utils/outboundEndpoint'
+import { isMultiplexProtocol } from '../schema'
 import type { OutboundFormState } from '../types'
 
 const props = defineProps<{
@@ -446,6 +483,17 @@ const isStreamCapableProtocol = computed(() =>
   ['vless', 'vmess', 'trojan', 'shadowsocks'].includes(props.modelValue.protocol)
 )
 
+const showUnencryptedPublicWarning = computed(
+  () =>
+    !!props.modelValue.proxyHost?.trim() &&
+    isUnencryptedPublicProxyOutbound(
+      props.modelValue.protocol,
+      props.modelValue.proxyHost,
+      props.modelValue.streamSecurity,
+      props.modelValue.vlessEncryption
+    )
+)
+
 const isDualStackFallback = (val: string) =>
   (DUAL_STACK_FALLBACK_STRATEGIES as readonly string[]).includes(val)
 
@@ -458,9 +506,16 @@ const generateProxyCredential = () => {
 }
 
 const onProtocolChange = (protocol: string) => {
-  const next: Partial<OutboundFormState> = { protocol }
-  if (!['vless', 'vmess', 'trojan', 'shadowsocks', 'socks', 'http'].includes(protocol)) {
+  const next: Partial<OutboundFormState> = {
+    protocol,
+    rawSettings: undefined,
+    rawSettingsProtocol: undefined,
+    legacyMultiEntryWarning: false,
+    vlessEncryption: 'none',
+  }
+  if (!isMultiplexProtocol(protocol)) {
     next.muxEnabled = false
+    next.rawMultiplex = undefined
   }
   if (protocol === 'blackhole') {
     next.dialerProxy = ''

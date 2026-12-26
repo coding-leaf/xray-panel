@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -162,7 +163,7 @@ func (s *ConfigService) syncFromRawJSONLocked(ctx context.Context, rawJSON []byt
 					} else {
 						hasClientWithFlow := false
 						hasAnyClient := false
-						if clientsRaw, ok := settingsMap["clients"].([]interface{}); ok && len(clientsRaw) > 0 {
+						if clientsRaw, ok := extractRawInboundCredList(settingsMap); ok && len(clientsRaw) > 0 {
 							hasAnyClient = true
 							for _, cRaw := range clientsRaw {
 								if cMap, ok := cRaw.(map[string]interface{}); ok {
@@ -231,10 +232,10 @@ func (s *ConfigService) syncFromRawJSONLocked(ctx context.Context, rawJSON []byt
 			}
 		}
 
-		// 收集每个 inbound 下的 clients（用户）
-		if s.userRepo != nil {
+		// 收集每个 inbound 下的动态用户凭据（clients 非 nil 优先于 users，且仅同步支持动态用户的协议）
+		if s.userRepo != nil && domain.SupportsDynamicUser(protocol) {
 			if settingsMap, ok := ib["settings"].(map[string]interface{}); ok {
-				if clientsRaw, ok := settingsMap["clients"].([]interface{}); ok {
+				if clientsRaw, ok := extractRawInboundCredList(settingsMap); ok {
 					for _, cRaw := range clientsRaw {
 						cMap, ok := cRaw.(map[string]interface{})
 						if !ok {
@@ -293,6 +294,41 @@ func (s *ConfigService) syncFromRawJSONLocked(ctx context.Context, rawJSON []byt
 		}
 	}
 	return nil
+}
+
+// lookupMapValueFold returns exact key match when present and non-nil, else first sorted case-insensitive non-nil match.
+func lookupMapValueFold(m map[string]interface{}, key string) (interface{}, bool) {
+	if v, ok := m[key]; ok && v != nil {
+		return v, true
+	}
+	var matched []string
+	for k, v := range m {
+		if k != key && strings.EqualFold(k, key) && v != nil {
+			matched = append(matched, k)
+		}
+	}
+	sort.Strings(matched)
+	if len(matched) > 0 {
+		return m[matched[0]], true
+	}
+	return nil, false
+}
+
+// extractRawInboundCredList matches Xray-core runtime precedence:
+// non-nil "clients" (including empty []) wins over "users"; falls back to "users" only when "clients" is absent or nil.
+func extractRawInboundCredList(settingsMap map[string]interface{}) ([]interface{}, bool) {
+	if settingsMap == nil {
+		return nil, false
+	}
+	if raw, ok := lookupMapValueFold(settingsMap, "clients"); ok {
+		list, ok := raw.([]interface{})
+		return list, ok
+	}
+	if raw, ok := lookupMapValueFold(settingsMap, "users"); ok {
+		list, ok := raw.([]interface{})
+		return list, ok
+	}
+	return nil, false
 }
 
 // mergePanelOnlyStreamFields preserves panel-only client hints in StreamSettings

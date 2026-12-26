@@ -1,18 +1,19 @@
 import { tryJsonParse } from '../../utils/json'
+import {
+  extractPrimaryOutboundEndpoint,
+  isProxyOutboundProtocol,
+} from '../../utils/outboundEndpoint'
 import { parseJsonObject } from '../../utils/xrayStream'
 import { parseDialerProxy, parseMuxConfig } from './schema'
 import type { OutboundItem } from './types'
 
-export function parseMuxSummary(muxStr?: string): string {
-  const m = parseMuxConfig(muxStr)
+export function parseMuxSummary(
+  ob: Pick<OutboundItem, 'protocol' | 'settingsJson' | 'mux'>
+): string {
+  const m = parseMuxConfig(ob)
   if (!m) return ''
-  const tcpText = m.concurrency === -1 ? 'TCP 关闭' : `TCP ${m.concurrency}`
-  let xudpText = `XUDP ${m.xudpConcurrency}`
-  if (m.xudpConcurrency === -1) {
-    xudpText = 'XUDP 关闭'
-  } else if (m.xudpConcurrency === 0) {
-    xudpText = 'XUDP 共享 TCP'
-  }
+  const tcpText = m.maxInnerConns === 0 ? 'TCP 关闭' : `TCP ${m.maxInnerConns}`
+  const xudpText = m.xudpMaxInnerConns > 0 ? `XUDP ${m.xudpMaxInnerConns}` : 'XUDP 共享主池 (0)'
   return `${tcpText} / ${xudpText}`
 }
 
@@ -55,10 +56,9 @@ export function getTargetEndpoint(ob: OutboundItem): string {
   if (['freedom', 'blackhole', 'dns'].includes(ob.protocol)) {
     return '内置策略'
   }
-  const s = parseJsonObject(ob.settingsJson)
-  if (s.vnext?.[0]) return `${s.vnext[0].address}:${s.vnext[0].port}`
-  if (s.servers?.[0]) return `${s.servers[0].address}:${s.servers[0].port}`
-  return '-'
+  const ep = extractPrimaryOutboundEndpoint(ob.settingsJson)
+  if (ep) return `${ep.address}:${ep.port}`
+  return isProxyOutboundProtocol(ob.protocol) ? '未配置端点' : '-'
 }
 
 export function getOutboundStreamInfo(ob: OutboundItem): Record<string, any> {
@@ -76,6 +76,11 @@ export function formatSettingsSummary(ob: OutboundItem): string {
     const s = getParsedSettings(ob)
     const ds = getOutboundStreamInfo(ob).sockopt?.domainStrategy || s.domainStrategy
     baseSummary = ds ? `解析策略：${ds}` : '默认系统策略'
+  } else if (isProxyOutboundProtocol(ob.protocol)) {
+    // 代理出站仅展示端点，禁止回退输出原始 settings（含凭据）
+    const ep = extractPrimaryOutboundEndpoint(ob.settingsJson)
+    const label = ['vless', 'vmess'].includes(ob.protocol) ? '上游代理' : '代理服务器'
+    baseSummary = ep ? `${label}：${ep.address}:${ep.port}` : '未配置端点'
   } else if (!ob.settingsJson || ob.settingsJson === '{}') baseSummary = '默认系统策略'
   else {
     const parsed = tryJsonParse<Record<string, any>>(ob.settingsJson)
@@ -86,10 +91,6 @@ export function formatSettingsSummary(ob: OutboundItem): string {
       if (s.domainStrategy) baseSummary = `解析策略：${s.domainStrategy}`
       else if (s.peers?.length > 0) baseSummary = `WARP Endpoint：${s.peers[0].endpoint}`
       else if (s.response?.type) baseSummary = `拦截类型：${s.response.type}`
-      else if (s.vnext?.length > 0)
-        baseSummary = `上游代理：${s.vnext[0].address}:${s.vnext[0].port}`
-      else if (s.servers?.length > 0)
-        baseSummary = `代理服务器：${s.servers[0].address}:${s.servers[0].port}`
       else baseSummary = JSON.stringify(s)
     }
   }
@@ -99,7 +100,7 @@ export function formatSettingsSummary(ob: OutboundItem): string {
   if (dialer) {
     extras.push(`前置：${dialer}`)
   }
-  const muxSummary = parseMuxSummary(ob.mux)
+  const muxSummary = parseMuxSummary(ob)
   if (muxSummary) {
     extras.push(`Mux (${muxSummary})`)
   }

@@ -293,3 +293,57 @@ func TestTrojanAdapter_CompileClients_RejectsMalformedSettingsJSON(t *testing.T)
 		}
 	}
 }
+
+func TestValidateShadowsocksSettingsMethod_And_BuildAccountRejection(t *testing.T) {
+	user := &domain.User{Email: "u@example.test", UUID: "secret-key"}
+	ssAdapter := &ShadowsocksAdapter{}
+	ss2022Adapter := &Shadowsocks2022Adapter{}
+
+	badSettings := []string{
+		`{"method":"none"}`,
+		`{"method":"plain"}`,
+		`{"Method":"NONE"}`,
+		`{"cipher":"Plain"}`,
+		`{"method":"aes-128-gcm","Method":"none"}`,
+		`{"method":"none","method":"aes-128-gcm"}`,
+		`{"method":"2022-blake3-aes-128-gcm","Method":"plain"}`,
+	}
+	for _, s := range badSettings {
+		if err := ValidateShadowsocksSettingsMethod(s); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("ValidateShadowsocksSettingsMethod(%s): want ErrInvalidInput, got %v", s, err)
+		}
+		inb := &domain.Inbound{Tag: "ss-bad", Protocol: "shadowsocks", SettingsJSON: s}
+		acc := NewStreamAccessorFromInbound(inb)
+		if _, err := ssAdapter.BuildAccount(inb, user, acc); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("ShadowsocksAdapter.BuildAccount(%s): want ErrInvalidInput, got %v", s, err)
+		}
+		inb2022 := &domain.Inbound{Tag: "ss2022-bad", Protocol: "shadowsocks-2022", SettingsJSON: s}
+		if _, err := ss2022Adapter.BuildAccount(inb2022, user, NewStreamAccessorFromInbound(inb2022)); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("Shadowsocks2022Adapter.BuildAccount(%s): want ErrInvalidInput, got %v", s, err)
+		}
+	}
+
+	for _, good := range []string{`{}`, `{"method":"aes-128-gcm"}`, `{"method":"2022-blake3-aes-256-gcm"}`, `{"cipher":"chacha20-poly1305"}`} {
+		if err := ValidateShadowsocksSettingsMethod(good); err != nil {
+			t.Fatalf("ValidateShadowsocksSettingsMethod(%s): unexpected error %v", good, err)
+		}
+	}
+}
+
+func TestDecodeAccountMessage_RejectsRemovedAndUnknownShadowsocksCipher(t *testing.T) {
+	for _, ct := range []proto.CipherType{proto.CipherType_NONE, proto.CipherType_UNKNOWN, proto.CipherType(99)} {
+		msg, err := proto.ToTypedMessage(&proto.ShadowsocksAccount{
+			Password:   "pw",
+			CipherType: ct,
+		})
+		if err != nil {
+			t.Fatalf("ToTypedMessage(%v) failed: %v", ct, err)
+		}
+		if got, err := DecodeAccountMessage(msg); err == nil {
+			t.Fatalf("DecodeAccountMessage(%v): expected error, got %+v", ct, got)
+		}
+	}
+	if method := cipherTypeToMethod(proto.CipherType_NONE); method != "" {
+		t.Fatalf("cipherTypeToMethod(CipherType_NONE) = %q, want empty", method)
+	}
+}

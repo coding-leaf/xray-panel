@@ -145,6 +145,18 @@ func (s *UserService) CreateUser(ctx context.Context, dto CreateUserDTO) (*domai
 		UpdatedAt:   time.Now(),
 	}
 
+	if s.inboundRepo != nil {
+		for _, t := range tags {
+			inb, err := s.inboundRepo.GetByTag(ctx, t)
+			if errors.Is(err, domain.ErrNotFound) || (err == nil && inb == nil) {
+				return nil, fmt.Errorf("%w: 入站节点 %s 不存在", domain.ErrNotFound, t)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("check inbound %s failed: %w", t, err)
+			}
+		}
+	}
+
 	if err := s.userRepo.Create(ctx, user); err != nil {
 		return nil, fmt.Errorf("create user in db failed: %w", err)
 	}
@@ -308,6 +320,84 @@ func (s *UserService) syncXrayForUserUpdate(ctx context.Context, oldSnapshot, up
 	return nil
 }
 
+func (s *UserService) reconcileUserInboundsOnUpdate(ctx context.Context, oldSnapshot, updatedUser *domain.User) error {
+	if s.inboundRepo == nil {
+		return nil
+	}
+
+	oldTags := oldSnapshot.GetInboundTagList()
+	persistedTagSet := make(map[string]struct{}, len(oldTags)+1)
+	for _, t := range oldTags {
+		if trimmed := strings.TrimSpace(t); trimmed != "" {
+			persistedTagSet[trimmed] = struct{}{}
+		}
+	}
+	if legacy := strings.TrimSpace(oldSnapshot.InboundTag); legacy != "" {
+		persistedTagSet[legacy] = struct{}{}
+	}
+
+	seen := make(map[string]struct{})
+	var candidates []string
+	addCandidate := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seen[trimmed]; ok {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		candidates = append(candidates, trimmed)
+	}
+	for _, t := range updatedUser.GetInboundTagList() {
+		addCandidate(t)
+	}
+	addCandidate(updatedUser.InboundTag)
+
+	missingSet := make(map[string]struct{})
+	for _, t := range candidates {
+		inb, err := s.inboundRepo.GetByTag(ctx, t)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				if _, existed := persistedTagSet[t]; existed {
+					missingSet[t] = struct{}{}
+					continue
+				}
+				return fmt.Errorf("%w: 入站节点 %s 不存在", domain.ErrNotFound, t)
+			}
+			return fmt.Errorf("check inbound %s failed: %w", t, err)
+		}
+		if inb == nil {
+			if _, existed := persistedTagSet[t]; existed {
+				missingSet[t] = struct{}{}
+				continue
+			}
+			return fmt.Errorf("%w: 入站节点 %s 不存在", domain.ErrNotFound, t)
+		}
+	}
+
+	if len(missingSet) > 0 {
+		cleanedTags, cleanedLegacyTag, changed := domain.FilterDeletedInboundTags(updatedUser.InboundTags, updatedUser.InboundTag, missingSet)
+		if changed {
+			updatedUser.InboundTags = cleanedTags
+			updatedUser.InboundTag = cleanedLegacyTag
+			pruned := make([]string, 0, len(missingSet))
+			for _, t := range candidates {
+				if _, ok := missingSet[t]; ok {
+					pruned = append(pruned, t)
+				}
+			}
+			slog.WarnContext(ctx, "pruned orphaned inbound tags during user update",
+				slog.Uint64("user_id", uint64(updatedUser.ID)),
+				slog.String("email", updatedUser.Email),
+				slog.Any("pruned_tags", pruned),
+				slog.String("remaining_tags", updatedUser.InboundTags),
+			)
+		}
+	}
+	return nil
+}
+
 func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.UpdateUserDTO, syncToFile bool) (*domain.User, error) {
 	oldUser, err := s.userRepo.GetByID(ctx, id)
 	if err != nil {
@@ -360,6 +450,10 @@ func (s *UserService) updateUser(ctx context.Context, id uint, dto domain.Update
 		}
 	}
 	updatedUser.UpdatedAt = time.Now()
+
+	if err := s.reconcileUserInboundsOnUpdate(ctx, &oldSnapshot, &updatedUser); err != nil {
+		return nil, err
+	}
 
 	newTags := updatedUser.GetInboundTagList()
 	emailChanged := oldSnapshot.Email != updatedUser.Email

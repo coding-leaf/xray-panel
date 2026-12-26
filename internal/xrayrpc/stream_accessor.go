@@ -2,6 +2,9 @@ package xrayrpc
 
 import (
 	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"panel/internal/domain"
@@ -30,17 +33,47 @@ type StreamSettingsDTO struct {
 	KCPSettings         *KCPSettingsDTO         `json:"kcpSettings,omitempty"`
 }
 
+// RealityTarget accepts either a JSON string or a uint16 numeric port (e.g. 443 -> "443").
+type RealityTarget string
+
+func (t *RealityTarget) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*t = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*t = RealityTarget(s)
+		return nil
+	}
+	port, err := strconv.ParseUint(trimmed, 10, 16)
+	if err != nil {
+		return fmt.Errorf("reality target must be a string or uint16 port, got %s", trimmed)
+	}
+	*t = RealityTarget(strconv.FormatUint(port, 10))
+	return nil
+}
+
+func (t RealityTarget) MarshalJSON() ([]byte, error) {
+	return json.Marshal(string(t))
+}
+
 // RealitySettingsDTO holds REALITY stream settings fields.
 type RealitySettingsDTO struct {
-	Dest        string   `json:"dest,omitempty"`
-	ServerNames []string `json:"serverNames,omitempty"`
-	ServerName  string   `json:"serverName,omitempty"`
-	PrivateKey  string   `json:"privateKey,omitempty"`
-	PublicKey   string   `json:"publicKey,omitempty"`
-	ShortIds    []string `json:"shortIds,omitempty"`
-	ShortId     string   `json:"shortId,omitempty"`
-	Fingerprint string   `json:"fingerprint,omitempty"`
-	SpiderX     string   `json:"spiderX,omitempty"`
+	Dest        RealityTarget `json:"dest,omitempty"`
+	Target      RealityTarget `json:"target,omitempty"`
+	ServerNames []string      `json:"serverNames,omitempty"`
+	ServerName  string        `json:"serverName,omitempty"`
+	PrivateKey  string        `json:"privateKey,omitempty"`
+	PublicKey   string        `json:"publicKey,omitempty"`
+	ShortIds    []string      `json:"shortIds,omitempty"`
+	ShortId     string        `json:"shortId,omitempty"`
+	Fingerprint string        `json:"fingerprint,omitempty"`
+	SpiderX     string        `json:"spiderX,omitempty"`
 }
 
 // TLSSettingsDTO holds TLS stream settings fields.
@@ -266,16 +299,28 @@ func (a *StreamAccessor) GetWSPath() string {
 	return a.StreamSettings.WSSettings.Path
 }
 
-// GetWSHost returns the configured WebSocket Host header.
+// GetRealityTarget returns the trimmed REALITY target (preferring target over legacy dest).
+func (a *StreamAccessor) GetRealityTarget() string {
+	if a == nil || a.StreamSettings == nil || a.StreamSettings.RealitySettings == nil {
+		return ""
+	}
+	r := a.StreamSettings.RealitySettings
+	if t := strings.TrimSpace(string(r.Target)); t != "" {
+		return t
+	}
+	return strings.TrimSpace(string(r.Dest))
+}
+
+// GetWSHost returns the configured WebSocket Host header (preferring wsSettings.host over headers.Host).
 func (a *StreamAccessor) GetWSHost() string {
 	if a == nil || a.StreamSettings == nil || a.StreamSettings.WSSettings == nil {
 		return ""
 	}
 	ws := a.StreamSettings.WSSettings
-	if h := firstHeaderHost(ws.Headers); h != "" {
+	if h := strings.TrimSpace(ws.Host); h != "" {
 		return h
 	}
-	return ws.Host
+	return FirstHeaderHost(ws.Headers)
 }
 
 // GetGRPCServiceName returns the configured gRPC serviceName.
@@ -308,10 +353,10 @@ func (a *StreamAccessor) GetXHTTPHost() string {
 		return ""
 	}
 	x := a.StreamSettings.XHTTPSettings
-	if x.Host != "" {
-		return x.Host
+	if h := strings.TrimSpace(x.Host); h != "" {
+		return h
 	}
-	return firstHeaderHost(x.Headers)
+	return FirstHeaderHost(x.Headers)
 }
 
 // GetSettingsMap returns a shallow copy of the parsed settings JSON map.
@@ -326,12 +371,29 @@ func (a *StreamAccessor) GetSettingsMap() map[string]interface{} {
 	return clone
 }
 
-func firstHeaderHost(headers map[string]string) string {
-	if headers == nil {
+// FirstHeaderHost deterministically resolves a Host header value:
+// exact "Host" > exact "host" > remaining case-insensitive "host" keys sorted lexically.
+func FirstHeaderHost(headers map[string]string) string {
+	if len(headers) == 0 {
 		return ""
 	}
-	if h := headers["Host"]; h != "" {
+	if h := strings.TrimSpace(headers["Host"]); h != "" {
 		return h
 	}
-	return headers["host"]
+	if h := strings.TrimSpace(headers["host"]); h != "" {
+		return h
+	}
+	var otherKeys []string
+	for k := range headers {
+		if k != "Host" && k != "host" && strings.EqualFold(k, "host") {
+			otherKeys = append(otherKeys, k)
+		}
+	}
+	sort.Strings(otherKeys)
+	for _, k := range otherKeys {
+		if h := strings.TrimSpace(headers[k]); h != "" {
+			return h
+		}
+	}
+	return ""
 }

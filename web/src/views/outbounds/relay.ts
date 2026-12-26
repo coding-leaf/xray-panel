@@ -1,6 +1,7 @@
 import { RELAY_SUPPORTED_PROTOCOLS } from '../../constants/xray'
 import { generateSecurePassword, generateSecureUuid } from '../../utils/crypto'
-import { parseInboundStream, parseJsonObject } from '../../utils/xrayStream'
+import { isDeprecatedShadowsocksMethod } from '../../utils/outboundEndpoint'
+import { extractInboundClients, parseInboundStream, parseJsonObject } from '../../utils/xrayStream'
 import { createDefaultOutboundForm } from './schema'
 import type { RelayImportNodeMeta, RelayImportResult, RelayInboundCandidate } from './types'
 
@@ -24,8 +25,9 @@ function inboundHasVisionFlow(settings: Record<string, any>): boolean {
   if (typeof settings.flow === 'string' && settings.flow.toLowerCase().includes('vision')) {
     return true
   }
-  if (Array.isArray(settings.clients)) {
-    return settings.clients.some(
+  const clients = extractInboundClients(settings)
+  if (clients.length > 0) {
+    return clients.some(
       (c: any) => typeof c?.flow === 'string' && c.flow.toLowerCase().includes('vision')
     )
   }
@@ -68,13 +70,16 @@ export function buildOutboundFormFromInbound(
   } else if (form.protocol === 'trojan') {
     form.proxyPassword = generateSecurePassword(24)
   } else if (form.protocol === 'shadowsocks') {
+    const rawMethod = settings.method ?? settings.cipher
+    const normalizedMethod = typeof rawMethod === 'string' ? rawMethod.trim() : ''
     form.ssMethod =
-      (typeof settings.method === 'string' && settings.method.trim()) || '2022-blake3-aes-128-gcm'
+      !normalizedMethod || isDeprecatedShadowsocksMethod(normalizedMethod)
+        ? '2022-blake3-aes-128-gcm'
+        : normalizedMethod
+    const clients = extractInboundClients(settings)
     form.proxyPassword =
       (typeof settings.password === 'string' && settings.password) ||
-      (Array.isArray(settings.clients) && typeof settings.clients[0]?.password === 'string'
-        ? settings.clients[0].password
-        : '') ||
+      (typeof clients[0]?.password === 'string' ? clients[0].password : '') ||
       ''
   }
 

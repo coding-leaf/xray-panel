@@ -1,0 +1,12 @@
+{
+  "slug": "frontend-transport-inbound-modernize",
+  "dirName": "2026-12-25-frontend-transport-inbound-modernize",
+  "title": "前端传输层规范化、入站清理与更新日志汇总（切片 3B）",
+  "owner": "coding-leaf",
+  "status": "archived",
+  "createdAt": "2026-12-25T03:16:35.392Z",
+  "instanceId": "tsk_5eca44d5d500db1b",
+  "baseCommit": "90d8e7502837fb41e9b7db2dc5ab4f424a2fe8ec",
+  "startedAt": "2026-12-25T03:24:10.656Z",
+  "archivedAt": "2026-12-25T03:32:54.758Z"
+}

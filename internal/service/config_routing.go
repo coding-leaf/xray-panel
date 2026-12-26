@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"panel/internal/domain"
 	"panel/internal/pkg/jsonc"
@@ -289,4 +290,51 @@ func sliceContains(slice []string, val string) bool {
 		}
 	}
 	return false
+}
+
+// renameInboundTagInRouting rewrites exact/trimmed matches of oldTag to newTag
+// in every routing rule's inboundTag list with order-preserving deduplication.
+func renameInboundTagInRouting(cfg *domain.RoutingConfig, oldTag, newTag string) bool {
+	oldTag = strings.TrimSpace(oldTag)
+	newTag = strings.TrimSpace(newTag)
+	if cfg == nil || oldTag == "" || newTag == "" || oldTag == newTag {
+		return false
+	}
+
+	anyChanged := false
+	for i := range cfg.Rules {
+		tags := cfg.Rules[i].InboundTag
+		if len(tags) == 0 {
+			continue
+		}
+		matched := false
+		for _, t := range tags {
+			if strings.TrimSpace(t) == oldTag {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		next := make([]string, 0, len(tags))
+		seen := make(map[string]struct{}, len(tags))
+		for _, t := range tags {
+			trimmed := strings.TrimSpace(t)
+			if trimmed == "" {
+				continue
+			}
+			if trimmed == oldTag {
+				trimmed = newTag
+			}
+			if _, exists := seen[trimmed]; exists {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			next = append(next, trimmed)
+		}
+		cfg.Rules[i].InboundTag = next
+		anyChanged = true
+	}
+	return anyChanged
 }

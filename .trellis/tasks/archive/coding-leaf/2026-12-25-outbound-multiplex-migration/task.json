@@ -1,0 +1,12 @@
+{
+  "slug": "outbound-multiplex-migration",
+  "dirName": "2026-12-25-outbound-multiplex-migration",
+  "title": "出站 Mux 迁移至 settings.multiplex（切片 2B）",
+  "owner": "coding-leaf",
+  "status": "archived",
+  "createdAt": "2026-12-25T02:21:15.155Z",
+  "instanceId": "tsk_402fac64fdac7fbb",
+  "baseCommit": "90d8e7502837fb41e9b7db2dc5ab4f424a2fe8ec",
+  "startedAt": "2026-12-25T02:37:02.215Z",
+  "archivedAt": "2026-12-25T02:48:30.283Z"
+}

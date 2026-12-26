@@ -1,0 +1,11 @@
+{
+  "slug": "outbound-flat-read-write",
+  "dirName": "2026-12-24-outbound-flat-read-write",
+  "title": "代理出站扁平化（切片 1A：双兼容读取与前端扁平写入）",
+  "owner": "coding-leaf",
+  "status": "archived",
+  "createdAt": "2026-12-24T03:31:17.047Z",
+  "baseCommit": "90d8e7502837fb41e9b7db2dc5ab4f424a2fe8ec",
+  "startedAt": "2026-12-24T03:47:18.911Z",
+  "archivedAt": "2026-12-24T04:00:33.193Z"
+}

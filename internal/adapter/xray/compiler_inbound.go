@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -94,6 +95,9 @@ func (c *XrayCompiler) compileInboundWithStatic(inb *domain.Inbound, users []dom
 			return nil, fmt.Errorf("%w: inbound %s has invalid streamSettings json: %w", domain.ErrInvalidInput, inb.Tag, err)
 		}
 	}
+	if err := normalizeStreamSettings(streamSettings); err != nil {
+		return nil, fmt.Errorf("inbound %s: %w", inb.Tag, err)
+	}
 
 	var sniffing *XraySniffingConfig
 	if raw := strings.TrimSpace(inb.SniffingJSON); raw != "" {
@@ -124,25 +128,27 @@ func (c *XrayCompiler) compileInboundWithStatic(inb *domain.Inbound, users []dom
 				r.ShortIds = []string{r.ShortId}
 			}
 			r.ShortId = "" // 服务端严禁包含单数 shortId
-			if r.Dest == "" && r.Target != "" {
-				r.Dest = r.Target
+			target := strings.TrimSpace(string(r.Target))
+			dest := strings.TrimSpace(string(r.Dest))
+			if target == "" && dest != "" {
+				target = dest
 			}
-			r.Target = "" // 服务端严禁包含 target 兼容字段
+			r.Target = xrayrpc.RealityTarget(target)
+			r.Dest = "" // Normalize server-side REALITY endpoint to target (Xray v26.9.9+ / v26.12.22).
 
-			r.Dest = strings.TrimSpace(r.Dest)
-			if r.Dest == "" {
-				return nil, fmt.Errorf("%w: reality dest is required", domain.ErrInvalidInput)
+			if target == "" {
+				return nil, fmt.Errorf("%w: reality target is required", domain.ErrInvalidInput)
 			}
-			if hasControlOrWhitespace(r.Dest) {
-				return nil, fmt.Errorf("%w: reality dest contains forbidden whitespace or control characters", domain.ErrInvalidInput)
+			if hasControlOrWhitespace(target) {
+				return nil, fmt.Errorf("%w: reality target contains forbidden whitespace or control characters", domain.ErrInvalidInput)
 			}
-			host, portStr, err := net.SplitHostPort(r.Dest)
+			host, portStr, err := net.SplitHostPort(target)
 			if err != nil || host == "" || portStr == "" {
-				return nil, fmt.Errorf("%w: reality dest must be in host:port format, got %q", domain.ErrInvalidInput, r.Dest)
+				return nil, fmt.Errorf("%w: reality target must be in host:port format, got %q", domain.ErrInvalidInput, target)
 			}
 			portNum, err := strconv.Atoi(portStr)
 			if err != nil || portNum <= 0 || portNum > 65535 {
-				return nil, fmt.Errorf("%w: reality dest has invalid port %q", domain.ErrInvalidInput, portStr)
+				return nil, fmt.Errorf("%w: reality target has invalid port %q", domain.ErrInvalidInput, portStr)
 			}
 
 			var validSN []string
@@ -182,6 +188,12 @@ func (c *XrayCompiler) compileInboundWithStatic(inb *domain.Inbound, users []dom
 	if settingsMap == nil {
 		settingsMap = make(map[string]interface{})
 	}
+	switch strings.ToLower(strings.TrimSpace(inb.Protocol)) {
+	case "shadowsocks", "shadowsocks-2022", "ss", "ss-2022", "ss2022":
+		if err := xrayrpc.ValidateShadowsocksSettingsMethod(inb.SettingsJSON); err != nil {
+			return nil, fmt.Errorf("inbound %s: %w", inb.Tag, err)
+		}
+	}
 
 	adapter, hasAdapter := c.getRegistry().ResolveAdapter(inb)
 	if hasAdapter {
@@ -193,10 +205,17 @@ func (c *XrayCompiler) compileInboundWithStatic(inb *domain.Inbound, users []dom
 			clients = mergeStaticClients(inb.Protocol, clients, staticClients)
 		}
 		if clients != nil {
+			// Single-source emit: clear any stale case-variant users/clients before writing canonical "clients".
+			for k := range settingsMap {
+				if strings.EqualFold(k, "users") || strings.EqualFold(k, "clients") {
+					delete(settingsMap, k)
+				}
+			}
 			settingsMap["clients"] = clients
 		}
 		adapter.DecorateSettings(inb, settingsMap)
 	}
+	stripDeprecatedInboundFields(inb.Protocol, settingsMap)
 
 	settingsBytes, err := json.Marshal(settingsMap)
 	if err != nil {
@@ -217,6 +236,208 @@ func (c *XrayCompiler) compileInboundWithStatic(inb *domain.Inbound, users []dom
 		StreamSettings: streamSettings,
 		Sniffing:       sniffing,
 	}, nil
+}
+
+func migrateHeaderHost(host string, headers map[string]string) (string, map[string]string) {
+	resolved := strings.TrimSpace(host)
+	if resolved == "" {
+		resolved = xrayrpc.FirstHeaderHost(headers)
+	}
+	if headers != nil {
+		for k := range headers {
+			if strings.EqualFold(k, "host") {
+				delete(headers, k)
+			}
+		}
+		if len(headers) == 0 {
+			headers = nil
+		}
+	}
+	return resolved, headers
+}
+
+func normalizeXHTTPSettings(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &m); err != nil || m == nil {
+		return nil, fmt.Errorf("%w: invalid xhttpSettings json", domain.ErrInvalidInput)
+	}
+
+	// 1. Migrate headers.Host -> top-level host and strip all case-variant Host headers.
+	host := strings.TrimSpace(decodeRawString(lookupValueOrNil(m, "host")))
+	hasHostKey := false
+	for k := range m {
+		if strings.EqualFold(k, "host") {
+			hasHostKey = true
+			break
+		}
+	}
+	headersMigrated := false
+	if hdrKey, hdrRaw, ok := lookupExactOrFold(m, "headers"); ok && !isNullJSON(hdrRaw) {
+		var hdrs map[string]string
+		if err := json.Unmarshal(hdrRaw, &hdrs); err == nil && hdrs != nil {
+			newHost, cleaned := migrateHeaderHost(host, hdrs)
+			if newHost != host {
+				host = newHost
+				headersMigrated = true
+			}
+			if cleaned == nil {
+				deleteKeysFold(m, []string{"headers"})
+			} else {
+				encoded, err := json.Marshal(cleaned)
+				if err != nil {
+					return nil, err
+				}
+				setKeyFold(m, hdrKey, json.RawMessage(encoded))
+			}
+		}
+	}
+	if host != "" && (headersMigrated || hasHostKey) {
+		setKeyFold(m, "host", marshalStringRaw(host))
+	}
+
+	// 2. Validate and clean all case-variant/duplicate extra keys.
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid xhttpSettings json: %w", domain.ErrInvalidInput, err)
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, fmt.Errorf("%w: xhttpSettings must be a json object", domain.ErrInvalidInput)
+	}
+	var extraVals []json.RawMessage
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid xhttpSettings json: %w", domain.ErrInvalidInput, err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: xhttpSettings key must be string", domain.ErrInvalidInput)
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return nil, fmt.Errorf("%w: invalid xhttpSettings json: %w", domain.ErrInvalidInput, err)
+		}
+		if strings.EqualFold(key, "extra") {
+			extraVals = append(extraVals, val)
+		}
+	}
+
+	if len(extraVals) > 0 {
+		var keepExtra json.RawMessage
+		var keepCompact []byte
+		for _, ev := range extraVals {
+			evTrim := bytes.TrimSpace(ev)
+			if len(evTrim) == 0 || bytes.Equal(evTrim, []byte("null")) {
+				continue
+			}
+			if evTrim[0] == '"' {
+				var s string
+				if err := json.Unmarshal(evTrim, &s); err != nil {
+					return nil, fmt.Errorf("%w: invalid xhttpSettings.extra string: %w", domain.ErrInvalidInput, err)
+				}
+				if strings.TrimSpace(s) == "" {
+					continue
+				}
+				return nil, fmt.Errorf("%w: xhttpSettings.extra must be a json object", domain.ErrInvalidInput)
+			}
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(evTrim, &obj); err != nil || obj == nil {
+				return nil, fmt.Errorf("%w: xhttpSettings.extra must be a json object", domain.ErrInvalidInput)
+			}
+			if len(obj) == 0 {
+				continue
+			}
+			c, err := compactRawJSON(evTrim)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid xhttpSettings.extra json: %w", domain.ErrInvalidInput, err)
+			}
+			if keepCompact != nil && !bytes.Equal(keepCompact, c) {
+				return nil, fmt.Errorf("%w: conflicting duplicate xhttpSettings.extra keys", domain.ErrInvalidInput)
+			}
+			keepExtra = json.RawMessage(append([]byte(nil), evTrim...))
+			keepCompact = c
+		}
+		deleteKeysFold(m, []string{"extra"})
+		if keepExtra != nil {
+			m["extra"] = keepExtra
+		}
+	}
+
+	encoded, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(encoded), nil
+}
+
+// normalizeStreamSettings migrates deprecated headers.Host -> host for WS, HTTPUpgrade, and XHTTP,
+// and cleans xhttpSettings.extra. Note: nested xhttpSettings.extra.downloadSettings sub-streams are
+// intentionally passed through without recursive normalization.
+func normalizeStreamSettings(ss *XrayStreamSettings) error {
+	if ss == nil {
+		return nil
+	}
+	if ss.WSSettings != nil {
+		ss.WSSettings.Host, ss.WSSettings.Headers = migrateHeaderHost(ss.WSSettings.Host, ss.WSSettings.Headers)
+	}
+	if ss.HTTPUpgradeSettings != nil {
+		ss.HTTPUpgradeSettings.Host, ss.HTTPUpgradeSettings.Headers = migrateHeaderHost(ss.HTTPUpgradeSettings.Host, ss.HTTPUpgradeSettings.Headers)
+	}
+	if len(ss.XHTTPSettings) > 0 {
+		normalized, err := normalizeXHTTPSettings(ss.XHTTPSettings)
+		if err != nil {
+			return err
+		}
+		ss.XHTTPSettings = normalized
+	}
+	return nil
+}
+
+func stripDeprecatedInboundFields(protocol string, settingsMap map[string]interface{}) {
+	if settingsMap == nil {
+		return
+	}
+	proto := strings.ToLower(strings.TrimSpace(protocol))
+	switch proto {
+	case "http", "dokodemo-door":
+		for k := range settingsMap {
+			if strings.EqualFold(k, "timeout") {
+				delete(settingsMap, k)
+			}
+		}
+	case "shadowsocks", "shadowsocks-2022", "ss", "ss-2022", "ss2022":
+		for k := range settingsMap {
+			if strings.EqualFold(k, "ivCheck") {
+				delete(settingsMap, k)
+			}
+		}
+	case "vmess":
+		for k, v := range settingsMap {
+			if strings.EqualFold(k, "disableInsecureEncryption") {
+				delete(settingsMap, k)
+				continue
+			}
+			if strings.EqualFold(k, "default") {
+				defMap, ok := v.(map[string]interface{})
+				if !ok || defMap == nil {
+					continue
+				}
+				for dk := range defMap {
+					if strings.EqualFold(dk, "alterId") {
+						delete(defMap, dk)
+					}
+				}
+				if len(defMap) == 0 {
+					delete(settingsMap, k)
+				}
+			}
+		}
+	}
 }
 
 func hasControlOrWhitespace(s string) bool {

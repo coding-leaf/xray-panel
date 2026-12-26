@@ -1228,8 +1228,9 @@ func TestMasterAgent_E2E_FullConfigAutoRelayAndOnDemandLogs(t *testing.T) {
 			} `json:"settings"`
 		} `json:"inbounds"`
 		Outbounds []struct {
-			Tag      string `json:"tag"`
-			Protocol string `json:"protocol"`
+			Tag      string          `json:"tag"`
+			Protocol string          `json:"protocol"`
+			Settings json.RawMessage `json:"settings"`
 		} `json:"outbounds"`
 		Routing struct {
 			Rules []struct {
@@ -1271,9 +1272,26 @@ func TestMasterAgent_E2E_FullConfigAutoRelayAndOnDemandLogs(t *testing.T) {
 
 	var foundWarpOut, foundDirect, foundBlock bool
 	for _, ob := range diskCfg.Outbounds {
+		if len(ob.Settings) > 0 {
+			var sm map[string]interface{}
+			if err := json.Unmarshal(ob.Settings, &sm); err == nil {
+				for k := range sm {
+					if strings.EqualFold(k, "vnext") || strings.EqualFold(k, "servers") {
+						t.Fatalf("agent config outbound %q still contains legacy key %q: %s", ob.Tag, k, string(ob.Settings))
+					}
+				}
+			}
+		}
 		switch ob.Tag {
 		case "warp-out":
 			foundWarpOut = true
+			var warp map[string]interface{}
+			if err := json.Unmarshal(ob.Settings, &warp); err != nil {
+				t.Fatalf("unmarshal warp-out settings failed: %v", err)
+			}
+			if warp["address"] != "127.0.0.1" || int(warp["port"].(float64)) != 40000 {
+				t.Fatalf("expected flattened warp-out address/port, got %+v", warp)
+			}
 		case "direct":
 			foundDirect = true
 		case "block":

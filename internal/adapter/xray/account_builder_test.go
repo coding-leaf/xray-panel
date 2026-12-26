@@ -306,8 +306,8 @@ func TestHTTPAndDokodemoDoorAdapters(t *testing.T) {
 		if settings["allowTransparent"] != false {
 			t.Errorf("expected allowTransparent=false, got %v", settings["allowTransparent"])
 		}
-		if settings["timeout"] != 300 {
-			t.Errorf("expected timeout=300, got %v", settings["timeout"])
+		if _, hasTimeout := settings["timeout"]; hasTimeout {
+			t.Errorf("expected deprecated timeout omitted from http inbound, got %v", settings["timeout"])
 		}
 		_, err := a.BuildAccount(&domain.Inbound{Protocol: "http"}, &domain.User{}, nil)
 		if err == nil {
@@ -325,8 +325,8 @@ func TestHTTPAndDokodemoDoorAdapters(t *testing.T) {
 		if settings["followRedirect"] != false {
 			t.Errorf("expected followRedirect=false, got %v", settings["followRedirect"])
 		}
-		if settings["timeout"] != 300 {
-			t.Errorf("expected timeout=300, got %v", settings["timeout"])
+		if _, hasTimeout := settings["timeout"]; hasTimeout {
+			t.Errorf("expected deprecated timeout omitted from dokodemo-door inbound, got %v", settings["timeout"])
 		}
 		_, err := a.BuildAccount(&domain.Inbound{Protocol: "dokodemo-door"}, &domain.User{}, nil)
 		if err == nil {

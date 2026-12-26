@@ -1,0 +1,1 @@
+import{c as a}from"./index-LWdqrLlM.js";const i=t=>t!=null&&t.data&&typeof t.data=="object"&&t.data.totalChecked!==void 0?t.data:t,n=async()=>{const t=await a.get("/inbounds/reality-status");return i(t)},o=async()=>{const t=await a.post("/inbounds/reality-status/check",void 0,{invalidateCache:!1});return i(t)};export{n as g,o as t};
